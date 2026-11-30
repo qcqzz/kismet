@@ -14,6 +14,19 @@
     var top = vv && vv.height > 50 ? (vv.offsetTop || 0) : 0;
     root.style.setProperty('--app-vv-top', top + 'px');
     root.style.setProperty('--app-vv-height', h + 'px');
+
+    // 键盘弹出：布局视口没跟着缩小时（Android 15+ 边到边），把当前页面
+    // 的高度收到可见区域，输入框才会贴着键盘，而不是被整个盖住。
+    var kbOpen = !!(vv && vv.height > 50 && window.innerHeight - vv.height > 80);
+    if (document.body) document.body.classList.toggle('kb-open', kbOpen);
+
+    // 键盘一出现就把聊天滚到底，省得还要手动滑到最下面
+    if (kbOpen) {
+      var stream = document.getElementById('chat-stream');
+      if (stream && stream.offsetParent !== null) {
+        requestAnimationFrame(function () { stream.scrollTop = stream.scrollHeight; });
+      }
+    }
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', syncAppViewport);
@@ -23,6 +36,17 @@
   window.addEventListener('orientationchange', syncAppViewport);
   syncAppViewport();
   window.syncAppViewport = syncAppViewport;
+
+  // 聚焦聊天输入框后，等键盘动画结束再把消息滚到底，
+  // 避免最新几条消息被键盘挡住还要手动滑。
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (!t || t.id !== 'message-input') return;
+    setTimeout(function () {
+      var stream = document.getElementById('chat-stream');
+      if (stream) stream.scrollTop = stream.scrollHeight;
+    }, 320);
+  });
 
   document.addEventListener('DOMContentLoaded', async function () {
     syncAppViewport();

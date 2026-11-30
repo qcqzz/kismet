@@ -37,7 +37,9 @@ function initHome() {
     }
     else if (act === 'app') {
       var name = el.dataset.app;
-      if (name === 'cinema' || name === 'music') {
+      if (name === 'companion') {
+        if (typeof openCompanionEntry === 'function') openCompanionEntry();
+      } else if (name === 'cinema' || name === 'music') {
         if (window.EntertainmentApp && EntertainmentApp.open) EntertainmentApp.open(name);
         else showView('entertainment');
       } else if (name) showView(name);
@@ -236,6 +238,8 @@ function renderHomePage2() {
           '</button>' +
         '</div>' +
         '<div class="p2-grid">' +
+          p2AppHtml('companion', '陪伴',
+            '<path d="M12 20.3s-7.3-4.6-7.3-9.6A4.3 4.3 0 0 1 12 7.9a4.3 4.3 0 0 1 7.3 2.8c0 5-7.3 9.6-7.3 9.6z"/>') +
           p2AppHtml('cinema', '电影院',
             '<rect x="3" y="5" width="18" height="13" rx="2.2"/><path d="M10 9.3l4.2 2.7-4.2 2.7z"/><path d="M8 21h8"/>') +
           p2AppHtml('music', '音乐厅',
@@ -244,10 +248,8 @@ function renderHomePage2() {
             '<path d="M12 3.5c3.4 4.2 5.5 7 5.5 9.7a5.5 5.5 0 0 1-11 0C6.5 10.5 8.6 7.7 12 3.5z"/>') +
           p2AppHtml('schedule', '日程',
             '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 9.5h17M8 3.5v3M16 3.5v3M9 14.5l2 2 4-4"/>') +
-          '<button class="p2-app p2-app-wide" type="button" data-act="app" data-app="games">' +
-            '<span class="p2-app-ico"><svg viewBox="0 0 24 24"><rect x="2.5" y="7.5" width="19" height="9" rx="4.5"/><path d="M7.5 10.5v3M6 12h3"/><circle cx="15.4" cy="11" r="1.05" fill="currentColor" stroke="none"/><circle cx="17.6" cy="13.2" r="1.05" fill="currentColor" stroke="none"/></svg></span>' +
-            '<span class="p2-app-name">游戏室</span>' +
-          '</button>' +
+          p2AppHtml('games', '游戏室',
+            '<rect x="2.5" y="7.5" width="19" height="9" rx="4.5"/><path d="M7.5 10.5v3M6 12h3"/><circle cx="15.4" cy="11" r="1.05" fill="currentColor" stroke="none"/><circle cx="17.6" cy="13.2" r="1.05" fill="currentColor" stroke="none"/>') +
         '</div>' +
       '</div>' +
     '</div>';

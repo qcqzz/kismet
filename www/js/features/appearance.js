@@ -22,6 +22,23 @@ function _apShade(hex, amt) {
   return '#' + toHex(f(rgb.r)) + toHex(f(rgb.g)) + toHex(f(rgb.b));
 }
 
+// 聊天背景：只认当前会话自己的 chatBgImage。
+// 全局 settings.chatBgImage 只用于老版本升级迁移（见 storage.js loadAllData）。
+function applyChatBackground(contactId) {
+  if (typeof settings === 'undefined' || !settings) return;
+  var c = null;
+  if (typeof memberById === 'function') {
+    c = contactId ? memberById(contactId) : (typeof getActiveContact === 'function' ? getActiveContact() : null);
+  }
+  var src = (c && c.chatBgImage) || '';
+  var overlay = (settings.theme === 'dark') ? 'rgba(17,17,17,0.55)' : 'rgba(255,255,255,0.55)';
+  var bg = src
+    ? 'linear-gradient(' + overlay + ',' + overlay + '), url("' + src + '")'
+    : 'none';
+  document.documentElement.style.setProperty('--chat-bg-image', bg);
+}
+window.applyChatBackground = applyChatBackground;
+
 // ---------- 核心：把 settings 外观项真正作用到 DOM ----------
 function applyAppearance() {
   if (typeof settings === 'undefined' || !settings) return;
@@ -41,12 +58,8 @@ function applyAppearance() {
     root.style.setProperty('--accent-color-dark', _apShade(accent, -20));
   }
 
-  // 3) 聊天背景图（叠加半透明遮罩，保证气泡可读）
-  var overlay = (s.theme === 'dark') ? 'rgba(17,17,17,0.55)' : 'rgba(255,255,255,0.55)';
-  var bg = s.chatBgImage
-    ? 'linear-gradient(' + overlay + ',' + overlay + '), url("' + s.chatBgImage + '")'
-    : 'none';
-  root.style.setProperty('--chat-bg-image', bg);
+  // 3) 聊天背景图（每个梦角 / 群聊各自独立；叠加半透明遮罩，保证气泡可读）
+  applyChatBackground();
 
   // 4) 字体缩放
   var fs = Number(s.fontScale) || 1;

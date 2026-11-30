@@ -67,8 +67,8 @@ function renderCiMain() {
     sRow({ ico: '<i class="fas fa-comment-dots"></i>', label: '修改聊天气泡', sub: bubbleModeLabel(), arrow: true, act: 'ci-bubble' }),
     sRow({ ico: '<i class="fas fa-clock-rotate-left"></i>', label: '历史聊天', sub: msgs.length + ' 条记录 · 可搜索', arrow: true, act: 'ci-history' }),
     sRow({ ico: '<i class="fas fa-phone"></i>', label: '历史通话', sub: calls.length ? calls.length + ' 条记录' : '暂无通话记录', arrow: true, act: 'ci-calls' }),
-    sRow({ ico: '<i class="fas fa-image"></i>', label: '修改通话背景', sub: settings.callBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-callbg' }),
-    sRow({ ico: '<i class="fas fa-palette"></i>', label: '修改聊天背景', sub: settings.chatBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-chatbg' }),
+    sRow({ ico: '<i class="fas fa-image"></i>', label: '修改通话背景', sub: c.callBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-callbg' }),
+    sRow({ ico: '<i class="fas fa-palette"></i>', label: '修改聊天背景', sub: c.chatBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-chatbg' }),
     sRow({ ico: '<i class="fas fa-sliders-h"></i>', label: '聊天设置', sub: '昵称 · 字卡库 · 记录', arrow: true, act: 'ci-settings' })
   ];
 
@@ -471,11 +471,13 @@ function ciDuration(sec) {
 // ---------- 三级：修改聊天背景 / 通话背景 ----------
 function renderCiBg(kind) {
   var body = document.getElementById('contactinfo-body');
+  var c = getActiveContact();
+  if (!c) return;
   var isChat = kind === 'chat';
-  var key = isChat ? 'chatBgImage' : 'callBgImage';
+  var field = isChat ? 'chatBgImage' : 'callBgImage';
   setCiTitle(isChat ? '修改聊天背景' : '修改通话背景');
 
-  var cur = settings[key] || '';
+  var cur = c[field] || '';
   var thumb = cur
     ? '<img src="' + escapeHtml(cur) + '" alt="">'
     : '<i class="fas fa-image"></i>';
@@ -492,8 +494,8 @@ function renderCiBg(kind) {
     '</div>' +
     '<div class="set-note">' +
       (isChat
-        ? '聊天背景会应用到聊天页，叠加半透明遮罩以保证气泡可读。与「设置 → 外观 → 背景 &amp; 陪伴」是同一个背景。'
-        : '通话背景会在通话界面中作为底图；通话界面尚未开放，先把图存下来。') +
+        ? '聊天背景只对「' + escapeHtml(c.name) + '」生效，其他梦角/群聊各自独立；叠加半透明遮罩以保证气泡可读。'
+        : '通话背景只对「' + escapeHtml(c.name) + '」生效，其他梦角/群聊各自独立。') +
     '</div>' +
     '<input type="file" id="ci-bg-input" accept="image/*" style="display:none;">';
 
@@ -506,9 +508,9 @@ function renderCiBg(kind) {
     if (!file) return;
     if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
     openCropper(file, 'chatbg', function (dataUrl) {
-      settings[key] = dataUrl;
+      c[field] = dataUrl;
       saveData();
-      if (isChat) applyAppearance();          // 聊天背景立刻生效
+      if (isChat && typeof applyChatBackground === 'function') applyChatBackground(c.id);
       renderContactInfo(kind);
       toast(isChat ? '聊天背景已更换' : '通话背景已更换');
     });
@@ -516,9 +518,9 @@ function renderCiBg(kind) {
 
   var clear = body.querySelector('#ci-bg-clear');
   if (clear) clear.addEventListener('click', function () {
-    settings[key] = '';
+    c[field] = '';
     saveData();
-    if (isChat) applyAppearance();
+    if (isChat && typeof applyChatBackground === 'function') applyChatBackground(c.id);
     renderContactInfo(kind);
     toast('已清除背景');
   });

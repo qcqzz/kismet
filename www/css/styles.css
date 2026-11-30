@@ -39,6 +39,14 @@ body {
 
 .view { display: none; height: 100%; flex-direction: column; }
 .view.active { display: flex; }
+/* 键盘弹出时（Android 15+ 边到边布局，WebView 不再自动缩小）：
+   把当前页收到可见区域，输入框贴着键盘，聊天内容也能正常滚到底。 */
+body.kb-open .view.active {
+  position: relative;
+  top: var(--app-vv-top, 0px);
+  height: var(--app-vv-height, 100%);
+  max-height: var(--app-vv-height, 100%);
+}
 
 /* ============ 主页（情侣主页式排版，参照用户图片） ============ */
 #view-home { background: var(--page-bg); }

@@ -345,6 +345,14 @@ function addMessage(msg, opts) {
     scrollToBottomIfNear();
   }
 
+  // 陪伴页同步：梦角 / 用户在陪伴中发的普通消息也显示在陪伴气泡里
+  if (msg.type === 'normal') {
+    try {
+      if (msg.sender === 'user' && typeof window._onUserMessage === 'function') window._onUserMessage(msg);
+      if (msg.sender !== 'user' && typeof window._onPartnerMessage === 'function') window._onPartnerMessage(msg);
+    } catch (e) { console.warn('[companion hook]', e); }
+  }
+
   return msg;
 }
 
@@ -1237,6 +1245,8 @@ function showTyping(memberContact) {
   } else {
     nameEl.textContent = text;
   }
+  // 陪伴页同步：梦角正在输入时，陪伴页也显示同样的输入气泡
+  try { if (typeof window._companionTypingHook === 'function') window._companionTypingHook(true, memberContact); } catch (e) {}
 }
 
 function hideTyping() {
@@ -1249,6 +1259,7 @@ function hideTyping() {
   }
   _typingSavedStatus = null;
   _typingSavedName = null;
+  try { if (typeof window._companionTypingHook === 'function') window._companionTypingHook(false); } catch (e) {}
 }
 
 // ---------- 主动发送（chat 节奏：开启后梦角按间隔主动找你） ----------

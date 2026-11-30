@@ -97,6 +97,7 @@ function openChat(contactId) {
 
   showView('chat');
   // 每位梦角的气泡样式各自独立，切到谁就套谁的
+  if (typeof applyChatBackground === 'function') applyChatBackground(contactId);
   if (typeof applyBubbleCss === 'function') applyBubbleCss(contactId);
   renderAllMessages();
   if (typeof hideAllPopups === 'function') hideAllPopups();

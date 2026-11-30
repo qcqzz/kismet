@@ -123,6 +123,10 @@ function notifyBannerJump(cid, kind) {
     if (typeof renderLetters === 'function') renderLetters();
     return;
   }
+  if (kind === 'companion') {
+    if (typeof openCompanionFor === 'function') openCompanionFor(cid);
+    return;
+  }
   if (cid && typeof openChat === 'function') openChat(cid);
 }
 

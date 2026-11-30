@@ -162,8 +162,8 @@
       if (!f) return;
       if (typeof MAX_IMAGE_SIZE !== 'undefined' && f.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
       openCropper(f, 'chatbg', function (url) {
-        settings.callBgImage = url;
-        saveData();
+        var c = theContact();
+        if (c) { c.callBgImage = url; saveData(); }
         applyBg();
       });
     });
@@ -190,15 +190,15 @@
 
   function applyBg() {
     var img = document.getElementById('call-bg-img');
+    var c = theContact();
+    var src = (c && c.callBgImage) || '';
     if (img) {
-      var src = settings.callBgImage || '';
       if (src) { img.src = src; img.style.display = 'block'; }
       else { img.removeAttribute('src'); img.style.display = 'none'; }
     }
     var inc = document.getElementById('call-inc-bg-img');
     if (inc) {
-      var s2 = settings.callBgImage || '';
-      if (s2) { inc.src = s2; inc.style.display = 'block'; }
+      if (src) { inc.src = src; inc.style.display = 'block'; }
       else { inc.removeAttribute('src'); inc.style.display = 'none'; }
     }
   }

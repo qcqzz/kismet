@@ -431,6 +431,24 @@ function loadAllData() {
 
   contacts = Array.isArray(savedContacts) ? savedContacts : [];
 
+  // 老版本把聊天 / 通话背景存在全局 settings 里，所有梦角共用一张。
+  // 升级时一次性复制给现有会话（含群聊），然后清空全局字段；
+  // 之后每个会话只认自己的 chatBgImage / callBgImage，互不影响。
+  if (settings.chatBgImage || settings.callBgImage) {
+    var _oldChatBg = settings.chatBgImage;
+    var _oldCallBg = settings.callBgImage;
+    contacts.forEach(function (c) {
+      if (_oldChatBg && !c.chatBgImage) c.chatBgImage = _oldChatBg;
+      if (_oldCallBg && !c.callBgImage) c.callBgImage = _oldCallBg;
+    });
+    settings.chatBgImage = '';
+    settings.callBgImage = '';
+  }
+  contacts.forEach(function (c) {
+    if (typeof c.chatBgImage !== 'string') c.chatBgImage = '';
+    if (typeof c.callBgImage !== 'string') c.callBgImage = '';
+  });
+
   messagesByContact = (savedMsgs && typeof savedMsgs === 'object') ? savedMsgs : {};
 
   // 基础字卡库（全员可用）：基础 + 自定义（自定义单独存，便于增删）

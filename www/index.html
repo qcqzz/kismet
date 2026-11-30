@@ -13,6 +13,7 @@
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="css/styles.css">
   <link rel="stylesheet" href="css/apps.css">
+  <link rel="stylesheet" href="css/companion.css">
   <link rel="stylesheet" href="vendor/fontawesome/css/all.min.css">
 </head>
 <body data-theme="ink">
@@ -302,6 +303,241 @@
     </div>
   </div>
 
+  <!-- ========== 陪伴功能 ========== -->
+
+  <!-- ① 陪伴模式选择（静态兜底；实际入口使用动态弹窗） -->
+  <div class="companion-modal" id="companion-modal">
+    <div class="modal-content companion-modal-content">
+      <div class="modal-title">
+        <i class="fas fa-hand-holding-heart"></i><span>陪伴</span>
+      </div>
+      <div class="companion-grid">
+        <div class="companion-mode-card" data-mode="study"><i class="fas fa-book-open"></i><span>一起学习</span></div>
+        <div class="companion-mode-card" data-mode="work"><i class="fas fa-laptop-code"></i><span>一起工作</span></div>
+        <div class="companion-mode-card" data-mode="exercise"><i class="fas fa-person-running"></i><span>一起运动</span></div>
+        <div class="companion-mode-card" data-mode="sleep"><i class="fas fa-moon"></i><span>一起睡觉</span></div>
+        <div class="companion-mode-card" data-mode="eat"><i class="fas fa-utensils"></i><span>一起吃饭</span></div>
+        <div class="companion-mode-card" data-mode="slack"><i class="fas fa-fish"></i><span>一起摸鱼</span></div>
+      </div>
+      <div class="modal-buttons">
+        <button class="modal-btn modal-btn-secondary" id="companion-modal-close">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 全屏陪伴页面 -->
+  <div id="companion-page" class="companion-page">
+    <div id="companion-bg-container" class="companion-bg-container"></div>
+    <div class="companion-overlay"></div>
+
+    <button id="companion-exit-btn" class="companion-ctrl-btn companion-exit-corner">
+      <i class="fas fa-xmark"></i>
+    </button>
+
+    <div id="companion-timer-area" class="companion-timer-glass">
+      <div id="companion-timer-display" class="companion-timer-display">00:00</div>
+      <div id="companion-timer-label" class="companion-timer-label">STUDY</div>
+      <div class="companion-timer-dots"><span></span><span></span><span></span></div>
+    </div>
+
+    <div class="companion-hint-bottom">
+      <span id="companion-hint-text">正在一起学习 · 加油</span>
+    </div>
+
+    <button id="companion-noise-btn" class="companion-ctrl-btn companion-noise-corner" title="背景音">
+      <i class="fas fa-music"></i>
+    </button>
+
+    <button id="companion-history-btn" class="companion-ctrl-btn companion-history-corner" title="本次对话">
+      <i class="fas fa-comment-dots"></i>
+    </button>
+
+    <button id="companion-keyboard-btn" class="companion-ctrl-btn companion-keyboard-corner" title="发消息">
+      <i class="fas fa-keyboard"></i>
+    </button>
+
+    <div id="companion-input-bar" class="companion-input-bar">
+      <input type="text" id="companion-input-field" class="companion-input-field" placeholder="说点什么吧…" maxlength="500" enterkeyhint="send" autocomplete="off">
+      <button id="companion-emoji-btn" class="companion-input-btn" title="表情包"><i class="far fa-smile"></i></button>
+      <button id="companion-image-btn" class="companion-input-btn" title="图片"><i class="far fa-image"></i></button>
+      <button id="companion-send-btn" class="companion-input-btn companion-input-send" title="发送"><i class="fas fa-paper-plane"></i></button>
+    </div>
+
+    <div id="companion-bubble-area" class="companion-bubble-area"></div>
+
+    <div id="companion-typing-indicator" class="companion-typing-indicator">
+      <div class="companion-typing-avatar"><i class="fas fa-user"></i></div>
+      <div class="companion-typing-bubble">
+        <span class="companion-typing-name"></span>
+        <span class="companion-typing-dots"><span></span><span></span><span></span></span>
+      </div>
+    </div>
+
+    <div id="companion-exit-confirm" class="companion-exit-confirm">
+      <div class="companion-exit-box">
+        <p>现在就要走了吗？</p>
+        <div class="companion-exit-btns">
+          <button id="exit-confirm-no" class="modal-btn modal-btn-secondary">再陪一会儿</button>
+          <button id="exit-confirm-yes" class="modal-btn modal-btn-primary">下次见</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 陪伴素材管理（背景 / 语音 / 白噪音 / 日记本背景，按梦角独立） -->
+  <div class="companion-modal" id="companion-manager-modal">
+    <div class="companion-modal-content" style="width:min(94vw,520px);max-height:88vh;overflow-y:auto;">
+      <div class="modal-title"><i class="fas fa-images"></i><span>陪伴素材</span></div>
+      <p class="companion-setup-desc">这些素材只属于当前梦角，切换梦角互不影响。</p>
+
+      <div class="companion-mgr-tabs" id="companion-bg-tabs" data-mgr="bg">
+        <button class="companion-mgr-tab active" data-mode="study"><i class="fas fa-book-open"></i><span>学习</span></button>
+        <button class="companion-mgr-tab" data-mode="work"><i class="fas fa-laptop-code"></i><span>工作</span></button>
+        <button class="companion-mgr-tab" data-mode="exercise"><i class="fas fa-person-running"></i><span>运动</span></button>
+        <button class="companion-mgr-tab" data-mode="sleep"><i class="fas fa-moon"></i><span>睡觉</span></button>
+        <button class="companion-mgr-tab" data-mode="eat"><i class="fas fa-utensils"></i><span>吃饭</span></button>
+        <button class="companion-mgr-tab" data-mode="slack"><i class="fas fa-fish"></i><span>摸鱼</span></button>
+      </div>
+      <div class="companion-mgr-list" id="companion-bg-list"></div>
+      <input type="file" id="companion-bg-upload-input" accept="image/*,video/*" multiple style="display:none">
+
+      <div class="companion-mgr-tabs" id="companion-voice-tabs" data-mgr="voice">
+        <button class="companion-mgr-tab active" data-mode="study"><i class="fas fa-book-open"></i><span>学习</span></button>
+        <button class="companion-mgr-tab" data-mode="work"><i class="fas fa-laptop-code"></i><span>工作</span></button>
+        <button class="companion-mgr-tab" data-mode="exercise"><i class="fas fa-person-running"></i><span>运动</span></button>
+        <button class="companion-mgr-tab" data-mode="sleep"><i class="fas fa-moon"></i><span>睡觉</span></button>
+        <button class="companion-mgr-tab" data-mode="eat"><i class="fas fa-utensils"></i><span>吃饭</span></button>
+        <button class="companion-mgr-tab" data-mode="slack"><i class="fas fa-fish"></i><span>摸鱼</span></button>
+      </div>
+      <div class="companion-mgr-list" id="companion-voice-list"></div>
+      <input type="file" id="companion-voice-upload-input" accept="audio/*" multiple style="display:none">
+
+      <div class="companion-mgr-tabs" id="companion-noise-tabs" data-mgr="noise">
+        <button class="companion-mgr-tab active" data-mode="study"><i class="fas fa-book-open"></i><span>学习</span></button>
+        <button class="companion-mgr-tab" data-mode="work"><i class="fas fa-laptop-code"></i><span>工作</span></button>
+        <button class="companion-mgr-tab" data-mode="exercise"><i class="fas fa-person-running"></i><span>运动</span></button>
+        <button class="companion-mgr-tab" data-mode="sleep"><i class="fas fa-moon"></i><span>睡觉</span></button>
+        <button class="companion-mgr-tab" data-mode="eat"><i class="fas fa-utensils"></i><span>吃饭</span></button>
+        <button class="companion-mgr-tab" data-mode="slack"><i class="fas fa-fish"></i><span>摸鱼</span></button>
+      </div>
+      <div class="companion-mgr-list" id="companion-noise-list"></div>
+      <input type="file" id="companion-noise-upload-input" accept="audio/*" multiple style="display:none">
+
+      <div class="companion-mgr-subtitle"><i class="fas fa-book"></i> 陪伴日记本背景</div>
+      <input type="file" id="diary-bg-input" accept="image/*" style="display:none">
+      <div class="bg-gallery" id="diary-bg-list"></div>
+      <div style="text-align:center;margin-top:10px;">
+        <button class="modal-btn modal-btn-secondary" id="diary-bg-reset" style="font-size:12px;padding:6px 12px;">
+          <i class="fas fa-undo"></i> 恢复默认背景
+        </button>
+      </div>
+
+      <div class="modal-buttons">
+        <button class="modal-btn modal-btn-secondary" id="companion-manager-close">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ 陪伴日记 -->
+  <div class="modal" id="companion-diary-modal">
+    <div class="modal-content cd-modal-content">
+      <div class="cd-header">
+        <div class="cd-title"><i class="fas fa-book"></i><span>陪伴日记</span></div>
+        <div class="cd-header-actions">
+          <button class="cd-stats-btn" id="cd-stats-btn"><i class="fas fa-chart-pie"></i><span>统计</span></button>
+        </div>
+      </div>
+
+      <div class="cd-toolbar">
+        <div class="cd-month-display" id="cd-month-display">
+          <span id="cd-month-text">2026年1月</span>
+          <i class="fas fa-chevron-down"></i>
+        </div>
+        <div class="cd-filters">
+          <div class="cd-chip" id="cd-chip-mode">
+            <span id="cd-chip-mode-label">种类</span>
+            <i class="fas fa-chevron-down"></i>
+            <div class="cd-dropdown" id="cd-dropdown-mode">
+              <div class="cd-dropdown-item" data-val="all">全部</div>
+              <div class="cd-dropdown-item" data-val="study">学习</div>
+              <div class="cd-dropdown-item" data-val="work">工作</div>
+              <div class="cd-dropdown-item" data-val="exercise">运动</div>
+              <div class="cd-dropdown-item" data-val="sleep">睡觉</div>
+              <div class="cd-dropdown-item" data-val="eat">吃饭</div>
+              <div class="cd-dropdown-item" data-val="slack">摸鱼</div>
+            </div>
+          </div>
+          <div class="cd-chip" id="cd-chip-init">
+            <span id="cd-chip-init-label">邀请</span>
+            <i class="fas fa-chevron-down"></i>
+            <div class="cd-dropdown" id="cd-dropdown-init">
+              <div class="cd-dropdown-item" data-val="all">全部</div>
+              <div class="cd-dropdown-item" data-val="partner" data-name-partner>梦角邀请</div>
+              <div class="cd-dropdown-item" data-val="user" data-name-me>我邀请</div>
+              <div class="cd-dropdown-item" data-val="missed" data-name-missed>我错过了</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="cd-cal-popup" id="cd-cal-popup">
+        <div class="cd-cal-year">
+          <button class="cd-cal-year-btn" id="cd-cal-prev-year"><i class="fas fa-chevron-left"></i></button>
+          <span class="cd-cal-year-label" id="cd-cal-year-label">2026</span>
+          <button class="cd-cal-year-btn" id="cd-cal-next-year"><i class="fas fa-chevron-right"></i></button>
+        </div>
+        <div class="cd-cal-months" id="cd-cal-months"></div>
+      </div>
+
+      <div class="cd-body">
+        <div class="cd-spine">
+          <div class="cd-ring-wrap"><div class="cd-ring-back"></div><div class="cd-ring-front"></div></div>
+          <div class="cd-ring-wrap"><div class="cd-ring-back"></div><div class="cd-ring-front"></div></div>
+          <div class="cd-ring-wrap"><div class="cd-ring-back"></div><div class="cd-ring-front"></div></div>
+          <div class="cd-ring-wrap"><div class="cd-ring-back"></div><div class="cd-ring-front"></div></div>
+          <div class="cd-ring-wrap"><div class="cd-ring-back"></div><div class="cd-ring-front"></div></div>
+          <div class="cd-ring-wrap"><div class="cd-ring-back"></div><div class="cd-ring-front"></div></div>
+        </div>
+        <div class="cd-pages" id="cd-pages"></div>
+      </div>
+
+      <div class="cd-stats-view" id="cd-stats-view">
+        <div class="cd-stats-back" id="cd-stats-back"><i class="fas fa-arrow-left"></i><span>返回日记</span></div>
+        <div class="cd-stats-body">
+          <div class="cd-totals">
+            <div class="cd-total-card"><div class="cd-total-num" id="cd-total-count">0</div><div class="cd-total-label">累计陪伴次数</div></div>
+            <div class="cd-total-card"><div class="cd-total-num" id="cd-total-duration">0min</div><div class="cd-total-label">累计陪伴时长</div></div>
+          </div>
+          <div class="cd-chart-section">
+            <div class="cd-chart-title">邀请来源</div>
+            <div class="cd-pie-wrap"><canvas id="cd-pie-init" width="120" height="120"></canvas><div class="cd-legend" id="cd-legend-init"></div></div>
+          </div>
+          <div class="cd-chart-section">
+            <div class="cd-chart-title">种类分布</div>
+            <div class="cd-pie-wrap"><canvas id="cd-pie-mode" width="120" height="120"></canvas><div class="cd-legend" id="cd-legend-mode"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-buttons" style="position:sticky;bottom:0;background:var(--secondary-bg);border-top:1px solid var(--border-color);padding:12px 0 0;z-index:10;margin-top:8px;margin-left:-24px;margin-right:-24px;padding-left:24px;padding-right:24px;padding-bottom:max(14px, env(safe-area-inset-bottom, 0px));">
+        <button class="modal-btn modal-btn-secondary" id="close-companion-diary">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 备注编辑弹层 -->
+  <div class="modal" id="cd-note-edit-modal">
+    <div class="modal-content" style="max-width:340px;">
+      <div class="modal-title"><i class="fas fa-pen"></i><span>编辑备注</span></div>
+      <div id="cd-note-edit-info" style="font-size:13px;color:var(--text-secondary);margin-bottom:12px;"></div>
+      <textarea class="modal-textarea" id="cd-note-edit-textarea" rows="4" placeholder="今天和梦角的陪伴时光，想记下点什么…" style="margin-bottom:8px;"></textarea>
+      <div class="modal-buttons" style="padding-top:8px;">
+        <button class="modal-btn modal-btn-secondary" id="cd-note-edit-cancel">取消</button>
+        <button class="modal-btn modal-btn-primary" id="cd-note-edit-save">保存</button>
+      </div>
+    </div>
+  </div>
+
   <script src="js/config.js"></script>
   <script src="js/state.js"></script>
   <script src="js/storage.js"></script>
@@ -325,6 +561,9 @@
   <script src="js/features/call.js"></script>
   <script src="js/features/inputbar.js"></script>
   <script src="js/features/cards.js"></script>
+  <script src="js/features/companion-bridge.js"></script>
+  <script src="js/features/companion.js"></script>
+  <script src="js/features/companion-diary.js"></script>
   <script src="js/features/share.js"></script>
   <script src="js/features/cardlib.js"></script>
   <script src="js/lib/jszip.min.js"></script>
