@@ -417,6 +417,7 @@ function _rlToolbarHtml(ctx) {
       '<div class="rl-btn-row">' +
         '<button class="rl-tool-btn' + (_rlBatchMode ? ' active' : '') + '" id="tb-batch-btn"><i class="fas fa-check-square"></i> ' + (_rlBatchMode ? '退出批量' : '批量管理') + '</button>' +
         '<button class="rl-tool-btn" id="tb-groups-btn"><i class="fas fa-folder"></i> 分组管理</button>' +
+        '<button class="rl-tool-btn" id="tb-dedup-btn"><i class="fas fa-broom"></i> 一键去重</button>' +
         '<button class="rl-tool-btn" id="tb-batch-import-btn"><i class="fas fa-layer-group"></i> 批量导入</button>' +
         '<button class="rl-tool-btn" id="tb-import-btn"><i class="fas fa-upload"></i> 导入文件</button>' +
         '<button class="rl-tool-btn" id="tb-export-btn"><i class="fas fa-download"></i> 导出</button>' +
@@ -490,6 +491,52 @@ function _rlDeleteItem(item, ctx) {
     }
   });
   for (var j = ctx.disabled.length - 1; j >= 0; j--) { if (ctx.disabled[j] === item) ctx.disabled.splice(j, 1); }
+}
+
+// 一键去重（对齐 chat）：保留首次出现的写法，去掉归一化后重复的条目
+function _rlDedupe(ctx, rerender) {
+  var kept = Object.create(null);       // 归一化 → 保留的原文
+  var nextPool = [];
+  var removed = 0;
+  ctx.pool.forEach(function (raw) {
+    var t = String(raw == null ? '' : raw).trim();
+    if (!t) { removed++; return; }
+    var key = _rlNormText(t);
+    if (kept[key]) { removed++; return; }
+    kept[key] = t;
+    nextPool.push(t);
+  });
+  ctx.pool.length = 0;
+  nextPool.forEach(function (t) { ctx.pool.push(t); });
+
+  // 分组 / 屏蔽里的重复项一起清掉；指向重复写法的引用改到保留的那一条
+  ctx.groups.forEach(function (g) {
+    if (!Array.isArray(g.items)) { g.items = []; return; }
+    var seen = Object.create(null);
+    var next = [];
+    g.items.forEach(function (it) {
+      var key = _rlNormText(it);
+      if (seen[key]) return;
+      seen[key] = true;
+      next.push(kept[key] || it);
+    });
+    g.items = next;
+  });
+  var dseen = Object.create(null);
+  var nextDisabled = [];
+  ctx.disabled.forEach(function (it) {
+    var key = _rlNormText(it);
+    if (dseen[key]) { removed++; return; }
+    dseen[key] = true;
+    nextDisabled.push(kept[key] || it);
+  });
+  ctx.disabled.length = 0;
+  nextDisabled.forEach(function (t) { ctx.disabled.push(t); });
+
+  _rlBatchSelected = [];
+  saveData();
+  rerender();
+  toast(removed ? ('已清理 ' + removed + ' 条重复字卡') : '没有重复字卡');
 }
 
 function _rlEditItem(item, ctx, rerender) {
@@ -682,16 +729,42 @@ function _rlImportPayload(data) {
   return { replies: [], groups: [] };
 }
 
+// 去重归一化：忽略首尾空白、连续空白和大小写（对齐 chat 的 normalizeStringStrict）
+function _rlNormText(s) {
+  return String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+// 批量加字卡：只保留库里没有的新条目（同一条输入内部也去重），返回新增 / 跳过数量
+function _rlAddMany(ctx, list) {
+  var seen = Object.create(null);
+  ctx.pool.forEach(function (t) { seen[_rlNormText(t)] = true; });
+  var added = 0;
+  var skipped = 0;
+  (list || []).forEach(function (raw) {
+    var t = String(raw == null ? '' : raw).trim();
+    if (!t) return;
+    var key = _rlNormText(t);
+    if (seen[key]) { skipped++; return; }
+    seen[key] = true;
+    ctx.pool.push(t);
+    added++;
+  });
+  return { added: added, skipped: skipped };
+}
+
 function _rlImportJson(data, ctx) {
   var payload = _rlImportPayload(data);
   var added = 0;
+  var skipped = 0;
   var addedGroups = 0;
   var seen = Object.create(null);
-  ctx.pool.forEach(function (t) { seen[String(t).trim()] = true; });
+  ctx.pool.forEach(function (t) { seen[_rlNormText(t)] = true; });
   var push = function (t) {
     t = String(t).trim();
-    if (!t || seen[t]) return;
-    seen[t] = true;
+    if (!t) return;
+    var key = _rlNormText(t);
+    if (seen[key]) { skipped++; return; }
+    seen[key] = true;
     ctx.pool.push(t);
     added++;
   };
@@ -717,11 +790,14 @@ function _rlImportJson(data, ctx) {
       addedGroups++;
     }
     if (!Array.isArray(exist.items)) exist.items = [];
+    var groupSeen = Object.create(null);
+    exist.items.forEach(function (it) { groupSeen[_rlNormText(it)] = true; });
     (Array.isArray(g.items) ? g.items : []).forEach(function (it) {
       if (typeof it !== 'string') return;
       var t = it.trim();
       if (!t) return;
-      if (exist.items.indexOf(t) === -1) exist.items.push(t);
+      var key = _rlNormText(t);
+      if (!groupSeen[key]) { groupSeen[key] = true; exist.items.push(t); }
       // 分组里出现、但主字卡列表里没有的条目也补进池，保证可抽取
       if (groupItems.indexOf(t) === -1) groupItems.push(t);
     });
@@ -733,7 +809,7 @@ function _rlImportJson(data, ctx) {
   // 主字卡之后补上只存在于分组里的条目，尽量保持备份里的顺序
   groupItems.forEach(push);
 
-  return { added: added, groups: addedGroups };
+  return { added: added, groups: addedGroups, skipped: skipped };
 }
 
 function _rlImportFile(ctx, rerender) {
@@ -751,18 +827,21 @@ function _rlImportFile(ctx, rerender) {
         var head = text.trim().charAt(0);
         // 不只看扩展名：chat 的字卡备份即使被改名成 .txt，也按 JSON 解析
         var isJson = /\.json$/i.test(file.name) || head === '{' || head === '[';
-        var result = { added: 0, groups: 0 };
+        var result = { added: 0, groups: 0, skipped: 0 };
         if (isJson) {
           result = _rlImportJson(JSON.parse(text), ctx);
         } else {
-          text.split(/\r?\n/).forEach(function (line) {
-            var t = line.trim();
-            if (t) { ctx.pool.push(t); result.added++; }
-          });
+          // 纯文本（每行一条）也自动去重：已经有的、重复的行都跳过
+          result = _rlAddMany(ctx, text.split(/\r?\n/));
         }
         saveData(); rerender();
-        if (!result.added && !result.groups) { toast('文件里没有可导入的字卡'); return; }
-        toast('已导入 ' + result.added + ' 条字卡' + (result.groups ? '、' + result.groups + ' 个分组' : ''));
+        if (!result.added && !result.groups) {
+          toast(result.skipped ? ('没有新字卡，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的字卡');
+          return;
+        }
+        toast('已导入 ' + result.added + ' 条字卡' +
+          (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : '') +
+          (result.groups ? '、' + result.groups + ' 个分组' : ''));
       } catch (e) {
         toast('文件解析失败');
       }
@@ -825,6 +904,9 @@ function _rlBindListEvents(body, rerender, ctx) {
   var groupsBtn = body.querySelector('#tb-groups-btn');
   if (groupsBtn) groupsBtn.addEventListener('click', function () { _rlShowGroupManager(ctx, rerender); });
 
+  var dedupBtn = body.querySelector('#tb-dedup-btn');
+  if (dedupBtn) dedupBtn.addEventListener('click', function () { _rlDedupe(ctx, rerender); });
+
   var exportBtn = body.querySelector('#tb-export-btn');
   if (exportBtn) exportBtn.addEventListener('click', function () { _rlExport(ctx); });
 
@@ -836,9 +918,10 @@ function _rlBindListEvents(body, rerender, ctx) {
     batchImportBtn.addEventListener('click', function () {
       var title = ctx.kind === 'pool' ? ('批量导入 · ' + _rlPoolName() + ' 的专属库') : '批量导入字卡库';
       batchImportModal(title, '', function (lines) {
-        lines.forEach(function (l) { ctx.pool.push(l); });
+        var r = _rlAddMany(ctx, lines);
         saveData(); rerender();
-        toast('已导入 ' + lines.length + ' 条');
+        if (!r.added) { toast(r.skipped ? ('没有新字卡，已跳过 ' + r.skipped + ' 条重复') : '没有可导入的内容'); return; }
+        toast('已导入 ' + r.added + ' 条' + (r.skipped ? '，跳过 ' + r.skipped + ' 条重复' : ''));
       });
     });
   }
@@ -1371,7 +1454,8 @@ function bindCardListEvents(body, rerender) {
       var input = body.querySelector('#new-reply-input');
       var val = input.value.trim();
       if (!val) return;
-      replyPool.push(val);
+      var r = _rlAddMany(_rlCtx(), [val]);
+      if (!r.added) { toast('已经有了'); return; }
       saveData();
       rerender();
       toast('已添加');
@@ -1406,7 +1490,8 @@ function bindPoolListEvents(body, rerender) {
       var val = input.value.trim();
       if (!val) return;
       if (!contactReplyPools[_poolSelContact]) contactReplyPools[_poolSelContact] = [];
-      contactReplyPools[_poolSelContact].push(val);
+      var r = _rlAddMany(_rlCtx(), [val]);
+      if (!r.added) { toast('已经有了'); return; }
       saveData();
       rerender();
       toast('已添加到专属库');
@@ -1902,8 +1987,13 @@ function importData() {
             var result = _rlImportJson(data, ctx);
             saveData();
             renderSettings();
-            if (!result.added && !result.groups) { toast('文件里没有可导入的字卡'); return; }
-            toast('已导入 ' + result.added + ' 条字卡' + (result.groups ? '、' + result.groups + ' 个分组' : ''));
+            if (!result.added && !result.groups) {
+              toast(result.skipped ? ('没有新字卡，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的字卡');
+              return;
+            }
+            toast('已导入 ' + result.added + ' 条字卡' +
+              (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : '') +
+              (result.groups ? '、' + result.groups + ' 个分组' : ''));
           });
           return;
         }
