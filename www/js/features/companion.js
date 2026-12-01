@@ -240,9 +240,62 @@
         if (typeof showNotification === 'function') showNotification(msg, type);
     }
 
+    // 是否有陪伴相关的全屏层级 / 弹窗正在显示（用于避免随机邀请插进来）
+    function companionLayersOpen() {
+        if (window.CompanionNav && (
+            window.CompanionNav.isOpen('companion-scene-screen') ||
+            window.CompanionNav.isOpen('companion-time-screen') ||
+            window.CompanionNav.isOpen('companion-pick-screen') ||
+            window.CompanionNav.isOpen('companion-home-screen')
+        )) return true;
+        return !!document.querySelector('#companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic');
+    }
+
     // ─── 弹窗：陪伴选择（第一层：选场景）────────────────────────────────────
 
+    const SCENE_HINTS = {
+        study:    '安静地看会儿书',
+        work:     '一起专注做事',
+        exercise: '动一动身体',
+        sleep:    '好好睡一觉',
+        eat:      '慢慢吃顿饭',
+        slack:    '偷偷懒也没关系'
+    };
+
+    // 全屏选场景界面
+    function openSceneScreen() {
+        const cards = Object.entries(MODES).map(([key, cfg]) => `
+            <button class="c-scene-card" type="button" data-mode="${key}">
+                <span class="c-scene-icon"><i class="fas ${cfg.icon}"></i></span>
+                <span class="c-scene-label">${cfg.label.replace(/^一起/, '')}</span>
+                <span class="c-scene-hint">${SCENE_HINTS[key] || ''}</span>
+            </button>
+        `).join('');
+
+        const html = '<div class="c-picker-intro">' +
+                '<div class="c-pi-icon"><i class="fas fa-hand-holding-heart"></i></div>' +
+                '<div class="c-pi-title">想一起做点什么？</div>' +
+                '<div class="c-pi-sub">选一个场景，再决定这次陪多久</div>' +
+            '</div>' +
+            '<div class="c-scene-grid">' + cards + '</div>';
+
+        window.CompanionNav.open('companion-scene-screen', {
+            title: '陪伴',
+            subtitle: '选择一个场景',
+            html: html,
+            onMount: function (el) {
+                el.querySelectorAll('.c-scene-card').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        selectMode(btn.getAttribute('data-mode'));
+                    });
+                });
+            }
+        });
+    }
+
     function openCompanionModal() {
+        if (window.CompanionNav) { openSceneScreen(); return; }
+
         // 先移除可能残留的旧弹窗
         const existing = document.getElementById('companion-modal-dynamic');
         if (existing) existing.remove();
@@ -516,7 +569,8 @@
     async function selectMode(mode) {
         currentMode = mode;
         window._companionSessionInitiator = 'user'; // 用户主动发起
-        closeCompanionModal();
+        // 全屏层级时：场景页留在下面，时长页压上来，返回可以回到场景
+        if (!window.CompanionNav) closeCompanionModal();
         // 打开时间选择，用户选完后再走邀请等待流程
         openTimeModal(mode, (selectedTime) => {
             // 时间已经在 openTimeModal 内部设置好（isCountdown/timerSeconds/totalSeconds）
@@ -704,7 +758,8 @@
         if (typeof window._cinemaShouldBlockInterruptions === 'function' && window._cinemaShouldBlockInterruptions()) return;
         // 如果当前已经在陪伴中或有其他陪伴弹窗/过渡画面在，跳过
         if (document.getElementById('companion-page')?.classList.contains('active')) return;
-        if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, #companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic, .companion-transition')) return;
+        if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, .companion-transition')) return;
+        if (companionLayersOpen()) return;
         // 通话中不弹陪伴邀请
         const isCallActive = document.getElementById('call-window')?.classList.contains('visible')
             || document.getElementById('call-incoming-overlay')?.classList.contains('visible')
@@ -1460,9 +1515,61 @@
     }
 
 
+    // ─── 时间选择（全屏层级）─────────────────────────────────────────────────
+
+    function openTimeScreen(mode, onSelected) {
+        const cfg = MODES[mode];
+        const partnerName = getPartnerName();
+
+        const timesHtml = cfg.times.map(t => {
+            if (t === 'rest') {
+                return '<button class="c-time-btn c-time-rest" type="button" data-time="rest">' +
+                    '<span class="c-time-num"><i class="fas fa-cloud-moon"></i></span>' +
+                    '<span class="c-time-unit">好好休息</span>' +
+                '</button>';
+            }
+            return '<button class="c-time-btn" type="button" data-time="' + t + '">' +
+                '<span class="c-time-num">' + t + '</span>' +
+                '<span class="c-time-unit">分钟</span>' +
+            '</button>';
+        }).join('');
+
+        const html = '<div class="c-time-lead">和 ' + (partnerName || '梦角') + ' 一起' +
+                cfg.label.replace(/^一起/, '') + '<br>这次陪你多久？</div>' +
+            '<div class="c-time-grid">' + timesHtml + '</div>' +
+            '<div class="c-time-note">选好时间后，就会把邀请发给 ' + (partnerName || '梦角') + '</div>';
+
+        window.CompanionNav.open('companion-time-screen', {
+            title: cfg.label,
+            subtitle: '选择陪伴时长',
+            html: html,
+            onMount: function (el) {
+                el.querySelectorAll('.c-time-btn').forEach(function (btn) {
+                    btn.addEventListener('click', function () {
+                        const t = btn.getAttribute('data-time');
+                        if (window.CompanionNav) window.CompanionNav.closeAll(true);
+                        if (t === 'rest') {
+                            isCountdown = false;
+                            timerSeconds = 0;
+                            totalSeconds = 0;
+                        } else {
+                            isCountdown = true;
+                            timerSeconds = parseInt(t, 10) * 60;
+                            totalSeconds = parseInt(t, 10) * 60;
+                        }
+                        if (typeof onSelected === 'function') onSelected(t);
+                        else openCompanionPage();
+                    });
+                });
+            }
+        });
+    }
+
     // ─── 时间选择弹窗 ────────────────────────────────────────────────────────
 
     function openTimeModal(mode, onSelected) {
+        if (window.CompanionNav) { openTimeScreen(mode, onSelected); return; }
+
         const cfg = MODES[mode];
 
         const timesHtml = cfg.times.map(t => {
@@ -1570,6 +1677,9 @@
         opts = opts || {};
         const cfg = MODES[currentMode];
         const page = $('companion-page');
+
+        // 进入陪伴页前收起所有陪伴层级界面（z-index 高于陪伴页）
+        if (window.CompanionNav) window.CompanionNav.closeAll(true);
 
         if (!page) {
             notify('陪伴页面加载失败，请刷新页面重试', 'error');
@@ -4260,7 +4370,11 @@
     // 用户点击顶部"陪伴"按钮的真正入口
     async function handleEntryClick() {
         // 检查是否已经在某个陪伴流程中
-        if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, #companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic')) {
+        if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay')) {
+            console.log('[companion] 已经在陪伴流程中，跳过');
+            return;
+        }
+        if (companionLayersOpen()) {
             console.log('[companion] 已经在陪伴流程中，跳过');
             return;
         }

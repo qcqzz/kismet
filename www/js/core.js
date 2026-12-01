@@ -478,7 +478,15 @@ function buildMsgRow(msg) {
   }
 
   var isUser = msg.sender === 'user';
-  row.className = 'msg-row ' + (isUser ? 'user' : 'partner') + (msg.recalled ? ' recalled' : '')
+
+  // 撤回提示：和拍一拍一样，用中间的小框，不再显示成左右气泡
+  if (msg.recalled) {
+    row.className = 'msg-row system';
+    row.innerHTML = '<div class="sys-text">' + (isUser ? '你撤回了一条消息' : '对方撤回了一条消息') + '</div>';
+    return row;
+  }
+
+  row.className = 'msg-row ' + (isUser ? 'user' : 'partner')
     + (msg.type === 'redpacket' ? ' rp-row' : (msg.type === 'question' ? ' question-row' : ''));
   row.dataset.id = msg.id;
 
@@ -509,10 +517,7 @@ function buildMsgRow(msg) {
     : '';
 
   var body;
-  if (msg.recalled) {
-    body = '<div class="bubble">' + (isUser ? '你撤回了一条消息' : '对方撤回了一条消息') + '</div>';
-  } else {
-    var inner = '';
+  var inner = '';
     if (msg.replyTo) {
       inner += '<div class="quote-box">' + escapeHtml(msg.replyTo.text) + '</div>';
     }
@@ -544,7 +549,6 @@ function buildMsgRow(msg) {
       bubbleCls += isUser ? ' message-sent' : ' message-received';
     }
     body = '<div class="' + bubbleCls + '">' + inner + '</div>';
-  }
 
   var favMark = msg.favorited ? '<span class="fav-mark"><i class="fas fa-heart"></i></span>' : '';
   var readMark = '';

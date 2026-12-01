@@ -625,15 +625,22 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
 .msg-row.user .msg-meta { justify-content: flex-end; }
 .msg-meta .fav-mark { color: var(--ink); }
 
-/* 撤回 */
-.msg-recalled { font-size: 12px; color: var(--ink-3); text-align: center; padding: 6px 0; }
+/* 撤回：和拍一拍一样，用消息流中间的小提示框 */
 .msg-row.recalled .bubble { background: var(--bg); color: var(--ink-3); box-shadow: none; border: 1px dashed var(--line-strong); cursor: pointer; }
 
-/* 系统消息 */
-.msg-row.system { justify-content: center; }
+/* 系统消息（拍一拍 / 撤回提示） */
+.msg-row.system { justify-content: center; padding: 6px 12px; }
 .sys-text {
   font-size: 12px; color: var(--ink-3);
-  background: rgba(255,255,255,0.6); border-radius: 4px; padding: 4px 10px;
+  background: rgba(120, 120, 128, 0.10);
+  border-radius: 999px;
+  padding: 5px 12px;
+  max-width: 82%;
+  text-align: center;
+  line-height: 1.5;
+  letter-spacing: 0.2px;
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
 }
 
 .empty-state {

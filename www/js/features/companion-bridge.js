@@ -147,11 +147,41 @@
       if (typeof toast === 'function') toast('还没有梦角，先去消息页新建一位吧');
       return;
     }
-    if (typeof showSheet !== 'function') { done(list[0].id); return; }
-    showSheet('选择一位梦角', list.map(function (c) {
-      return { label: '<i class="fas fa-user"></i> ' + esc(c.name || '梦角'), act: c.id };
-    }), function (act) {
-      if (act) done(act);
+    if (!window.CompanionNav) { done(list[0].id); return; }
+
+    var items = list.map(function (c) {
+      var ava = (typeof contactAvatar === 'function' && typeof avatarHtml === 'function')
+        ? avatarHtml(contactAvatar(c))
+        : '<i class="fas fa-user"></i>';
+      return '<button class="c-pick-item" type="button" data-cid="' + esc(c.id) + '">' +
+        '<span class="c-pick-avatar">' + ava + '</span>' +
+        '<span class="c-pick-main">' +
+          '<span class="c-pick-name">' + esc(c.name || '梦角') + '</span>' +
+          '<span class="c-pick-sub">一起学习 · 工作 · 运动 · 睡觉</span>' +
+        '</span>' +
+        '<i class="fas fa-chevron-right c-pick-chevron"></i>' +
+      '</button>';
+    }).join('');
+
+    var html = '<div class="c-picker-intro">' +
+        '<div class="c-pi-icon"><i class="fas fa-hand-holding-heart"></i></div>' +
+        '<div class="c-pi-title">想和谁一起待一会儿？</div>' +
+        '<div class="c-pi-sub">选一位梦角，进入只属于你们的陪伴空间</div>' +
+      '</div>' +
+      '<div class="c-pick-list">' + items + '</div>';
+
+    window.CompanionNav.open('companion-pick-screen', {
+      title: '陪伴',
+      subtitle: '选择一位梦角',
+      html: html,
+      onMount: function (el) {
+        el.querySelectorAll('.c-pick-item').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            // 选梦角层留在下面，返回时可以回到这里
+            done(btn.getAttribute('data-cid'));
+          });
+        });
+      }
     });
   }
 
@@ -176,27 +206,105 @@
 
   async function mediaFor(cid) {
     await loadFor(cid);
-    var modal = document.getElementById('companion-manager-modal');
-    if (!modal) return;
-    if (window.CompanionFeature && typeof window.CompanionFeature.renderManagers === 'function') {
-      window.CompanionFeature.renderManagers();
+    var el = document.getElementById('companion-manager-modal');
+    if (!el) return;
+    if (!window.CompanionNav) {
+      el.classList.add('active');
+      if (window.CompanionFeature && typeof window.CompanionFeature.renderManagers === 'function') {
+        window.CompanionFeature.renderManagers();
+      }
+      if (typeof window.renderDiaryBgGallery === 'function') window.renderDiaryBgGallery();
+      return;
     }
-    modal.classList.add('active');
-    if (typeof window.renderDiaryBgGallery === 'function') window.renderDiaryBgGallery();
+    window.CompanionNav.open('companion-manager-modal', {
+      onMount: function () {
+        if (window.CompanionFeature && typeof window.CompanionFeature.renderManagers === 'function') {
+          window.CompanionFeature.renderManagers();
+        }
+        if (typeof window.renderDiaryBgGallery === 'function') window.renderDiaryBgGallery();
+      }
+    });
   }
 
-  function openHome(cid) {
+  // 从陪伴主页进入具体功能：主页层级留在下面，返回时可以逐级退回去
+  function startFlow(cid) {
+    startFor(cid);
+  }
+
+  async function companionStats(cid) {
+    var empty = { count: 0, dur: 0 };
+    try {
+      var list = await CompanionStore.getItem('companionDiary__' + cid);
+      if (!Array.isArray(list)) return empty;
+      var normal = list.filter(function (e) { return e && !e.missed; });
+      var dur = normal.reduce(function (s, e) { return s + (e.duration || 0); }, 0);
+      return { count: normal.length, dur: dur };
+    } catch (e) {
+      return empty;
+    }
+  }
+
+  function fmtTotalDur(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    var mins = Math.floor(sec / 60);
+    if (mins >= 60) {
+      var h = (mins / 60).toFixed(1);
+      if (h.endsWith('.0')) h = h.slice(0, -2);
+      return h + ' 小时';
+    }
+    return mins + ' 分钟';
+  }
+
+  async function openHome(cid) {
     var c = (typeof memberById === 'function') ? memberById(cid) : null;
     if (!c) return;
-    if (typeof showSheet !== 'function') { startFor(cid); return; }
-    showSheet((c.name || '梦角') + ' · 陪伴', [
-      { label: '<i class="fas fa-hand-holding-heart"></i> 发起陪伴', act: 'start' },
-      { label: '<i class="fas fa-book"></i> 陪伴记录', act: 'diary' },
-      { label: '<i class="fas fa-images"></i> 背景 / 语音 / 白噪音', act: 'media' }
-    ], function (act) {
-      if (act === 'start') startFor(cid);
-      else if (act === 'diary') diaryFor(cid);
-      else if (act === 'media') mediaFor(cid);
+    await loadFor(cid);
+    if (!window.CompanionNav) { startFor(cid); return; }
+
+    var stats = await companionStats(cid);
+    var ava = (typeof contactAvatar === 'function' && typeof avatarHtml === 'function')
+      ? avatarHtml(contactAvatar(c))
+      : '<i class="fas fa-user"></i>';
+
+    var html = '<div class="c-home-hero">' +
+        '<div class="c-home-avatar">' + ava + '</div>' +
+        '<div class="c-home-name">' + esc(c.name || '梦角') + '</div>' +
+        '<div class="c-home-quote">今天也想和你一起待一会儿。</div>' +
+        '<div class="c-home-stats">' +
+          '<span class="c-home-stat">陪伴 <b>' + stats.count + '</b> 次</span>' +
+          '<span class="c-home-stat">累计 <b>' + fmtTotalDur(stats.dur) + '</b></span>' +
+        '</div>' +
+      '</div>' +
+      '<div class="c-home-actions">' +
+        '<button class="c-home-action primary" type="button" data-act="start">' +
+          '<span class="c-ha-icon"><i class="fas fa-hand-holding-heart"></i></span>' +
+          '<span class="c-ha-main"><span class="c-ha-title">发起陪伴</span><span class="c-ha-sub">选一个场景，一起待一会儿</span></span>' +
+          '<i class="fas fa-chevron-right c-pick-chevron"></i>' +
+        '</button>' +
+        '<button class="c-home-action" type="button" data-act="diary">' +
+          '<span class="c-ha-icon"><i class="fas fa-book"></i></span>' +
+          '<span class="c-ha-main"><span class="c-ha-title">陪伴记录</span><span class="c-ha-sub">翻翻属于你们的日程本</span></span>' +
+          '<i class="fas fa-chevron-right c-pick-chevron"></i>' +
+        '</button>' +
+        '<button class="c-home-action" type="button" data-act="media">' +
+          '<span class="c-ha-icon"><i class="fas fa-images"></i></span>' +
+          '<span class="c-ha-main"><span class="c-ha-title">背景 / 语音 / 白噪音</span><span class="c-ha-sub">为每个场景准备专属氛围</span></span>' +
+          '<i class="fas fa-chevron-right c-pick-chevron"></i>' +
+        '</button>' +
+      '</div>';
+
+    window.CompanionNav.open('companion-home-screen', {
+      title: '陪伴',
+      subtitle: c.name || '梦角',
+      html: html,
+      onMount: function (el) {
+        var startBtn = el.querySelector('[data-act="start"]');
+        var diaryBtn = el.querySelector('[data-act="diary"]');
+        var mediaBtn = el.querySelector('[data-act="media"]');
+        if (startBtn) startBtn.addEventListener('click', function () { startFlow(cid); });
+        if (diaryBtn) diaryBtn.addEventListener('click', function () { diaryFor(cid); });
+        if (mediaBtn) mediaBtn.addEventListener('click', function () { mediaFor(cid); });
+      }
     });
   }
 
@@ -225,6 +333,12 @@
       if (!list.length) return;
       if (document.getElementById('companion-page') &&
           document.getElementById('companion-page').classList.contains('active')) return;
+      if (window.CompanionNav && (
+          window.CompanionNav.isOpen('companion-pick-screen') ||
+          window.CompanionNav.isOpen('companion-home-screen') ||
+          window.CompanionNav.isOpen('companion-scene-screen') ||
+          window.CompanionNav.isOpen('companion-time-screen')
+      )) return;
       if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, #companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic, .companion-transition')) return;
       _randomBusy = true;
       try {
@@ -241,8 +355,12 @@
     }
   };
 
-  // ---------- 素材管理弹窗 ----------
+  // ---------- 素材管理界面 ----------
   function closeManager() {
+    if (window.CompanionNav && window.CompanionNav.isOpen('companion-manager-modal')) {
+      window.CompanionNav.back();
+      return;
+    }
     var modal = document.getElementById('companion-manager-modal');
     if (modal) modal.classList.remove('active');
   }
@@ -250,9 +368,6 @@
   document.addEventListener('DOMContentLoaded', function () {
     var modal = document.getElementById('companion-manager-modal');
     if (!modal) return;
-    modal.addEventListener('click', function (e) {
-      if (e.target === modal) closeManager();
-    });
     var close = document.getElementById('companion-manager-close');
     if (close) close.addEventListener('click', closeManager);
   });

@@ -580,9 +580,18 @@
         document.getElementById('cd-note-edit-info').textContent = info;
         document.getElementById('cd-note-edit-textarea').value = entry.userNote || '';
 
-        const modal = document.getElementById('cd-note-edit-modal');
-        if (typeof showModal === 'function') showModal(modal);
-        else modal.style.display = 'flex';
+        // 备注编辑是全屏层级界面，从右侧滑入
+        if (window.CompanionNav) {
+            window.CompanionNav.open('cd-note-edit-modal', {
+                onClose: function () { _editingEntryId = null; }
+            });
+        } else {
+            const modal = document.getElementById('cd-note-edit-modal');
+            if (typeof showModal === 'function') showModal(modal);
+            else modal.style.display = 'flex';
+        }
+        const ta = document.getElementById('cd-note-edit-textarea');
+        if (ta) setTimeout(function () { try { ta.focus(); } catch (e) {} }, 320);
     }
     async function saveNoteFromEditor() {
         if (!_editingEntryId) return;
@@ -590,9 +599,13 @@
         if (!entry) return;
         entry.userNote = (document.getElementById('cd-note-edit-textarea').value || '').trim();
         await saveDiary();
-        const modal = document.getElementById('cd-note-edit-modal');
-        if (typeof hideModal === 'function') hideModal(modal);
-        else modal.style.display = 'none';
+        if (window.CompanionNav) {
+            window.CompanionNav.back();
+        } else {
+            const modal = document.getElementById('cd-note-edit-modal');
+            if (typeof hideModal === 'function') hideModal(modal);
+            else modal.style.display = 'none';
+        }
         _editingEntryId = null;
         renderList();
     }
@@ -745,7 +758,7 @@
         if (missedItem) missedItem.textContent = userName + '错过了';
     }
 
-    // ─── 主入口：打开日记 modal ──────────────────────
+    // ─── 主入口：打开日记（全屏日程本） ──────────────
     async function openDiaryModal() {
         await loadDiary();
 
@@ -759,6 +772,10 @@
         refreshDropdownNames();
         updateChipLabel('mode', 'all');
         updateChipLabel('init', 'all');
+
+        // 标题副文本显示当前梦角
+        const subtitle = document.getElementById('cd-subtitle');
+        if (subtitle) subtitle.textContent = '和 ' + getPartnerName() + ' 的陪伴记录';
 
         // 重置下拉项高亮
         document.querySelectorAll('.cd-dropdown-item').forEach(i => i.classList.remove('active'));
@@ -778,9 +795,19 @@
             window.applyCompanionDiaryBg('');
         }
 
-        const modal = document.getElementById('companion-diary-modal');
-        if (typeof showModal === 'function') showModal(modal);
-        else modal.style.display = 'flex';
+        // 全屏层级：从右侧滑入
+        if (window.CompanionNav) {
+            window.CompanionNav.open('companion-diary-modal', {
+                onClose: function () {
+                    closeStatsView();
+                    closeCalPopup();
+                }
+            });
+        } else {
+            const modal = document.getElementById('companion-diary-modal');
+            if (typeof showModal === 'function') showModal(modal);
+            else modal.style.display = 'flex';
+        }
     }
 
     // ─── 绑定事件 ───────────────────────────────────
@@ -796,14 +823,18 @@
             });
         }
 
-        // 关闭按钮
+        // 返回按钮
         const closeBtn = document.getElementById('close-companion-diary');
         if (closeBtn && !closeBtn.dataset.cdBound) {
             closeBtn.dataset.cdBound = 'true';
             closeBtn.addEventListener('click', () => {
-                const modal = document.getElementById('companion-diary-modal');
-                if (typeof hideModal === 'function') hideModal(modal);
-                else modal.style.display = 'none';
+                if (window.CompanionNav) {
+                    window.CompanionNav.back();
+                } else {
+                    const modal = document.getElementById('companion-diary-modal');
+                    if (typeof hideModal === 'function') hideModal(modal);
+                    else modal.style.display = 'none';
+                }
             });
         }
 
@@ -896,9 +927,13 @@
         if (noteCancel && !noteCancel.dataset.cdBound) {
             noteCancel.dataset.cdBound = 'true';
             noteCancel.addEventListener('click', () => {
-                const modal = document.getElementById('cd-note-edit-modal');
-                if (typeof hideModal === 'function') hideModal(modal);
-                else modal.style.display = 'none';
+                if (window.CompanionNav) {
+                    window.CompanionNav.back();
+                } else {
+                    const modal = document.getElementById('cd-note-edit-modal');
+                    if (typeof hideModal === 'function') hideModal(modal);
+                    else modal.style.display = 'none';
+                }
                 _editingEntryId = null;
             });
         }
@@ -1131,7 +1166,7 @@
     window.reloadCompanionDiary = async function() {
         await loadDiary();
         const modal = document.getElementById('companion-diary-modal');
-        if (modal && modal.classList.contains('active')) renderList();
+        if (modal && modal.classList.contains('c-screen-active')) renderList();
     };
 
 })();
