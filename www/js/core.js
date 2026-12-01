@@ -627,9 +627,10 @@ function renderNewMessage(msg) {
   stream.appendChild(buildMsgRow(msg));
 }
 
-function renderAllMessages() {
+function renderAllMessages(opts) {
   var stream = DOMElements.chatStream;
   if (!stream) return;
+  var keepScroll = (opts && typeof opts.keepScroll === 'number') ? opts.keepScroll : null;
   stream.innerHTML = '';
   var list = activeMessages();
   if (list.length === 0) {
@@ -650,7 +651,9 @@ function renderAllMessages() {
     }
     stream.appendChild(buildMsgRow(msg));
   });
-  scrollToBottomIfNear(true);
+  // 撤回后留在原地：别把正在看的那条消息顶走，撤回提示就出现在它原来的位置
+  if (keepScroll !== null) stream.scrollTop = keepScroll;
+  else scrollToBottomIfNear(true);
 }
 
 function scrollToBottomIfNear(force) {

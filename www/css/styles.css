@@ -625,8 +625,7 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
 .msg-row.user .msg-meta { justify-content: flex-end; }
 .msg-meta .fav-mark { color: var(--ink); }
 
-/* 撤回：和拍一拍一样，用消息流中间的小提示框 */
-.msg-row.recalled .bubble { background: var(--bg); color: var(--ink-3); box-shadow: none; border: 1px dashed var(--line-strong); cursor: pointer; }
+/* 撤回 / 拍一拍：都用消息流中间的小提示框（见 core.js .msg-row.system） */
 
 /* 系统消息（拍一拍 / 撤回提示） */
 .msg-row.system { justify-content: center; padding: 6px 12px; }

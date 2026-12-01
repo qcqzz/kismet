@@ -76,8 +76,14 @@ function openActionSheet(msg) {
       if (Date.now() - msg.timestamp > 2 * 60 * 1000) { toast('发送超过2分钟，无法撤回'); return; }
       msg.recalled = true;
       saveData();
-      renderAllMessages();
-      toast('已撤回');
+      // 提示直接落在消息原来的位置（和拍一拍同一个居中小框），
+      // 不再跳到最底部、也不在顶部叠一条黑色「已撤回」。
+      var stream = DOMElements.chatStream;
+      var keepScroll = null;
+      if (stream && stream.scrollHeight - stream.scrollTop - stream.clientHeight > 80) {
+        keepScroll = stream.scrollTop;
+      }
+      renderAllMessages(keepScroll === null ? undefined : { keepScroll: keepScroll });
     } else if (act === 'delete') {
       confirmModal('删除消息', '确定删除这条消息吗？', function () {
         var list = activeMessages();
