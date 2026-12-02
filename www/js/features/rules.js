@@ -2155,49 +2155,78 @@ async function _restoreBackup(data) {
   // 恢复过程中禁止旧内存再写盘，否则 pagehide / 定时器会把刚恢复的数据覆盖掉
   if (typeof suspendSaving === 'function') suspendSaving();
   try {
-  var storage = {};
-  Object.keys(data.storage || {}).forEach(function (k) { storage[k] = data.storage[k]; });
-  // 顶层字段覆盖 storage 里的同名键，兼容老备份
-  BACKUP_TOP_KEYS.forEach(function (k) {
-    if (Object.prototype.hasOwnProperty.call(data, k)) storage[k] = data[k];
-  });
-  if (!Array.isArray(storage.contacts)) throw new Error('备份里没有梦角列表');
-
-  // 完整聊天记录先写 IndexedDB；localStorage 只留最近 300 条，避免导入大备份时配额爆掉
-  var fullMessages = storage.messagesByContact;
-  if (fullMessages && typeof fullMessages === 'object') {
-    var fullThreads = {};
-    var trimmed = {};
-    Object.keys(fullMessages).forEach(function (cid) {
-      if (!Array.isArray(fullMessages[cid])) return;
-      fullThreads[cid] = fullMessages[cid];
-      trimmed[cid] = fullMessages[cid].slice(-MESSAGE_ARCHIVE_KEEP);
+    var storage = {};
+    Object.keys(data.storage || {}).forEach(function (k) { storage[k] = data.storage[k]; });
+    // 顶层字段覆盖 storage 里的同名键，兼容老备份
+    BACKUP_TOP_KEYS.forEach(function (k) {
+      if (Object.prototype.hasOwnProperty.call(data, k)) storage[k] = data[k];
     });
-    storage.messagesByContact = trimmed;
-    try {
-      var existing = (typeof MessageArchive !== 'undefined') ? await MessageArchive.loadAll() : {};
-      var removed = Object.keys(existing).filter(function (cid) {
-        return !Object.prototype.hasOwnProperty.call(fullThreads, cid);
+    if (!Array.isArray(storage.contacts)) throw new Error('备份里没有梦角列表');
+
+    // 先记下当前存档，写入中途配额不足时可以整体撤销，避免留下半套数据
+    var before = _snapshotAllStorage();
+
+    // 完整聊天记录放 IndexedDB；localStorage 只留最近 300 条，避免导入大备份时配额爆掉
+    var fullMessages = storage.messagesByContact;
+    var fullThreads = null;
+    if (fullMessages && typeof fullMessages === 'object') {
+      fullThreads = {};
+      var trimmed = {};
+      Object.keys(fullMessages).forEach(function (cid) {
+        if (!Array.isArray(fullMessages[cid])) return;
+        fullThreads[cid] = fullMessages[cid];
+        trimmed[cid] = fullMessages[cid].slice(-MESSAGE_ARCHIVE_KEEP);
       });
-      if (typeof saveMessageArchive === 'function') await saveMessageArchive(fullThreads, removed);
-      else await MessageArchive.save(fullThreads, removed);
-      if (typeof _msgSig !== 'undefined') {
-        Object.keys(_msgSig).forEach(function (k) { delete _msgSig[k]; });
-      }
-    } catch (e) {
-      console.warn('[import] 聊天记录归档失败，保留最近 300 条:', e);
+      storage.messagesByContact = trimmed;
     }
-  }
 
-  Object.keys(storage).forEach(function (k) {
-    try { Storage.set(k, storage[k]); } catch (e) { console.warn('[import] 写入失败:', k, e); }
-  });
-  await Storage.flush();
+    var failed = [];
+    Object.keys(storage).forEach(function (k) {
+      try {
+        Storage.set(k, storage[k]);
+      } catch (e) {
+        failed.push(k);
+        console.warn('[import] 写入失败:', k, e);
+      }
+    });
+    await Storage.flush();
 
-  if (data.companion) await _importCompanionStore(data.companion);
-  if (data.audio) await _importBlobStore('kismet_audio', 'tracks', data.audio);
-  if (data.entMedia) await _importBlobStore('kismet_ent_media', 'files', data.entMedia);
-  // 成功后保持暂停保存，等 location.reload() 让新数据重新加载
+    if (failed.length) {
+      // 配额不足：把原来的键写回去，撤销这次恢复
+      Object.keys(before).forEach(function (k) {
+        try { Storage.set(k, before[k]); } catch (e) {}
+      });
+      Object.keys(_snapshotAllStorage()).forEach(function (k) {
+        if (!Object.prototype.hasOwnProperty.call(before, k)) {
+          try { Storage.remove(k); } catch (e) {}
+        }
+      });
+      await Storage.flush();
+      throw new Error('本地存储空间不足，已撤销本次恢复（' + failed.slice(0, 3).join('、') + '）');
+    }
+
+    // localStorage 已确认写入成功，再写完整聊天归档；
+    // 归档失败也只是退化成最近 300 条，不影响这次恢复的其他数据。
+    if (fullThreads) {
+      try {
+        var existing = (typeof MessageArchive !== 'undefined') ? await MessageArchive.loadAll() : {};
+        var removed = Object.keys(existing).filter(function (cid) {
+          return !Object.prototype.hasOwnProperty.call(fullThreads, cid);
+        });
+        if (typeof saveMessageArchive === 'function') await saveMessageArchive(fullThreads, removed);
+        else await MessageArchive.save(fullThreads, removed);
+        if (typeof _msgSig !== 'undefined') {
+          Object.keys(_msgSig).forEach(function (k) { delete _msgSig[k]; });
+        }
+      } catch (e) {
+        console.warn('[import] 聊天记录归档失败，保留最近 300 条:', e);
+      }
+    }
+
+    if (data.companion) await _importCompanionStore(data.companion);
+    if (data.audio) await _importBlobStore('kismet_audio', 'tracks', data.audio);
+    if (data.entMedia) await _importBlobStore('kismet_ent_media', 'files', data.entMedia);
+    // 成功后保持暂停保存，等 location.reload() 让新数据重新加载
   } catch (e) {
     // 失败就恢复正常保存，避免用户继续用的时候所有改动都不落盘
     if (typeof resumeSaving === 'function') resumeSaving();
