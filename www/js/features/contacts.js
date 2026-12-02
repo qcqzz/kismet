@@ -267,6 +267,8 @@ function chatInfoAction(act) {
   } else if (act === 'clear') {
     confirmModal('清空聊天记录', '将清空与「' + contact.name + '」的全部聊天记录，确定吗？', function () {
       messagesByContact[contact.id] = [];
+      // 完整记录归档也要一起删，否则重开 App 会把清掉的记录合并回来
+      if (typeof dropMessageArchive === 'function') dropMessageArchive(contact.id);
       saveData();
       renderAllMessages();
       refresh();
@@ -296,6 +298,7 @@ function chatInfoAction(act) {
 function purgeContactData(contactId) {
   if (!contactId) return;
   delete messagesByContact[contactId];
+  if (typeof dropMessageArchive === 'function') dropMessageArchive(contactId);
   delete contactReplyPools[contactId];
   delete callLogs[contactId];
   delete contactAvatars[contactId];

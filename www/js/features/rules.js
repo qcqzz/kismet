@@ -1874,72 +1874,250 @@ function _saveExportBlob(blob, filename, onDone) {
   });
 }
 
-function exportData() {
-  var data = {
-    app: 'zikka-chuanxun',
-    version: VERSION,
-    exportedAt: new Date().toISOString(),
-    contacts: contacts,
-    messagesByContact: messagesByContact,
-    settings: settings,
-    stickerLibrary: stickerLibrary,
-    contactStickers: contactStickers,
-    myStickerLibrary: myStickerLibrary,
-    myStickerGroups: myStickerGroups,
-    voiceLibrary: voiceLibrary,
-    partnerPokes: partnerPokes,
-    myPokes: myPokes,
-    contactPokes: contactPokes,
-    statusLibrary: statusLibrary,
-    contactStatusPools: contactStatusPools,
-    contactStatus: contactStatus,
-    envelopeData: envelopeData,
-    customReplies: replyPool.filter(function (r) { return BUILTIN_REPLIES.indexOf(r) === -1; }),
-    contactReplyPools: contactReplyPools,
-    replyGroups: replyGroups,
-    poolGroups: poolGroups,
-    disabledReplies: disabledReplies,
-    disabledPoolReplies: disabledPoolReplies,
-    homeProfile: homeProfile,
-    anniversaries: anniversaries,
-    musicTracks: musicTracks,
-    photoWall: photoWall,
-    homeBoxBg: homeBoxBg,
-    weatherNow: weatherNow,
-    momentsData: momentsData,
-    momentsCover: momentsCover,
-    momentsCovers: momentsCovers,
-    contactAvatars: contactAvatars,
-    contactCovers: contactCovers,
-    contactBubbles: contactBubbles,
-    autoSwapNext: autoSwapNext,
-    partnerActivities: partnerActivities,
-    callLogs: callLogs
-  };
-  var base = 'Kismet-backup-' + new Date().toISOString().slice(0, 10);
+// ---------- 完整备份：localStorage 全部键 + 陪伴 IndexedDB + 音频/影视 Blob ----------
+var BACKUP_TOP_KEYS = [
+  'contacts', 'messagesByContact', 'settings', 'stickerLibrary', 'contactStickers',
+  'myStickerLibrary', 'myStickerGroups', 'voiceLibrary', 'partnerPokes', 'myPokes',
+  'contactPokes', 'statusLibrary', 'contactStatusPools', 'contactStatus', 'envelopeData',
+  'customReplies', 'contactReplyPools', 'replyGroups', 'poolGroups', 'disabledReplies',
+  'disabledPoolReplies', 'homeProfile', 'anniversaries', 'musicTracks', 'photoWall',
+  'homeBoxBg', 'weatherNow', 'momentsData', 'momentsCover', 'momentsCovers',
+  'contactAvatars', 'contactCovers', 'contactBubbles', 'autoSwapNext',
+  'partnerActivities', 'callLogs'
+];
 
-  // 首选 zip：里面放一份 backup.json，方便和其他资料一起归档
-  if (typeof JSZip !== 'undefined') {
-    try {
-      toast('正在打包…');
-      var zip = new JSZip();
-      zip.file('backup.json', JSON.stringify(data));
-      zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } })
-        .then(function (blob) {
-          _saveExportBlob(blob, base + '.zip');
-        })
-        .catch(function (e) {
-          console.warn('[export zip]', e);
-          toast('打包失败，改为导出 JSON');
-          _saveExportBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), base + '.json');
-        });
-      return;
-    } catch (e) {
-      console.warn('[export zip]', e);
+function _snapshotAllStorage() {
+  var names = Object.create(null);
+  try {
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf(APP_PREFIX) === 0) names[k.slice(APP_PREFIX.length)] = true;
     }
+  } catch (e) {}
+  try {
+    Object.keys(Storage._cache || {}).forEach(function (k) { names[k] = true; });
+  } catch (e) {}
+  var out = {};
+  Object.keys(names).sort().forEach(function (k) {
+    try {
+      var v = Storage.get(k);
+      if (typeof v !== 'undefined') out[k] = v;
+    } catch (e) {}
+  });
+  return out;
+}
+
+function _backupOpenDB(name, storeName) {
+  return new Promise(function (resolve, reject) {
+    if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB 不可用')); return; }
+    var req = indexedDB.open(name, 1);
+    req.onupgradeneeded = function () {
+      var db = req.result;
+      if (!db.objectStoreNames.contains(storeName)) db.createObjectStore(storeName);
+    };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+  });
+}
+
+function _blobToDataUrl(blob) {
+  return new Promise(function (resolve, reject) {
+    var r = new FileReader();
+    r.onload = function () { resolve(r.result); };
+    r.onerror = function () { reject(r.error || new Error('读取媒体失败')); };
+    r.readAsDataURL(blob);
+  });
+}
+
+function _dataUrlToBlob(dataUrl) {
+  var s = String(dataUrl || '');
+  if (typeof fetch === 'function') {
+    return fetch(s).then(function (r) { return r.blob(); });
   }
-  // 环境里没有 JSZip 就退回单文件 JSON
-  _saveExportBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), base + '.json');
+  return new Promise(function (resolve, reject) {
+    try {
+      var parts = s.split(',');
+      var mime = (parts[0].match(/data:([^;]+)/) || [])[1] || 'application/octet-stream';
+      var bin = atob(parts[1] || '');
+      var arr = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      resolve(new Blob([arr], { type: mime }));
+    } catch (e) { reject(e); }
+  });
+}
+
+function _exportBlobStore(dbName, storeName) {
+  return _backupOpenDB(dbName, storeName).then(function (db) {
+    return new Promise(function (resolve, reject) {
+      var out = {};
+      var jobs = [];
+      var tx = db.transaction(storeName, 'readonly');
+      var store = tx.objectStore(storeName);
+      var req = store.openCursor();
+      req.onsuccess = function () {
+        var cur = req.result;
+        if (!cur) return;
+        var val = cur.value;
+        if (typeof Blob !== 'undefined' && val instanceof Blob) {
+          (function (key, blob) {
+            jobs.push(_blobToDataUrl(blob).then(function (d) {
+              out[key] = { type: blob.type || '', data: d };
+            }));
+          })(cur.key, val);
+        }
+        cur.continue();
+      };
+      req.onerror = function () { reject(req.error); };
+      tx.oncomplete = function () {
+        Promise.all(jobs).then(function () { resolve(out); }).catch(reject);
+      };
+      tx.onerror = function () { reject(tx.error); };
+      tx.onabort = function () { reject(tx.error); };
+    });
+  }).catch(function (e) {
+    console.warn('[backup] 导出媒体失败:', dbName, e);
+    return {};
+  });
+}
+
+function _importBlobStore(dbName, storeName, map) {
+  var keys = Object.keys(map || {});
+  if (!keys.length) return Promise.resolve();
+  return _backupOpenDB(dbName, storeName).then(function (db) {
+    return Promise.all(keys.map(function (k) {
+      return _dataUrlToBlob(map[k] && map[k].data).then(function (blob) {
+        return { key: k, blob: blob };
+      });
+    })).then(function (items) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(storeName, 'readwrite');
+        var store = tx.objectStore(storeName);
+        items.forEach(function (it) { store.put(it.blob, it.key); });
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { reject(tx.error); };
+        tx.onabort = function () { reject(tx.error); };
+      });
+    });
+  });
+}
+
+function _exportCompanionStore() {
+  if (!window.localforage || typeof localforage.keys !== 'function') return Promise.resolve({});
+  return localforage.keys().then(function (keys) {
+    var use = keys.filter(function (k) {
+      // 陪伴中的临时会话不备份（恢复后不应该继续计时），其余陪伴素材 / 日记全部带走。
+      // 不写死前缀，以后新增 localforage 数据也不会漏。
+      return String(k).indexOf('companionLiveSession') === -1;
+    });
+    return Promise.all(use.map(function (k) {
+      return localforage.getItem(k).then(function (v) { return { k: k, v: v }; }).catch(function () { return null; });
+    })).then(function (items) {
+      var out = {};
+      items.forEach(function (it) { if (it) out[it.k] = it.v; });
+      return out;
+    });
+  }).catch(function (e) {
+    console.warn('[backup] 导出陪伴数据失败:', e);
+    return {};
+  });
+}
+
+function _importCompanionStore(map) {
+  if (!map || !Object.keys(map).length || !window.localforage) return Promise.resolve();
+  return Promise.all(Object.keys(map).map(function (k) {
+    return localforage.setItem(k, map[k]).catch(function (e) {
+      console.warn('[backup] 恢复陪伴数据失败:', k, e);
+    });
+  }));
+}
+
+async function exportData() {
+  try {
+    toast('正在整理备份…');
+    // 先把防抖队列里的内容落盘，再把图片引用换回 dataURL，导出才是完整可迁移的
+    if (typeof flushSave === 'function') await flushSave();
+    if (typeof hydrateAllImages === 'function') {
+      try { await hydrateAllImages(); } catch (e) {}
+    }
+
+    var data = {
+      app: 'zikka-chuanxun',
+      version: VERSION,
+      exportedAt: new Date().toISOString(),
+      contacts: contacts,
+      messagesByContact: messagesByContact,
+      settings: settings,
+      stickerLibrary: stickerLibrary,
+      contactStickers: contactStickers,
+      myStickerLibrary: myStickerLibrary,
+      myStickerGroups: myStickerGroups,
+      voiceLibrary: voiceLibrary,
+      partnerPokes: partnerPokes,
+      myPokes: myPokes,
+      contactPokes: contactPokes,
+      statusLibrary: statusLibrary,
+      contactStatusPools: contactStatusPools,
+      contactStatus: contactStatus,
+      envelopeData: envelopeData,
+      customReplies: replyPool.filter(function (r) { return BUILTIN_REPLIES.indexOf(r) === -1; }),
+      contactReplyPools: contactReplyPools,
+      replyGroups: replyGroups,
+      poolGroups: poolGroups,
+      disabledReplies: disabledReplies,
+      disabledPoolReplies: disabledPoolReplies,
+      homeProfile: homeProfile,
+      anniversaries: anniversaries,
+      musicTracks: musicTracks,
+      photoWall: photoWall,
+      homeBoxBg: homeBoxBg,
+      weatherNow: weatherNow,
+      momentsData: momentsData,
+      momentsCover: momentsCover,
+      momentsCovers: momentsCovers,
+      contactAvatars: contactAvatars,
+      contactCovers: contactCovers,
+      contactBubbles: contactBubbles,
+      autoSwapNext: autoSwapNext,
+      partnerActivities: partnerActivities,
+      callLogs: callLogs
+    };
+
+    // 其余所有模块的键（游戏、经期、日程、邀请中心、通话窗口位置等）也一并带上，
+    // 上面已有的主键不再重复写一遍。
+    var storage = _snapshotAllStorage();
+    BACKUP_TOP_KEYS.forEach(function (k) { delete storage[k]; });
+    data.storage = storage;
+    data.companion = await _exportCompanionStore();
+    data.audio = await _exportBlobStore('kismet_audio', 'tracks');
+    data.entMedia = await _exportBlobStore('kismet_ent_media', 'files');
+
+    var base = 'Kismet-backup-' + new Date().toISOString().slice(0, 10);
+    // 首选 zip：里面放一份 backup.json，方便和其他资料一起归档
+    if (typeof JSZip !== 'undefined') {
+      try {
+        toast('正在打包…');
+        var zip = new JSZip();
+        zip.file('backup.json', JSON.stringify(data));
+        zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } })
+          .then(function (blob) {
+            _saveExportBlob(blob, base + '.zip');
+          })
+          .catch(function (e) {
+            console.warn('[export zip]', e);
+            toast('打包失败，改为导出 JSON');
+            _saveExportBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), base + '.json');
+          });
+        return;
+      } catch (e) {
+        console.warn('[export zip]', e);
+      }
+    }
+    // 环境里没有 JSZip 就退回单文件 JSON
+    _saveExportBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), base + '.json');
+  } catch (e) {
+    console.warn('[export]', e);
+    toast('导出失败：' + ((e && e.message) || '未知错误'));
+  }
 }
 
 // 读取备份文件：.json 直接解析；.zip 取里面的 backup.json（找不到就取第一个 .json）
@@ -1971,6 +2149,62 @@ function _readBackupFile(file) {
   });
 }
 
+// 恢复备份：先写 localStorage / IndexedDB，再整页重载，
+// 这样所有模块都会从新数据重新初始化，不会出现“部分模块还是旧数据”的错位。
+async function _restoreBackup(data) {
+  // 恢复过程中禁止旧内存再写盘，否则 pagehide / 定时器会把刚恢复的数据覆盖掉
+  if (typeof suspendSaving === 'function') suspendSaving();
+  try {
+  var storage = {};
+  Object.keys(data.storage || {}).forEach(function (k) { storage[k] = data.storage[k]; });
+  // 顶层字段覆盖 storage 里的同名键，兼容老备份
+  BACKUP_TOP_KEYS.forEach(function (k) {
+    if (Object.prototype.hasOwnProperty.call(data, k)) storage[k] = data[k];
+  });
+  if (!Array.isArray(storage.contacts)) throw new Error('备份里没有梦角列表');
+
+  // 完整聊天记录先写 IndexedDB；localStorage 只留最近 300 条，避免导入大备份时配额爆掉
+  var fullMessages = storage.messagesByContact;
+  if (fullMessages && typeof fullMessages === 'object') {
+    var fullThreads = {};
+    var trimmed = {};
+    Object.keys(fullMessages).forEach(function (cid) {
+      if (!Array.isArray(fullMessages[cid])) return;
+      fullThreads[cid] = fullMessages[cid];
+      trimmed[cid] = fullMessages[cid].slice(-MESSAGE_ARCHIVE_KEEP);
+    });
+    storage.messagesByContact = trimmed;
+    try {
+      var existing = (typeof MessageArchive !== 'undefined') ? await MessageArchive.loadAll() : {};
+      var removed = Object.keys(existing).filter(function (cid) {
+        return !Object.prototype.hasOwnProperty.call(fullThreads, cid);
+      });
+      if (typeof saveMessageArchive === 'function') await saveMessageArchive(fullThreads, removed);
+      else await MessageArchive.save(fullThreads, removed);
+      if (typeof _msgSig !== 'undefined') {
+        Object.keys(_msgSig).forEach(function (k) { delete _msgSig[k]; });
+      }
+    } catch (e) {
+      console.warn('[import] 聊天记录归档失败，保留最近 300 条:', e);
+    }
+  }
+
+  Object.keys(storage).forEach(function (k) {
+    try { Storage.set(k, storage[k]); } catch (e) { console.warn('[import] 写入失败:', k, e); }
+  });
+  await Storage.flush();
+
+  if (data.companion) await _importCompanionStore(data.companion);
+  if (data.audio) await _importBlobStore('kismet_audio', 'tracks', data.audio);
+  if (data.entMedia) await _importBlobStore('kismet_ent_media', 'files', data.entMedia);
+  // 成功后保持暂停保存，等 location.reload() 让新数据重新加载
+  } catch (e) {
+    // 失败就恢复正常保存，避免用户继续用的时候所有改动都不落盘
+    if (typeof resumeSaving === 'function') resumeSaving();
+    throw e;
+  }
+}
+
 function importData() {
   var input = document.createElement('input');
   input.type = 'file';
@@ -2000,103 +2234,16 @@ function importData() {
         toast('不是有效的字卡备份');
         return;
       }
-      confirmModal('导入数据', '将覆盖当前全部数据，确定吗？', function () {
-        // 导入会整个换掉会话：先收掉上一位的「正在输入…」和当前聊天对象，
-        // 否则旧的定时器会把内容写进新数据里的梦角
+      confirmModal('导入数据', '将恢复全部数据（含完整聊天记录、陪伴素材、音乐等）并重启，确定吗？', function () {
         if (typeof hideTyping === 'function') hideTyping();
-        contacts = data.contacts || contacts.slice();
-        messagesByContact = data.messagesByContact || {};
-        settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
-        if (settings.typingText === '正在输入…') settings.typingText = '对方正在输入…';
-        stickerLibrary = Array.isArray(data.stickerLibrary) ? data.stickerLibrary : [];
-        contactStickers = (data.contactStickers && typeof data.contactStickers === 'object')
-          ? data.contactStickers : {};
-        myStickerLibrary = Array.isArray(data.myStickerLibrary) ? data.myStickerLibrary : [];
-        myStickerGroups = Array.isArray(data.myStickerGroups) ? data.myStickerGroups : [];
-        if (typeof resetStickerSrcCache === 'function') resetStickerSrcCache();
-        voiceLibrary = (data.voiceLibrary && typeof data.voiceLibrary === 'object')
-          ? data.voiceLibrary : {};
-        partnerPokes = Array.isArray(data.partnerPokes) ? data.partnerPokes : [];
-        myPokes = Array.isArray(data.myPokes) ? data.myPokes : [];
-        contactPokes = (data.contactPokes && typeof data.contactPokes === 'object')
-          ? data.contactPokes : {};
-        statusLibrary = Array.isArray(data.statusLibrary) ? data.statusLibrary : [];
-        contactStatusPools = (data.contactStatusPools && typeof data.contactStatusPools === 'object')
-          ? data.contactStatusPools : {};
-        contactStatus = (data.contactStatus && typeof data.contactStatus === 'object')
-          ? data.contactStatus : {};
-        envelopeData = (data.envelopeData && typeof data.envelopeData === 'object')
-          ? data.envelopeData : {};
-        replyPool = BUILTIN_REPLIES.concat(data.customReplies || []);
-        contactReplyPools = (data.contactReplyPools && typeof data.contactReplyPools === 'object')
-          ? data.contactReplyPools : {};
-        replyGroups = Array.isArray(data.replyGroups) ? data.replyGroups : [];
-        poolGroups = (data.poolGroups && typeof data.poolGroups === 'object') ? data.poolGroups : {};
-        disabledReplies = Array.isArray(data.disabledReplies) ? data.disabledReplies : [];
-        disabledPoolReplies = (data.disabledPoolReplies && typeof data.disabledPoolReplies === 'object')
-          ? data.disabledPoolReplies : {};
-        homeProfile = Object.assign({}, DEFAULT_HOME, data.homeProfile || {});
-        anniversaries = Array.isArray(data.anniversaries) ? data.anniversaries : [];
-        musicTracks = Array.isArray(data.musicTracks) && data.musicTracks.length
-          ? data.musicTracks : DEFAULT_TRACKS.map(function (t) { return Object.assign({}, t); });
-        photoWall = Array.isArray(data.photoWall) && data.photoWall.length === 6
-          ? data.photoWall : [null, null, null, null, null, null];
-        homeBoxBg = data.homeBoxBg || null;
-        weatherNow = data.weatherNow || null;
-        momentsData = (data.momentsData && typeof data.momentsData === 'object') ? data.momentsData : {};
-        if (!Array.isArray(momentsData.posts)) momentsData.posts = [];
-        if (typeof momentsData.partnerNext === 'undefined') momentsData.partnerNext = null;
-        momentsData.posts.forEach(function (p) {
-          if (!p || typeof p !== 'object') return;
-          if (!Array.isArray(p.comments)) p.comments = [];
-          if (!Array.isArray(p.images)) p.images = [];
+        toast('正在恢复数据…');
+        _restoreBackup(data).then(function () {
+          toast('导入成功，正在重启…');
+          setTimeout(function () { location.reload(); }, 700);
+        }).catch(function (e) {
+          console.warn('[import]', e);
+          toast('导入失败：' + ((e && e.message) || '未知错误'));
         });
-        momentsCover = data.momentsCover || null;
-        momentsCovers = (data.momentsCovers && typeof data.momentsCovers === 'object')
-          ? data.momentsCovers : {};
-        contactAvatars = (data.contactAvatars && typeof data.contactAvatars === 'object')
-          ? data.contactAvatars : {};
-        contactCovers = (data.contactCovers && typeof data.contactCovers === 'object')
-          ? data.contactCovers : {};
-        contactBubbles = (data.contactBubbles && typeof data.contactBubbles === 'object')
-          ? data.contactBubbles : {};
-        autoSwapNext = (data.autoSwapNext && typeof data.autoSwapNext === 'object')
-          ? data.autoSwapNext : {};
-        partnerActivities = (data.partnerActivities && typeof data.partnerActivities === 'object')
-          ? data.partnerActivities : {};
-        callLogs = (data.callLogs && typeof data.callLogs === 'object')
-          ? data.callLogs : {};
-        contacts.forEach(function (c) {
-          if (!Array.isArray(messagesByContact[c.id])) messagesByContact[c.id] = [];
-          if (!Array.isArray(contactReplyPools[c.id])) contactReplyPools[c.id] = [];
-          if (!Array.isArray(contactAvatars[c.id])) contactAvatars[c.id] = [];
-          if (!Array.isArray(contactCovers[c.id])) contactCovers[c.id] = [];
-          if (!Array.isArray(callLogs[c.id])) callLogs[c.id] = [];
-          if (typeof syncAvatarToLibrary === 'function') syncAvatarToLibrary(c, false);
-        });
-        // 备份里的梦角可能和当前正在聊的不是同一批
-        if (!contacts.some(function (c) { return c.id === activeContactId; })) {
-          activeContactId = contacts[0] ? contacts[0].id : null;
-        }
-        saveData();
-        if (typeof _saveStickers === 'function') _saveStickers();
-        applyBubbleTheme();
-        if (typeof applyBubbleCss === 'function' && activeContactId) applyBubbleCss(activeContactId);
-        if (typeof refreshActiveStatus === 'function') refreshActiveStatus();
-        if (typeof startAutoSend === 'function') startAutoSend();
-        _resetDreamSign();
-        if (activeContactId) renderAllMessages();
-        renderContactList();
-        renderSettings();
-        renderHome();
-        if (typeof renderMoments === 'function') renderMoments();
-        // 导入时正停在聊天页：整页重开一次，否则标题 / 头像还是旧数据
-        var activeViewEl = document.querySelector('.view.active');
-        var activeView = activeViewEl ? activeViewEl.id.replace('view-', '') : '';
-        if (activeView === 'chat' && activeContactId && typeof openChat === 'function') {
-          openChat(activeContactId);
-        }
-        toast('导入成功');
       }, { danger: true });
     }).catch(function (e) {
       console.warn('[import]', e);

@@ -128,36 +128,47 @@ function _isPlainObject(v) {
 
 // 把值复制一份，长 dataURL 换成引用；图片本体收集到 pending 里等写 IndexedDB。
 // 原对象保持不变——内存里继续用 dataURL，界面渲染不受影响。
+//
+// safeValue 是「崩溃安全版」：本次新出现、还没写进 IndexedDB 的图片保持内联，
+// 已经落库的图片仍然用引用。这样即使写完 localStorage 后进程立刻被杀，
+// 新图片和文字也都还在，下次启动会再迁移到 IndexedDB。
 function _externalizeValue(value) {
   var pending = [];
   var pendingIds = {};
-  function walk(node) {
+
+  function walk(node, keepNewInline) {
     if (typeof node === 'string') {
       if (_isExternalImage(node)) {
         var id = _imageRefId(node);
-        if (!(_imgPersisted && _imgPersisted.has(id)) && !pendingIds[id]) {
+        var known = !!(_imgPersisted && _imgPersisted.has(id));
+        if (!known && !pendingIds[id]) {
           pendingIds[id] = true;
           pending.push({ id: id, data: node });
         }
+        // 新图片在安全版里保留原文，避免“引用已写、图片还没落库”导致重开变灰图
+        if (keepNewInline && !known) return node;
         return IMG_REF_PREFIX + id;
       }
       return node;
     }
     if (Array.isArray(node)) {
       var arr = new Array(node.length);
-      for (var i = 0; i < node.length; i++) arr[i] = walk(node[i]);
+      for (var i = 0; i < node.length; i++) arr[i] = walk(node[i], keepNewInline);
       return arr;
     }
     if (_isPlainObject(node)) {
       var out = {};
       for (var k in node) {
-        if (Object.prototype.hasOwnProperty.call(node, k)) out[k] = walk(node[k]);
+        if (Object.prototype.hasOwnProperty.call(node, k)) out[k] = walk(node[k], keepNewInline);
       }
       return out;
     }
     return node;
   }
-  return { value: walk(value), pending: pending };
+
+  var refValue = walk(value, false);
+  var safeValue = pending.length ? walk(value, true) : refValue;
+  return { value: refValue, safeValue: safeValue, pending: pending };
 }
 
 function _hasInlineImage(node) {
@@ -251,7 +262,16 @@ function gcImageStore() {
       try { _collectImageRefs(JSON.parse(localStorage.getItem(k)), refs); } catch (e) {}
     }
   } catch (e) {}
-  return ImageStore.keys().then(function (ids) {
+  // 完整聊天记录存在 IndexedDB，里面也有图片引用；漏掉它会把旧消息里的图删掉
+  var archiveP = (typeof MessageArchive !== 'undefined')
+    ? MessageArchive.loadAll().catch(function () { return {}; })
+    : Promise.resolve({});
+  return archiveP.then(function (archive) {
+    Object.keys(archive || {}).forEach(function (cid) {
+      _collectImageRefs(archive[cid], refs);
+    });
+    return ImageStore.keys();
+  }).then(function (ids) {
     var orphans = ids.filter(function (id) {
       return !refs.has(id) && !(_sessionWritten && _sessionWritten.has(id));
     });
@@ -273,9 +293,21 @@ function _storageWarn(key, e) {
 }
 
 var _storageSeq = {};
+var _pendingJobs = [];
+
+function _writeKey(key, value) {
+  try {
+    localStorage.setItem(APP_PREFIX + key, JSON.stringify(value));
+    return true;
+  } catch (e) {
+    _storageWarn(key, e);
+    return false;
+  }
+}
 
 // 先确保图片写进 IndexedDB，再写 localStorage 的引用版；
 // 图片没存成功就退回内联保存（旧做法），尽量不丢数据。
+// 关键顺序：先同步写一份「安全版」（新图片仍内联），再异步搬图片、换成引用版。
 function _persistKey(key, value) {
   var seq = (_storageSeq[key] || 0) + 1;
   _storageSeq[key] = seq;
@@ -284,33 +316,31 @@ function _persistKey(key, value) {
     result = _externalizeValue(value);
   } catch (e) {
     _storageWarn(key, e);
-    return;
+    return Promise.resolve();
   }
-  var job = result.pending.length
-    ? Promise.all(result.pending.map(function (item) {
-        return ImageStore.put(item.id, item.data).then(function () {
-          if (_imgPersisted) _imgPersisted.add(item.id);
-          if (_sessionWritten) _sessionWritten.add(item.id);
-        });
-      }))
-    : null;
-  if (!job) {
+
+  if (!result.pending.length) {
     // 没有新图片要写：同步落盘，保持和旧版一样的行为（关 App 也不会丢最后一条）
-    if (_storageSeq[key] !== seq) return;
-    try {
-      localStorage.setItem(APP_PREFIX + key, JSON.stringify(result.value));
-    } catch (e) {
-      _storageWarn(key, e);
-    }
-    return;
+    if (_storageSeq[key] === seq) _writeKey(key, result.value);
+    return Promise.resolve();
   }
-  job.then(function () {
+
+  // 1) 先同步写安全版：文字 + 新图片都不会因为进程被杀而消失
+  if (_storageSeq[key] === seq) {
+    var safeWritten = _writeKey(key, result.safeValue);
+    // 安全版太大（配额满）时退回引用版，至少保住文字和消息结构
+    if (!safeWritten) _writeKey(key, result.value);
+  }
+
+  // 2) 再把图片搬进 IndexedDB，成功后把 localStorage 换成引用版腾空间
+  var job = Promise.all(result.pending.map(function (item) {
+    return ImageStore.put(item.id, item.data).then(function () {
+      if (_imgPersisted) _imgPersisted.add(item.id);
+      if (_sessionWritten) _sessionWritten.add(item.id);
+    });
+  })).then(function () {
     if (_storageSeq[key] !== seq) return;   // 已有更新的写入，放弃这一份
-    try {
-      localStorage.setItem(APP_PREFIX + key, JSON.stringify(result.value));
-    } catch (e) {
-      _storageWarn(key, e);
-    }
+    _writeKey(key, result.value);
   }).catch(function (e) {
     // IndexedDB 写入失败：退回旧做法，把完整内容直接写 localStorage。
     // 能写进去就还能保住数据；实在写不进去（配额满）才提示用户。
@@ -319,9 +349,17 @@ function _persistKey(key, value) {
       localStorage.setItem(APP_PREFIX + key, JSON.stringify(value));
       console.warn('[storage] 图片库写入失败，已回退到内联保存:', key, e);
     } catch (e2) {
-      _storageWarn(key, e2);
+      // 安全版通常已经写进去了，这里不再重复提示，避免刷屏
+      console.warn('[storage] 内联回退也失败:', key, e2);
     }
   });
+
+  _pendingJobs.push(job);
+  job.then(function () {
+    var i = _pendingJobs.indexOf(job);
+    if (i >= 0) _pendingJobs.splice(i, 1);
+  });
+  return job;
 }
 
 var Storage = {
@@ -339,10 +377,19 @@ var Storage = {
   set: function (key, value) {
     // 同一会话内的读写一律走内存，避免异步落盘期间读到旧值
     this._cache[key] = value;
-    _persistKey(key, value);
+    return _persistKey(key, value);
+  },
+  // 等所有正在进行的图片搬运 / 写入结束（导入备份、切后台前用）
+  flush: function () {
+    if (!_pendingJobs.length) return Promise.resolve();
+    return Promise.all(_pendingJobs.map(function (job) {
+      return job.catch(function () {});
+    }));
   },
   remove: function (key) {
     delete this._cache[key];
+    // 让还在进行中的旧写入失效，避免删除后又被异步任务写回来
+    _storageSeq[key] = (_storageSeq[key] || 0) + 1;
     try { localStorage.removeItem(APP_PREFIX + key); } catch (e) {}
   },
   // 把 localStorage 里所有键重写一遍：历史版本直接塞在里面的 dataURL
@@ -364,6 +411,239 @@ var Storage = {
   },
   gcImages: gcImageStore
 };
+
+// ---------------- 聊天记录归档（IndexedDB） ----------------
+// localStorage 只保留最近 300 条，作为快速启动和最后的兜底；
+// 完整聊天记录另存 IndexedDB，启动时合并回来，避免重开 App 后旧消息被截断。
+var MESSAGE_ARCHIVE_KEEP = 300;
+var MessageArchive = {
+  db: null,
+  open: function () {
+    if (MessageArchive.db) return Promise.resolve(MessageArchive.db);
+    return new Promise(function (resolve, reject) {
+      if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB 不可用')); return; }
+      var req = indexedDB.open('kismet_messages', 1);
+      req.onupgradeneeded = function () {
+        var db = req.result;
+        if (!db.objectStoreNames.contains('threads')) db.createObjectStore('threads');
+      };
+      req.onsuccess = function () { MessageArchive.db = req.result; resolve(req.result); };
+      req.onerror = function () { reject(req.error || new Error('聊天记录库打开失败')); };
+    });
+  },
+  loadAll: function () {
+    return MessageArchive.open().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var out = {};
+        var tx = db.transaction('threads', 'readonly');
+        var store = tx.objectStore('threads');
+        var req = store.openCursor();
+        req.onsuccess = function () {
+          var cur = req.result;
+          if (!cur) return;
+          var val = cur.value;
+          if (val && Array.isArray(val.messages)) out[cur.key] = val.messages;
+          cur.continue();
+        };
+        req.onerror = function () { reject(req.error); };
+        tx.oncomplete = function () { resolve(out); };
+        tx.onerror = function () { reject(tx.error); };
+      });
+    });
+  },
+  save: function (threads, removed) {
+    return MessageArchive.open().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction('threads', 'readwrite');
+        var store = tx.objectStore('threads');
+        Object.keys(threads || {}).forEach(function (cid) {
+          store.put({ messages: threads[cid], updatedAt: Date.now() }, cid);
+        });
+        (removed || []).forEach(function (cid) { store.delete(cid); });
+        tx.oncomplete = function () { resolve(); };
+        tx.onerror = function () { reject(tx.error); };
+        tx.onabort = function () { reject(tx.error || new Error('聊天记录写入中止')); };
+      });
+    });
+  }
+};
+
+var _msgSig = Object.create(null);
+var _archiveTimer = null;
+
+function _messageSig(arr) {
+  var h = 2166136261;
+  for (var i = 0; i < arr.length; i++) {
+    var m = arr[i] || {};
+    var s = String(m.id == null ? '' : m.id) + '|' +
+      (m.timestamp || 0) + '|' +
+      (m.recalled ? 1 : 0) + (m.favorited ? 1 : 0) + (m.opened ? 1 : 0) + '|' +
+      (m.text ? m.text : '') + '|' +
+      (m.image ? 1 : 0) + (m.voice ? 1 : 0);
+    for (var j = 0; j < s.length; j++) {
+      h ^= s.charCodeAt(j);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return arr.length + ':' + (h >>> 0);
+}
+
+// 归档前把图片换成 IndexedDB 引用，避免完整聊天记录里再存一份 base64。
+// 图片写失败时退回内联归档，宁可占空间也不能让旧消息变灰图。
+function saveMessageArchive(threads, removed) {
+  var pending = [];
+  var pendingIds = Object.create(null);
+  var out = {};
+  try {
+    Object.keys(threads || {}).forEach(function (cid) {
+      var r = _externalizeValue(threads[cid]);
+      out[cid] = r.value;
+      r.pending.forEach(function (item) {
+        if (!pendingIds[item.id]) { pendingIds[item.id] = true; pending.push(item); }
+      });
+    });
+  } catch (e) {
+    console.warn('[storage] 归档图片整理失败，改为内联:', e);
+    Object.keys(threads || {}).forEach(function (cid) { out[cid] = threads[cid]; });
+    return MessageArchive.save(out, removed);
+  }
+  var writeImages = pending.length
+    ? Promise.all(pending.map(function (item) {
+        return ImageStore.put(item.id, item.data).then(function () {
+          if (_imgPersisted) _imgPersisted.add(item.id);
+          if (_sessionWritten) _sessionWritten.add(item.id);
+        });
+      }))
+    : Promise.resolve();
+  return writeImages.catch(function (e) {
+    console.warn('[storage] 归档图片写入失败，改为内联:', e);
+    Object.keys(threads || {}).forEach(function (cid) { out[cid] = threads[cid]; });
+  }).then(function () {
+    return MessageArchive.save(out, removed);
+  });
+}
+
+function _flushMessageArchive() {
+  if (_archiveTimer) { clearTimeout(_archiveTimer); _archiveTimer = null; }
+  var threads = {};
+  var removed = [];
+  var map = messagesByContact || {};
+  Object.keys(map).forEach(function (cid) {
+    var arr = Array.isArray(map[cid]) ? map[cid] : [];
+    var sig = _messageSig(arr);
+    if (_msgSig[cid] !== sig) {
+      threads[cid] = arr.slice();
+      _msgSig[cid] = sig;
+    }
+  });
+  Object.keys(_msgSig).forEach(function (cid) {
+    if (!Object.prototype.hasOwnProperty.call(map, cid)) {
+      delete _msgSig[cid];
+      removed.push(cid);
+    }
+  });
+  if (!Object.keys(threads).length && !removed.length) return Promise.resolve();
+  return saveMessageArchive(threads, removed).catch(function (e) {
+    // 写失败就把签名清掉，下次保存重试；localStorage 里仍有最近 300 条
+    Object.keys(threads).forEach(function (cid) { delete _msgSig[cid]; });
+    console.warn('[storage] 聊天记录归档失败:', e);
+  });
+}
+
+function _scheduleMessageArchive() {
+  if (_archiveTimer) return;
+  _archiveTimer = setTimeout(function () {
+    _archiveTimer = null;
+    _flushMessageArchive();
+  }, 1200);
+}
+
+// 删除梦角 / 清空聊天时立刻把归档一起删掉。
+// 只清 localStorage 的话，重开 App 时归档会把旧消息合并回来，看起来像“删不掉”。
+function dropMessageArchive(cid) {
+  if (!cid) return Promise.resolve();
+  delete _msgSig[cid];
+  if (typeof MessageArchive === 'undefined') return Promise.resolve();
+  return MessageArchive.save({}, [cid]).catch(function (e) {
+    console.warn('[storage] 删除聊天归档失败:', e);
+  });
+}
+
+// 启动时把 IndexedDB 里的完整记录和 localStorage 的最近记录合并。
+// 同一条消息以 localStorage 里的版本为准（可能刚改过撤回/收藏状态）。
+function hydrateMessages() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(false);
+  return MessageArchive.loadAll().then(function (archive) {
+    // 归档里存的是图片引用，先换回 dataURL，否则旧消息会显示 idbimg:// 文本
+    var refs = new Set();
+    Object.keys(archive).forEach(function (cid) { _collectImageRefs(archive[cid], refs); });
+    var ids = Array.from(refs);
+    var mapP = ids.length
+      ? ImageStore.getMany(ids).catch(function () { return {}; })
+      : Promise.resolve({});
+    return mapP.then(function (map) {
+      // 这些图片本来就在 IndexedDB 里，标记一下，避免下次保存又把 dataURL 重写一遍
+      Object.keys(map || {}).forEach(function (id) {
+        if (map[id] && _imgPersisted) _imgPersisted.add(id);
+      });
+      var changed = false;
+      var contactIds = Object.create(null);
+      (Array.isArray(contacts) ? contacts : []).forEach(function (c) {
+        if (c && c.id != null) contactIds[c.id] = true;
+      });
+      var stale = [];
+      Object.keys(archive).forEach(function (cid) {
+        var archived = archive[cid];
+        if (!Array.isArray(archived) || !archived.length) return;
+        var hasKey = Object.prototype.hasOwnProperty.call(messagesByContact, cid);
+        var current = hasKey && Array.isArray(messagesByContact[cid]) ? messagesByContact[cid] : null;
+        // 会话已删除，或聊天记录已被主动清空：归档里的旧记录不能“复活”
+        if ((!hasKey && !contactIds[cid]) || (current && current.length === 0)) {
+          stale.push(cid);
+          return;
+        }
+        if (!current) current = [];
+        if (ids.length) _hydrateImageRefs(archived, map);
+        // 用归档的签名做基线：合并后如果没有新消息，就不必马上重写整段记录
+        _msgSig[cid] = _messageSig(archived);
+        var seen = Object.create(null);
+        current.forEach(function (m) {
+          if (m && m.id != null) seen[m.id] = true;
+        });
+        var merged = archived.filter(function (m) {
+          return !(m && m.id != null && seen[m.id]);
+        }).concat(current);
+        merged.sort(function (a, b) {
+          return (Number(a && a.timestamp) || 0) - (Number(b && b.timestamp) || 0);
+        });
+        if (merged.length !== current.length) {
+          messagesByContact[cid] = merged;
+          changed = true;
+        }
+      });
+      if (stale.length) {
+        stale.forEach(function (cid) { delete _msgSig[cid]; });
+        MessageArchive.save({}, stale).catch(function (e) {
+          console.warn('[storage] 清理过期聊天归档失败:', e);
+        });
+      }
+      return changed;
+    });
+  }).catch(function (e) {
+    console.warn('[storage] 聊天记录恢复失败:', e);
+    return false;
+  });
+}
+
+// 浏览器/WebView 允许时申请持久化存储，降低系统在空间紧张时清掉数据的概率
+function ensurePersistentStorage() {
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      return navigator.storage.persist().catch(function () { return false; });
+    }
+  } catch (e) {}
+  return Promise.resolve(false);
+}
 
 function loadAllData() {
   var savedSettings = Storage.get('settings');
@@ -532,50 +812,139 @@ function loadAllData() {
 }
 
 var _saveTimer = null;
-function saveData() {
-  clearTimeout(_saveTimer);
-  _saveTimer = setTimeout(function () {
-    Storage.set('settings', settings);
-    Storage.set('contacts', contacts);
-    // 每个联系人最多保留最近 300 条
-    var trimmed = {};
-    Object.keys(messagesByContact).forEach(function (cid) {
-      trimmed[cid] = messagesByContact[cid].slice(-300);
-    });
-    Storage.set('messagesByContact', trimmed);
-    Storage.set('callLogs', callLogs);
-    if (typeof saveEnvelopeData === 'function') saveEnvelopeData();
-    var custom = replyPool.filter(function (r) { return BUILTIN_REPLIES.indexOf(r) === -1; });
-    Storage.set('customReplies', custom);
-    Storage.set('contactReplyPools', contactReplyPools);
-    Storage.set('replyGroups', replyGroups);
-    Storage.set('poolGroups', poolGroups);
-    Storage.set('disabledReplies', disabledReplies);
-    Storage.set('disabledPoolReplies', disabledPoolReplies);
-    Storage.set('stickerLibrary', stickerLibrary);
-    Storage.set('contactStickers', contactStickers);
-    Storage.set('voiceLibrary', voiceLibrary);
-    Storage.set('partnerPokes', partnerPokes);
-    Storage.set('myPokes', myPokes);
-    Storage.set('contactPokes', contactPokes);
-    Storage.set('statusLibrary', statusLibrary);
-    Storage.set('contactStatusPools', contactStatusPools);
-    Storage.set('contactStatus', contactStatus);
-    // 主页数据
-    Storage.set('homeProfile', homeProfile);
-    Storage.set('anniversaries', anniversaries);
-    Storage.set('musicTracks', musicTracks);
-    Storage.set('photoWall', photoWall);
-    Storage.set('homeBoxBg', homeBoxBg);
-    Storage.set('weatherNow', weatherNow);
-    // 朋友圈
-    Storage.set('momentsData', momentsData);
-    Storage.set('momentsCover', momentsCover);
-    Storage.set('momentsCovers', momentsCovers);
-    Storage.set('contactAvatars', contactAvatars);
-    Storage.set('contactCovers', contactCovers);
-    Storage.set('contactBubbles', contactBubbles);
-    Storage.set('autoSwapNext', autoSwapNext);
-    Storage.set('partnerActivities', partnerActivities);
-  }, 300);
+var _saveFirstAt = 0;
+var SAVE_DEBOUNCE = 300;
+var SAVE_MAX_WAIT = 1200;
+
+function _put(key, value) {
+  try {
+    if (typeof value === 'undefined') return;
+    Storage.set(key, value);
+  } catch (e) {
+    // 任何一个键写失败都不能拖垮整次保存：其他键继续落盘
+    console.warn('[storage] 保存 ' + key + ' 失败:', e);
+  }
 }
+
+function _trimmedMessages() {
+  // localStorage 只留最近 300 条做快速启动；完整记录由 MessageArchive 另存
+  var trimmed = {};
+  var map = messagesByContact || {};
+  Object.keys(map).forEach(function (cid) {
+    var arr = map[cid];
+    trimmed[cid] = Array.isArray(arr) ? arr.slice(-MESSAGE_ARCHIVE_KEEP) : [];
+  });
+  return trimmed;
+}
+
+// 真正写盘：每个键独立 try/catch，避免某个异常导致后面的数据全部没保存
+function _writeAllData() {
+  if (_savingSuspended) return;
+  _put('settings', settings);
+  _put('contacts', contacts);
+  _put('messagesByContact', _trimmedMessages());
+  _scheduleMessageArchive();
+
+  _put('callLogs', callLogs);
+  try { if (typeof saveEnvelopeData === 'function') saveEnvelopeData(); } catch (e) {
+    console.warn('[storage] 保存信箱失败:', e);
+  }
+  var custom = (replyPool || []).filter(function (r) { return BUILTIN_REPLIES.indexOf(r) === -1; });
+  _put('customReplies', custom);
+  _put('contactReplyPools', contactReplyPools);
+  _put('replyGroups', replyGroups);
+  _put('poolGroups', poolGroups);
+  _put('disabledReplies', disabledReplies);
+  _put('disabledPoolReplies', disabledPoolReplies);
+  _put('stickerLibrary', stickerLibrary);
+  _put('contactStickers', contactStickers);
+  _put('voiceLibrary', voiceLibrary);
+  _put('partnerPokes', partnerPokes);
+  _put('myPokes', myPokes);
+  _put('contactPokes', contactPokes);
+  _put('statusLibrary', statusLibrary);
+  _put('contactStatusPools', contactStatusPools);
+  _put('contactStatus', contactStatus);
+  // 主页数据
+  _put('homeProfile', homeProfile);
+  _put('anniversaries', anniversaries);
+  _put('musicTracks', musicTracks);
+  _put('photoWall', photoWall);
+  _put('homeBoxBg', homeBoxBg);
+  _put('weatherNow', weatherNow);
+  // 朋友圈
+  _put('momentsData', momentsData);
+  _put('momentsCover', momentsCover);
+  _put('momentsCovers', momentsCovers);
+  _put('contactAvatars', contactAvatars);
+  _put('contactCovers', contactCovers);
+  _put('contactBubbles', contactBubbles);
+  _put('autoSwapNext', autoSwapNext);
+  _put('partnerActivities', partnerActivities);
+  // 表情包另有一份独立保存逻辑；这里一起写，避免某些路径只改了内存
+  if (typeof myStickerLibrary !== 'undefined') _put('myStickerLibrary', myStickerLibrary);
+  if (typeof myStickerGroups !== 'undefined') _put('myStickerGroups', myStickerGroups);
+}
+
+// 恢复备份期间暂停保存：恢复是直接写 localStorage 的，
+// 如果此时 beforeunload / 定时器再按旧内存写一遍，会把刚恢复的数据覆盖回去。
+var _savingSuspended = false;
+function suspendSaving() {
+  _savingSuspended = true;
+  clearTimeout(_saveTimer);
+  _saveTimer = null;
+  _saveFirstAt = 0;
+}
+function resumeSaving() {
+  _savingSuspended = false;
+}
+
+// 防抖保存，但最多等 1.2 秒：连续操作不会无限推迟落盘。
+// 消息和会话列表先同步写一份：即使进程在防抖结束前被杀，聊天内容也不会丢。
+function saveData() {
+  if (_savingSuspended) return;
+  _put('messagesByContact', _trimmedMessages());
+  _put('contacts', contacts);
+  var now = Date.now();
+  if (!_saveFirstAt) _saveFirstAt = now;
+  clearTimeout(_saveTimer);
+  var wait = Math.min(SAVE_DEBOUNCE, Math.max(0, _saveFirstAt + SAVE_MAX_WAIT - now));
+  _saveTimer = setTimeout(function () {
+    _saveTimer = null;
+    _saveFirstAt = 0;
+    _writeAllData();
+  }, wait);
+}
+
+// 立即保存：切后台 / 关页面 / 导入前调用。localStorage 部分同步写完，
+// 图片搬运和聊天归档继续在后台进行。
+function flushSave() {
+  if (_savingSuspended) return Promise.resolve();
+  clearTimeout(_saveTimer);
+  _saveTimer = null;
+  _saveFirstAt = 0;
+  _writeAllData();
+  var archiveP = _flushMessageArchive();
+  try { if (typeof saveEnvelopeData === 'function') saveEnvelopeData(); } catch (e) {}
+  // 图片搬运和完整聊天归档都等它写完（导出备份时需要真正完整的数据）
+  return Promise.all([
+    Storage.flush(),
+    Promise.resolve(archiveP).catch(function () {})
+  ]);
+}
+
+window.saveDataNow = flushSave;
+
+// 页面被隐藏 / 关闭时兜底保存。Android 上 WebView 可能在 300ms 内被杀，
+// 只靠 saveData 的防抖会丢掉最后一条消息。
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState === 'hidden') {
+    try { flushSave(); } catch (e) { console.warn('[storage] 切后台保存失败:', e); }
+  }
+});
+window.addEventListener('pagehide', function () {
+  try { flushSave(); } catch (e) {}
+});
+window.addEventListener('beforeunload', function () {
+  try { flushSave(); } catch (e) {}
+});

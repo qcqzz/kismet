@@ -84,6 +84,10 @@
 
     // 加载数据 + 主题
     loadAllData();
+    // 申请持久化存储：系统空间紧张时不要优先清掉我们的数据
+    if (typeof ensurePersistentStorage === 'function') {
+      ensurePersistentStorage().catch(function () {});
+    }
     // 图片本体存在 IndexedDB，启动时先把存档里的引用换回 dataURL，
     // 否则头像 / 表情包 / 朋友圈配图都会显示成一串 idbimg:// 文本。
     if (typeof hydrateAllImages === 'function') {
@@ -91,6 +95,11 @@
         var imgStat = await hydrateAllImages();
         if (imgStat && imgStat.missing) console.warn('[storage] 有 ' + imgStat.missing + ' 张图片未能恢复');
       } catch (e) { console.warn('[storage] 图片恢复失败:', e); }
+    }
+    // 完整聊天记录存在 IndexedDB：和 localStorage 的最近 300 条合并后再渲染，
+    // 避免重开 App 后旧消息被 300 条上限截断。
+    if (typeof hydrateMessages === 'function') {
+      try { await hydrateMessages(); } catch (e) { console.warn('[storage] 聊天记录恢复失败:', e); }
     }
     applyBubbleTheme();
     if (typeof applyAppearance === 'function') applyAppearance();
@@ -260,7 +269,7 @@
     // 回前台：补投递离线队列里积压的梦角消息
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
-        try { saveData(); } catch (e) {}
+        try { (typeof flushSave === 'function' ? flushSave : saveData)(); } catch (e) {}
         // 切后台前把闹钟排期落定，之后 WebView 被冻结也不影响到点提醒
         try { notifySyncNativeAlarms(); } catch (e) {}
         try {

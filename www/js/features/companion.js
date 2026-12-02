@@ -90,14 +90,38 @@
         };
     }
 
+    // 记录当前内存里的陪伴数据属于哪个 key，以及加载是否成功。
+    // 读取失败时绝不能用空数据覆盖原有存档（和日记模块同一套保护思路）。
+    let _companionLoadedKey = null;
+    let _companionLoadFailed = false;
+    let _companionLoadSeq = 0;
+
+    function _isCompanionDataEmpty(data) {
+        if (!data) return true;
+        const groups = ['backgrounds', 'voices', 'noises'];
+        for (let i = 0; i < groups.length; i++) {
+            const obj = data[groups[i]] || {};
+            for (const k in obj) {
+                if (Object.prototype.hasOwnProperty.call(obj, k) && Array.isArray(obj[k]) && obj[k].length) return false;
+            }
+        }
+        if (Array.isArray(data.history) && data.history.length) return false;
+        return true;
+    }
+
     async function loadCompanionData() {
         // 每次切换梦角都先清空，避免没有数据时沿用上一位梦角的素材
+        const seq = ++_companionLoadSeq;
         companionData = _emptyData();
+        _companionLoadedKey = null;
+        _companionLoadFailed = false;
+        const key = typeof getStorageKey === 'function'
+            ? getStorageKey(STORAGE_KEY)
+            : (window.APP_PREFIX || 'CHAT_APP_V3_') + STORAGE_KEY;
         try {
-            const key = typeof getStorageKey === 'function'
-                ? getStorageKey(STORAGE_KEY)
-                : (window.APP_PREFIX || 'CHAT_APP_V3_') + STORAGE_KEY;
             const saved = await localforage.getItem(key);
+            // 读取期间又切了梦角：丢弃这次结果，避免把 A 的素材显示 / 存到 B 身上
+            if (seq !== _companionLoadSeq) return;
             if (saved) {
                 companionData = Object.assign(_emptyData(), saved);
                 // 确保每个场景的 backgrounds 数组存在
@@ -145,7 +169,10 @@
                     if (!(m in companionData.lastPlayMode)) companionData.lastPlayMode[m] = 'single';
                 }
             }
+            _companionLoadedKey = key;
         } catch (e) {
+            if (seq !== _companionLoadSeq) return;
+            _companionLoadFailed = true;
             console.warn('[companion] 加载数据失败', e);
         }
     }
@@ -155,6 +182,20 @@
             const key = typeof getStorageKey === 'function'
                 ? getStorageKey(STORAGE_KEY)
                 : (window.APP_PREFIX || 'CHAT_APP_V3_') + STORAGE_KEY;
+
+            // 保护：没有为这个 key 成功加载过数据时，先读一下库里有没有东西。
+            // 读取失败 / 切错梦角时用空数据覆盖，会把原来的背景、语音、白噪音全清掉。
+            if (_companionLoadFailed || _companionLoadedKey !== key) {
+                let existing = null;
+                try { existing = await localforage.getItem(key); } catch (e) {}
+                if (existing && !_isCompanionDataEmpty(existing)) {
+                    console.warn('[companion] 跳过保存：当前内存没有对应梦角的数据，避免覆盖存档', key);
+                    return;
+                }
+            }
+            // 注意：不能再无条件拒绝“空数据”保存。
+            // 用户删掉最后一张背景 / 最后一段语音时，内存本来就该是空的；
+            // 只要这个 key 成功加载过（_companionLoadedKey === key），空数据就是用户的选择。
 
             // 保存前深拷贝并过滤掉：blob URL（刷新失效）、临时上传状态字段
             const toSave = JSON.parse(JSON.stringify(companionData, function (k, v) {
@@ -175,6 +216,8 @@
             });
 
             await localforage.setItem(key, toSave);
+            _companionLoadedKey = key;
+            _companionLoadFailed = false;
         } catch (e) {
             console.warn('[companion] 保存数据失败', e);
         }
@@ -4423,12 +4466,20 @@
         openIncoming: showIncomingCompanion,
         openPage: openCompanionPage,
         closePage: closeCompanionPage,
+        saveNow: saveCompanionData,
         renderManagers: function () {
             renderCompanionBgManager();
             renderCompanionVoiceManager();
             renderCompanionNoiseManager();
         }
     };
+
+    // 切后台 / 关页面前把陪伴数据落盘（IndexedDB 事务提交后才算写完）
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden' && dataLoaded) {
+            try { saveCompanionData(); } catch (e) {}
+        }
+    });
 
     // ─── 测试接口（控制台用） ────────────────────────────────────────────
     // 用法：

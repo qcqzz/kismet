@@ -43,18 +43,24 @@
     setItem: function (key, value) {
       return store('readwrite').then(function (s) {
         return new Promise(function (resolve, reject) {
-          var r = s.put(value, key);
-          r.onsuccess = function () { resolve(value); };
-          r.onerror = function () { reject(r.error); };
+          var tx = s.transaction;
+          // 必须等事务真正提交成功再 resolve：只等 request.onsuccess 时，
+          // 进程被杀 / 页面被冻结可能丢掉还没提交的最后一次写入。
+          tx.oncomplete = function () { resolve(value); };
+          tx.onerror = function () { reject(tx.error || new Error('陪伴数据写入失败')); };
+          tx.onabort = function () { reject(tx.error || new Error('陪伴数据写入中止')); };
+          try { s.put(value, key); } catch (e) { reject(e); }
         });
       });
     },
     removeItem: function (key) {
       return store('readwrite').then(function (s) {
         return new Promise(function (resolve, reject) {
-          var r = s.delete(key);
-          r.onsuccess = function () { resolve(); };
-          r.onerror = function () { reject(r.error); };
+          var tx = s.transaction;
+          tx.oncomplete = function () { resolve(); };
+          tx.onerror = function () { reject(tx.error || new Error('陪伴数据删除失败')); };
+          tx.onabort = function () { reject(tx.error || new Error('陪伴数据删除中止')); };
+          try { s.delete(key); } catch (e) { reject(e); }
         });
       });
     },
