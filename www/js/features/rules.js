@@ -114,6 +114,7 @@ function renderSettings(focusSection) {
           '<span class="row-sub">' + (weatherNow ? escapeHtml(weatherNow.city + ' ' + weatherNow.temp + '° ' + weatherNow.desc) : '从未获取') + '</span></span>' +
           '<button class="row-btn" id="weather-refresh-btn">立即刷新</button>' +
         '</div>',
+        sRow({ ico: '<i class="fas fa-stethoscope"></i>', label: '运行自检', sub: '检查存储、数据完整性、权限与运行异常', arrow: true, act: 'selfCheck' }),
         sRow({ ico: '<i class="fas fa-upload"></i>', label: '导出数据', sub: '字卡库、梦角、群聊与设置备份为 ZIP', arrow: true, act: 'exportData' }),
         sRow({ ico: '<i class="fas fa-download"></i>', label: '导入数据', sub: '从 JSON 或 ZIP 备份恢复', arrow: true, act: 'importData' }),
         sRow({ ico: '<i class="fas fa-exclamation-triangle"></i>', label: '重置一切', sub: '恢复到出厂状态，不可恢复', arrow: true, act: 'resetAll' })
@@ -1386,6 +1387,8 @@ function bindSettingsEvents() {
         renderCardFav();
       } else if (act === 'homeDream') {
         openHomeDreamPicker();
+      } else if (act === 'selfCheck') {
+        renderSelfCheck();
       } else if (act === 'exportData') exportData();
       else if (act === 'importData') importData();
       else if (act === 'resetAll') {

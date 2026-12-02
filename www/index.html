@@ -2,6 +2,36 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <script>
+    // 运行自检用：记录本次启动以来的脚本异常（含未处理的 Promise 拒绝）。
+    // 这里只记录，不阻止默认行为，不影响已有错误处理。
+    (function () {
+      var log = window.__KISMET_ERRORS__ = [];
+      function push(kind, msg, src, line, col) {
+        if (log.length >= 50) log.shift();
+        log.push({
+          kind: kind,
+          msg: String(msg == null ? '' : msg).slice(0, 400),
+          src: String(src || '').slice(0, 200),
+          line: line || 0,
+          col: col || 0,
+          time: Date.now()
+        });
+      }
+      window.addEventListener('error', function (e) {
+        if (e && e.target && e.target !== window && e.target.tagName) {
+          var url = e.target.src || e.target.href || '';
+          push('resource', '资源加载失败：' + (url || e.target.tagName));
+          return;
+        }
+        push('error', (e && e.message) || '未知脚本错误', e && e.filename, e && e.lineno, e && e.colno);
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        var r = e && e.reason;
+        push('promise', (r && (r.stack || r.message)) || String(r));
+      });
+    })();
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>𝓚𝓲𝓼𝓶𝓮𝓽</title>
   <meta name="theme-color" content="#111111">
@@ -592,6 +622,7 @@
   <script src="js/features/share.js"></script>
   <script src="js/features/cardlib.js"></script>
   <script src="js/lib/jszip.min.js"></script>
+  <script src="js/features/selfcheck.js"></script>
   <script src="js/features/rules.js"></script>
   <script src="js/features/appearance.js"></script>
   <script src="js/features/bubblecss.js"></script>

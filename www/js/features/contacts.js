@@ -300,6 +300,8 @@ function purgeContactData(contactId) {
   delete messagesByContact[contactId];
   if (typeof dropMessageArchive === 'function') dropMessageArchive(contactId);
   delete contactReplyPools[contactId];
+  delete poolGroups[contactId];
+  delete disabledPoolReplies[contactId];
   delete callLogs[contactId];
   delete contactAvatars[contactId];
   delete contactCovers[contactId];
