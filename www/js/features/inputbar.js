@@ -237,6 +237,46 @@ function toggleVoiceMode() {
 }
 
 var mediaRecorder = null, voiceChunks = [], recordStartTs = 0, cancelRecord = false;
+var voiceStream = null, voiceRequesting = false, voiceSession = 0;
+
+function _voiceStopStream(stream) {
+  if (!stream) return;
+  try { stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
+}
+
+function _voiceMime() {
+  try {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported) {
+      if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) return 'audio/webm;codecs=opus';
+      if (MediaRecorder.isTypeSupported('audio/webm')) return 'audio/webm';
+      if (MediaRecorder.isTypeSupported('audio/mp4')) return 'audio/mp4';
+    }
+  } catch (e) {}
+  return '';
+}
+
+// 把 getUserMedia 的错误翻译成用户能照着做的提示。
+function _voiceErrorText(err) {
+  var name = (err && err.name) || '';
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+    return '麦克风权限未开启，请在系统设置 → 应用 → 𝓚𝓲𝓼𝓶𝓮𝓽 → 权限 中允许麦克风';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return '没有找到可用的麦克风';
+  if (name === 'NotReadableError' || name === 'TrackStartError') return '麦克风被其他应用占用，请关闭后重试';
+  if (name === 'OverconstrainedError') return '当前设备不支持这种录音参数';
+  return '无法开始录音，请检查麦克风权限';
+}
+
+// 供设置页「麦克风权限」按钮调用：走一次 getUserMedia，把系统授权弹窗带出来。
+function requestMicPermission() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    return Promise.reject(new Error('unsupported'));
+  }
+  return navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+    _voiceStopStream(stream);
+    return true;
+  });
+}
 
 function initVoiceHold() {
   var wrap = document.getElementById('voice-hold-wrap');
@@ -247,48 +287,124 @@ function initVoiceHold() {
   function start(e) {
     e.preventDefault();
     if (!activeContactId) return;
+    if (voiceRequesting || (mediaRecorder && mediaRecorder.state === 'recording')) return;
+
+    var session = ++voiceSession;
     cancelRecord = false;
-    recordStartTs = Date.now();
+    voiceRequesting = true;
+    recordStartTs = 0;
     wrap.classList.add('recording');
     wrap.classList.remove('cancelling');
     if (label) label.textContent = '松开 发送';
 
-    if (!navigator.mediaDevices || !window.MediaRecorder) { return; }
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-      if (cancelRecord) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
-      mediaRecorder = new MediaRecorder(stream);
-      voiceChunks = [];
-      mediaRecorder.ondataavailable = function (ev) { if (ev.data.size) voiceChunks.push(ev.data); };
-      mediaRecorder.onstop = function () {
-        stream.getTracks().forEach(function (t) { t.stop(); });
-        if (cancelRecord) return;
-        var dur = Math.max(1, Math.round((Date.now() - recordStartTs) / 1000));
-        var blob = new Blob(voiceChunks, { type: 'audio/webm' });
-        var reader = new FileReader();
-        reader.onload = function () {
-          addMessage({
-            id: newId(), contactId: activeContactId, sender: 'user',
-            text: '', image: null, voice: String(dur), audio: reader.result,
-            timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
-            replyTo: null, type: 'normal'
-          });
-          triggerDelayedReply(true);
-        };
-        reader.readAsDataURL(blob);
-      };
-      mediaRecorder.start();
-    }).catch(function () {
-      toast('未获得麦克风权限');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      voiceRequesting = false;
       resetVoiceBtn();
+      toast('当前系统不支持录音');
+      return;
+    }
+
+    navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    }).then(function (stream) {
+      // 松手 / 取消 / 又开始了新一次录音：这次拿到的流直接关掉
+      if (session !== voiceSession || cancelRecord) {
+        _voiceStopStream(stream);
+        return;
+      }
+      voiceRequesting = false;
+      voiceStream = stream;
+      var mime = _voiceMime();
+      var recordFailed = false;
+      try {
+        mediaRecorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      } catch (err) {
+        _voiceStopStream(stream);
+        voiceStream = null;
+        resetVoiceBtn();
+        toast('无法开始录音，请检查麦克风权限');
+        return;
+      }
+      voiceChunks = [];
+      recordStartTs = Date.now();
+      mediaRecorder.ondataavailable = function (ev) {
+        if (ev.data && ev.data.size) voiceChunks.push(ev.data);
+      };
+      mediaRecorder.onerror = function () {
+        recordFailed = true;
+        _voiceStopStream(stream);
+        voiceStream = null;
+        mediaRecorder = null;
+        resetVoiceBtn();
+        toast('录音失败，请重试');
+      };
+      mediaRecorder.onstop = function () {
+        var chunks = voiceChunks.slice();
+        var type = (mediaRecorder && mediaRecorder.mimeType) || mime || 'audio/webm';
+        _voiceStopStream(stream);
+        voiceStream = null;
+        mediaRecorder = null;
+        voiceChunks = [];
+        if (recordFailed || cancelRecord || session !== voiceSession) return;
+        if (!chunks.length) { toast('没有录到声音'); return; }
+        var dur = Math.max(1, Math.round((Date.now() - recordStartTs) / 1000));
+        var blob = new Blob(chunks, { type: type });
+        if (typeof AudioStore === 'undefined' || !AudioStore.put) {
+          toast('当前版本不支持保存语音');
+          return;
+        }
+        var audioId = 'u' + newId();
+        var cid = activeContactId;
+        // 音频本体放 IndexedDB，消息里只留 audioId，和梦角语音条保持同一种格式
+        AudioStore.put(audioId, blob).then(function () {
+          if (!contactAlive(cid)) return;
+          addMessage({
+            id: newId(), contactId: cid, sender: 'user',
+            text: '', image: null,
+            voice: { audioId: audioId, duration: dur, text: '' },
+            timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
+            replyTo: currentReplyTo
+              ? { text: currentReplyTo.text || (currentReplyTo.voice ? '[语音]' : '[消息]'), sender: currentReplyTo.sender }
+              : null,
+            type: 'normal'
+          });
+          hideReplyPreview();
+          triggerDelayedReply(true);
+        }).catch(function () {
+          toast('保存语音失败，存储空间可能不足');
+        });
+      };
+      try {
+        mediaRecorder.start();
+      } catch (err) {
+        _voiceStopStream(stream);
+        voiceStream = null;
+        mediaRecorder = null;
+        resetVoiceBtn();
+        toast('无法开始录音，请检查麦克风权限');
+      }
+    }).catch(function (err) {
+      if (session !== voiceSession) return;
+      voiceRequesting = false;
+      resetVoiceBtn();
+      toast(_voiceErrorText(err));
     });
   }
 
   function end() {
     if (!wrap.classList.contains('recording')) return;
+    if (voiceRequesting) {
+      // 系统授权弹窗还没回来，用户已经松手：放弃这次录音，避免授权后麦克风一直开着
+      cancelRecord = true;
+      voiceSession++;
+      voiceRequesting = false;
+      resetVoiceBtn();
+      toast('请按住说话，松开发送');
+      return;
+    }
     resetVoiceBtn();
     if (mediaRecorder && mediaRecorder.state === 'recording') {
-      mediaRecorder.stop();
-      mediaRecorder = null;
+      try { mediaRecorder.stop(); } catch (e) {}
     } else if (Date.now() - recordStartTs < 800) {
       toast('说话时间太短');
     }
@@ -296,10 +412,15 @@ function initVoiceHold() {
 
   function cancel() {
     cancelRecord = true;
+    voiceSession++;
     wrap.classList.add('cancelling');
+    if (voiceRequesting) voiceRequesting = false;
     if (mediaRecorder && mediaRecorder.state === 'recording') {
-      mediaRecorder.stop();
-      mediaRecorder = null;
+      try { mediaRecorder.stop(); } catch (e) {}
+    }
+    if (voiceStream) {
+      _voiceStopStream(voiceStream);
+      voiceStream = null;
     }
     setTimeout(resetVoiceBtn, 400);
   }
@@ -337,7 +458,7 @@ function showReplyPreview(msg) {
   box.style.display = 'flex';
   box.innerHTML =
     '<div class="rp-text"><span class="rp-label">引用 ' + (msg.sender === 'user' ? '我' : (getActiveContact().name || '对方')) + '</span>' +
-    escapeHtml(msg.text || (msg.image ? '[图片]' : '[消息]')) + '</div>' +
+    escapeHtml(msg.text || (msg.voice ? '[语音]' : (msg.image ? '[图片]' : '[消息]'))) + '</div>' +
     '<button id="rp-close"><i class="fas fa-times"></i></button>';
   var close = document.getElementById('rp-close');
   if (close) close.onclick = hideReplyPreview;

@@ -275,6 +275,20 @@ public class ForegroundPlugin extends Plugin {
         call.resolve(ret);
     }
 
+    /** 打开本应用的系统设置页（权限被「拒绝且不再询问」时，引导用户手动开启麦克风）。 */
+    @PluginMethod
+    public void openAppSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getContext().getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("无法打开系统设置: " + e.getMessage());
+        }
+    }
+
     private String normalizeBrand(String manufacturer) {
         if (manufacturer == null) return "unknown";
         String m = manufacturer.toLowerCase();

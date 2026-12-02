@@ -404,7 +404,11 @@ function ciMsgText(m) {
   if (m.type === 'redpacket') return '红包 ' + (m.text || '');
   if (m.type === 'question') return '问问你 ' + (m.question || m.text || '');
   if (m.image) return '[图片]';
-  if (m.voice) return '[语音] ' + m.voice + '"';
+  if (m.voice) {
+    var v = m.voice;
+    if (typeof v === 'string') return '[语音] ' + v + '"';
+    return '[语音]' + (v && v.text ? ' ' + v.text : '');
+  }
   return m.text || '';
 }
 

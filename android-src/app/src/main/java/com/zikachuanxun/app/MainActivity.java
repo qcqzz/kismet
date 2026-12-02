@@ -8,11 +8,20 @@ import android.os.Bundle;
 import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
 
+import androidx.core.app.ActivityCompat;
+
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
+import java.util.Arrays;
+import java.util.List;
+
 public class MainActivity extends BridgeActivity {
+
+    private static final int REQ_RECORD_AUDIO = 9001;
+    private PermissionRequest pendingAudioPermissionRequest;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // registerPlugin 必须在 super.onCreate() 之前调用（Capacitor 8 要求）
@@ -21,10 +30,13 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ExportPlugin.class);
         super.onCreate(savedInstanceState);
 
-        // 覆盖 WebChromeClient，直接放行 WebView 的麦克风权限请求。
-        // Capacitor 默认用异步权限 launcher，系统权限已授予时仍可能拒绝 getUserMedia，
-        // 导致语音"按住说话"一直提示权限被拒绝。这里在已持有权限时同步 grant，
-        // 尚未授权时回退到 Capacitor 默认的运行时授权弹窗。
+        // 覆盖 WebChromeClient，自己处理 WebView 的麦克风权限请求。
+        //
+        // Capacitor 默认会同时申请 MODIFY_AUDIO_SETTINGS 和 RECORD_AUDIO，
+        // 旧版清单里没有声明 MODIFY_AUDIO_SETTINGS，系统会把整组请求判为拒绝，
+        // 于是 getUserMedia 一直报 NotAllowedError，表现就是“明明开了麦克风还是没权限”。
+        // 这里改成：只要系统已经授予 RECORD_AUDIO 就同步 grant；
+        // 还没授予就先弹系统运行时权限，授权结果回来后再 grant 给 WebView。
         try {
             Bridge bridge = getBridge();
             if (bridge != null && bridge.getWebView() != null) {
@@ -45,15 +57,36 @@ public class MainActivity extends BridgeActivity {
                 bridge.getWebView().setWebChromeClient(new BridgeWebChromeClient(bridge) {
                     @Override
                     public void onPermissionRequest(final PermissionRequest request) {
-                        for (String resource : request.getResources()) {
-                            if ("android.webkit.resource.AUDIO_CAPTURE".equals(resource)) {
-                                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                                    super.onPermissionRequest(request);
-                                    return;
-                                }
+                        try {
+                            List<String> resources = Arrays.asList(request.getResources());
+                            boolean wantsAudio = resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE);
+                            // 只处理纯音频请求；同时要摄像头等其它资源时交给 Capacitor 默认逻辑
+                            if (!wantsAudio || resources.size() > 1) {
+                                super.onPermissionRequest(request);
+                                return;
                             }
+                            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                request.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                                return;
+                            }
+                            if (isFinishing()) {
+                                request.deny();
+                                return;
+                            }
+                            // 上一个请求还没处理完就取消掉，避免 grant 到错误的页面
+                            if (pendingAudioPermissionRequest != null) {
+                                try { pendingAudioPermissionRequest.deny(); } catch (Exception ignored) {}
+                                pendingAudioPermissionRequest = null;
+                            }
+                            pendingAudioPermissionRequest = request;
+                            ActivityCompat.requestPermissions(
+                                    MainActivity.this,
+                                    new String[]{ Manifest.permission.RECORD_AUDIO },
+                                    REQ_RECORD_AUDIO);
+                        } catch (Exception e) {
+                            android.util.Log.w("MainActivity", "处理麦克风权限失败: " + e.getMessage());
+                            try { request.deny(); } catch (Exception ignored) {}
                         }
-                        request.grant(request.getResources());
                     }
                 });
             }
@@ -77,6 +110,37 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception e) {
             android.util.Log.w("MainActivity", "启动前台服务受限: " + e.getMessage());
         }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == REQ_RECORD_AUDIO) {
+            PermissionRequest request = pendingAudioPermissionRequest;
+            pendingAudioPermissionRequest = null;
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (request != null) {
+                try {
+                    if (granted) request.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                    else request.deny();
+                } catch (Exception e) {
+                    android.util.Log.w("MainActivity", "回传麦克风权限结果失败: " + e.getMessage());
+                }
+            }
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
+    public void onDestroy() {
+        // 页面销毁时系统权限弹窗还没回来：先拒绝掉挂起的 WebView 请求，
+        // 避免回调打到已经失效的页面。
+        if (pendingAudioPermissionRequest != null) {
+            try { pendingAudioPermissionRequest.deny(); } catch (Exception ignored) {}
+            pendingAudioPermissionRequest = null;
+        }
+        super.onDestroy();
     }
 
     /**

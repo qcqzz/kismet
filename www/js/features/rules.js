@@ -125,6 +125,10 @@ function renderSettings(focusSection) {
       sGroup('聊天设置', [
         sRow({ ico: '<i class="fas fa-sliders"></i>', label: '回复设置', sub: '功能与节奏：引用/已读/撤回/红包/速度/主动发送/拼接', arrow: true, act: 'openReply' }),
         sRow({ ico: '<i class="fas fa-volume-up"></i>', label: '音效设置', sub: '消息与拍一拍音效、音量、自定义音频', arrow: true, act: 'openSfx' }),
+        '<div class="set-row"><span class="row-ico"><i class="fas fa-microphone"></i></span>' +
+          '<span class="row-txt"><span class="row-label">麦克风权限</span>' +
+          '<span class="row-sub" id="mic-perm-sub">发语音消息需要麦克风，点右侧检查或授权</span></span>' +
+          '<button class="row-btn" id="mic-perm-btn">去授权</button></div>',
         sRow({ ico: '<i class="fas fa-user"></i>', label: '首页梦角展示', sub: '主页头像对与展示栏显示哪位梦角',
           val: homeContactDisplay(), act: 'homeDream' }),
         sRow({ ico: '<i class="fas fa-image"></i>', label: '桌面背景', act: 'homeBg',
@@ -1394,6 +1398,36 @@ function bindSettingsEvents() {
       }
     });
   });
+
+  // 麦克风权限：点一下就走一次 getUserMedia，把系统授权弹窗带出来；
+  // 被「拒绝且不再询问」时给出打开系统设置页的入口。
+  var micPermBtn = body.querySelector('#mic-perm-btn');
+  if (micPermBtn) {
+    micPermBtn.addEventListener('click', function () {
+      if (typeof requestMicPermission !== 'function') return;
+      var sub = document.getElementById('mic-perm-sub');
+      micPermBtn.disabled = true;
+      requestMicPermission().then(function () {
+        micPermBtn.disabled = false;
+        if (sub) sub.textContent = '已授权，可以去聊天里按住说话了';
+        toast('麦克风权限已开启');
+      }).catch(function (err) {
+        micPermBtn.disabled = false;
+        var denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError' || err.name === 'PermissionDeniedError');
+        if (denied && window.ForegroundBridge && ForegroundBridge.openAppSettings) {
+          confirmModal('麦克风权限被拒绝',
+            '系统里还没有允许麦克风。要现在打开本应用的设置页，手动把「麦克风」打开吗？',
+            function () {
+              ForegroundBridge.openAppSettings().catch(function () {
+                toast('请手动打开系统设置 → 应用 → 𝓚𝓲𝓼𝓶𝓮𝓽 → 权限');
+              });
+            });
+        } else {
+          toast(typeof _voiceErrorText === 'function' ? _voiceErrorText(err) : '未获得麦克风权限');
+        }
+      });
+    });
+  }
 
   // 通知总开关（主页面）：开启时顺手要权限，关掉就彻底静默
   var notifyToggle = body.querySelector('[data-set="notifyEnabled"]');

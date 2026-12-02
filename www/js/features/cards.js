@@ -57,7 +57,9 @@ function openActionSheet(msg) {
     ];
   }
 
-  var preview = msg.recalled ? '（已撤回）' : (msg.text || '[图片]').slice(0, 24);
+  var preview = msg.recalled
+    ? '（已撤回）'
+    : (msg.text || (msg.voice ? '[语音]' : (msg.image ? '[图片]' : '[消息]'))).slice(0, 24);
   showSheet(preview, items, function (act) {
     if (act === 'quote') {
       showReplyPreview(msg);

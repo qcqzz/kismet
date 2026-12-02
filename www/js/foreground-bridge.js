@@ -145,6 +145,15 @@
             });
         },
 
+        /** 打开本应用的系统设置页（用于手动开启被拒绝的麦克风等权限） */
+        openAppSettings: function () {
+            var fg = getCapacitor();
+            if (!fg || typeof fg.openAppSettings !== 'function') {
+                return Promise.reject(new Error('not native'));
+            }
+            return fg.openAppSettings();
+        },
+
         /** 原生前台服务是否可用 */
         isSupported: function () {
             return !!getCapacitor();
