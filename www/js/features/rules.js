@@ -392,6 +392,14 @@ function _rlFiltered(ctx) {
   });
 }
 
+// 当前筛选结果是否已全部选中（决定批量条上的「全选 / 全不选」文案）
+function _rlVisibleAllSelected(ctx) {
+  var items = _rlFiltered(ctx);
+  return items.length > 0 && items.every(function (t) {
+    return _rlBatchSelected.indexOf(t) !== -1;
+  });
+}
+
 // 顶部工具条（搜索 + 分组筛选 + 按钮 + 批量操作条）
 function _rlToolbarHtml(ctx) {
   var chips =
@@ -407,6 +415,8 @@ function _rlToolbarHtml(ctx) {
   var batchBar = _rlBatchMode
     ? '<div class="rl-batch-bar">' +
         '<span class="rl-batch-count">已选 ' + _rlBatchSelected.length + ' 条</span>' +
+        '<button class="rl-tool-btn" data-batch="select-all"><i class="fas fa-check-double"></i> ' +
+          (_rlVisibleAllSelected(ctx) ? '全不选' : '全选') + '</button>' +
         '<button class="rl-tool-btn" data-batch="group"><i class="fas fa-folder-plus"></i> 批量分组</button>' +
         '<button class="rl-tool-btn danger" data-batch="disable"><i class="fas fa-eye-slash"></i> 批量屏蔽</button>' +
         '<button class="rl-tool-btn danger" data-batch="delete"><i class="fas fa-trash-alt"></i> 批量删除</button>' +
@@ -945,6 +955,23 @@ function _rlBindListEvents(body, rerender, ctx) {
     btn.addEventListener('click', function () {
       var act = btn.dataset.batch;
       if (act === 'cancel') { _rlBatchMode = false; _rlBatchSelected = []; rerender(); return; }
+      if (act === 'select-all') {
+        var visible = _rlFiltered(ctx);
+        if (_rlVisibleAllSelected(ctx)) {
+          // 再点一下全不选：连隐藏筛选里已选的也一起清掉，避免“看着没选却还选中”
+          _rlBatchSelected = [];
+          toast('已取消全选');
+        } else {
+          var picked = Object.create(null);
+          _rlBatchSelected.forEach(function (t) { picked[t] = true; });
+          visible.forEach(function (t) {
+            if (!picked[t]) { picked[t] = true; _rlBatchSelected.push(t); }
+          });
+          toast('已选中 ' + _rlBatchSelected.length + ' 条');
+        }
+        rerender();
+        return;
+      }
       if (!_rlBatchSelected.length) { toast('请先选择字卡'); return; }
       if (act === 'disable') {
         var allDisabled = _rlBatchSelected.every(function (t) { return ctx.disabled.indexOf(t) !== -1; });
