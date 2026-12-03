@@ -84,9 +84,12 @@ function _nbFocused() {
   try {
     if (!_nbAppActive) return false;
     if (document.visibilityState !== 'visible') return false;
-    // 原生端已经由 onPause / onResume 精确同步，不再依赖不可靠的 hasFocus；
+    // 原生端已经由 onPause / onResume 精确同步；即使第一次回调还没到，
+    // Capacitor 壳内也不能信 hasFocus（WebView 在失焦后经常仍返回 true）。
     // 浏览器端没有原生信号，继续用 hasFocus 区分"页面在但窗口没焦点"。
-    if (!_nbNativeStateSeen && typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+    var nativeShell = false;
+    try { nativeShell = !!(window.PushBridge && typeof PushBridge.isNative === 'function' && PushBridge.isNative()); } catch (e2) {}
+    if (!_nbNativeStateSeen && !nativeShell && typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
     return true;
   } catch (e) { return false; }
 }
