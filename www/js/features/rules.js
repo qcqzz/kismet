@@ -114,6 +114,7 @@ function renderSettings(focusSection) {
           '<span class="row-sub">' + (weatherNow ? escapeHtml(weatherNow.city + ' ' + weatherNow.temp + '° ' + weatherNow.desc) : '从未获取') + '</span></span>' +
           '<button class="row-btn" id="weather-refresh-btn">立即刷新</button>' +
         '</div>',
+        sRow({ ico: '<i class="fas fa-database"></i>', label: '数据与存储', sub: '存储用量、图片库、聊天归档、备份与修复', arrow: true, act: 'dataPanel' }),
         sRow({ ico: '<i class="fas fa-stethoscope"></i>', label: '运行自检', sub: '检查存储、数据完整性、权限与运行异常', arrow: true, act: 'selfCheck' }),
         sRow({ ico: '<i class="fas fa-upload"></i>', label: '导出数据', sub: '字卡库、梦角、群聊与设置备份为 ZIP', arrow: true, act: 'exportData' }),
         sRow({ ico: '<i class="fas fa-download"></i>', label: '导入数据', sub: '从 JSON 或 ZIP 备份恢复', arrow: true, act: 'importData' }),
@@ -1387,6 +1388,8 @@ function bindSettingsEvents() {
         renderCardFav();
       } else if (act === 'homeDream') {
         openHomeDreamPicker();
+      } else if (act === 'dataPanel') {
+        renderDataPanel();
       } else if (act === 'selfCheck') {
         renderSelfCheck();
       } else if (act === 'exportData') exportData();
@@ -1797,6 +1800,171 @@ function settingsBack() {
   if (_settingsSub) { renderSettings(); return; }
   showView('home');
   renderHome();
+}
+
+// ---------- 二级子页：数据与存储（参考 chat 的数据管理页） ----------
+function _dmBytes(n) {
+  if (typeof _scFmtBytes === 'function') return _scFmtBytes(n);
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+function _dmCard(icon, label, value, sub, tone) {
+  return '<div class="dm-card' + (tone ? ' dm-' + tone : '') + '">' +
+    '<div class="dm-card-top"><span class="dm-card-ico"><i class="fas ' + icon + '"></i></span>' +
+    '<span class="dm-card-label">' + label + '</span></div>' +
+    '<div class="dm-card-value">' + escapeHtml(String(value)) + '</div>' +
+    (sub ? '<div class="dm-card-sub">' + escapeHtml(String(sub)) + '</div>' : '') +
+  '</div>';
+}
+
+function renderDataPanel() {
+  _settingsSub = 'data';
+  var body = DOMElements.settingsBody;
+  if (!body) return;
+  setSettingsHeader('数据与存储');
+
+  body.innerHTML =
+    '<div class="sub-back" id="dm-back">‹ 返回设置</div>' +
+    '<div class="dm-storage-card">' +
+      '<div class="dm-storage-head">' +
+        '<span class="dm-storage-title"><i class="fas fa-database"></i> 存储总览</span>' +
+        '<span class="dm-storage-total" id="dm-total">计算中…</span>' +
+      '</div>' +
+      '<div class="dm-bar"><span id="dm-bar-fill"></span></div>' +
+      '<div class="dm-persist" id="dm-persist">正在读取持久化存储状态…</div>' +
+    '</div>' +
+    '<div class="dm-grid" id="dm-grid"><div class="dm-loading">正在统计…</div></div>' +
+    '<div class="dm-actions">' +
+      '<button class="sc-btn primary" id="dm-refresh"><i class="fas fa-rotate"></i> 刷新</button>' +
+      '<button class="sc-btn" id="dm-repair">检查并修复图片</button>' +
+      '<button class="sc-btn" id="dm-gc">清理未引用图片</button>' +
+    '</div>' +
+    '<div class="dm-actions">' +
+      '<button class="sc-btn" id="dm-export"><i class="fas fa-upload"></i> 导出备份</button>' +
+      '<button class="sc-btn" id="dm-import"><i class="fas fa-download"></i> 导入备份</button>' +
+      '<button class="sc-btn" id="dm-persist-btn">申请持久化存储</button>' +
+    '</div>' +
+    '<div class="set-note">数据保存在本机：卸载 App 或清除应用数据会一起删除，建议定期导出备份。' +
+    '图片与语音存放在 IndexedDB，localStorage 只保留引用和最近 300 条聊天作为兜底。</div>';
+
+  var on = function (id, fn) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('click', fn);
+  };
+  on('dm-back', function () { settingsBack(); });
+  on('dm-refresh', function () { _dmRefresh(true); });
+  on('dm-repair', function () {
+    var btn = document.getElementById('dm-repair');
+    if (btn) btn.disabled = true;
+    toast('正在检查图片…');
+    var p = (typeof Storage !== 'undefined' && Storage.repairImages)
+      ? Storage.repairImages() : Promise.resolve({ total: 0, missing: 0 });
+    p.then(function (stat) {
+      if (btn) btn.disabled = false;
+      _dmRefresh();
+      if (stat && stat.missing) toast('仍有 ' + stat.missing + ' 张图片在图片库里找不到，可尝试从备份恢复');
+      else toast('图片引用检查完成');
+    }).catch(function (e) {
+      if (btn) btn.disabled = false;
+      toast('检查失败：' + ((e && e.message) || e));
+    });
+  });
+  on('dm-gc', function () {
+    confirmModal('清理未引用图片', '删除没有任何存档引用的图片（不影响正在使用的图片）。继续吗？', function () {
+      Storage.gcImages().then(function (n) {
+        toast(n ? '已清理 ' + n + ' 张图片' : '没有被清理的图片');
+        _dmRefresh();
+      }).catch(function (e) {
+        toast('清理失败：' + ((e && e.message) || e));
+      });
+    });
+  });
+  on('dm-export', function () { exportData(); });
+  on('dm-import', function () { importData(); });
+  on('dm-persist-btn', function () {
+    var btn = document.getElementById('dm-persist-btn');
+    if (btn) btn.disabled = true;
+    ensurePersistentStorage().then(function (ok) {
+      if (btn) btn.disabled = false;
+      toast(ok ? '已获得持久化存储' : '系统未授予持久化存储，请定期导出备份');
+      _dmRefresh();
+    }).catch(function () {
+      if (btn) btn.disabled = false;
+      toast('申请失败，请稍后再试');
+    });
+  });
+
+  _dmRefresh();
+}
+
+function _dmRefresh(showToast) {
+  var grid = document.getElementById('dm-grid');
+  var total = document.getElementById('dm-total');
+  var fill = document.getElementById('dm-bar-fill');
+  var persistEl = document.getElementById('dm-persist');
+  if (!grid) return Promise.resolve();
+  grid.innerHTML = '<div class="dm-loading">正在统计…</div>';
+
+  var statsP = (typeof Storage !== 'undefined' && Storage.stats)
+    ? Storage.stats() : Promise.resolve(null);
+  var estP = (navigator.storage && navigator.storage.estimate)
+    ? navigator.storage.estimate().catch(function () { return null; })
+    : Promise.resolve(null);
+  var persistedP = (navigator.storage && navigator.storage.persisted)
+    ? navigator.storage.persisted().catch(function () { return null; })
+    : Promise.resolve(null);
+  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+
+  return Promise.all([statsP, estP, persistedP]).then(function (arr) {
+    var s = arr[0], est = arr[1], persisted = arr[2];
+    if (!s) {
+      grid.innerHTML = '<div class="dm-loading">当前环境无法统计存储</div>';
+      return;
+    }
+    var used = est ? (Number(est.usage) || 0) : 0;
+    var quota = est ? (Number(est.quota) || 0) : 0;
+    if (total) total.textContent = quota ? (_dmBytes(used) + ' / ' + _dmBytes(quota)) : ('已用 ' + _dmBytes(used));
+    if (fill) fill.style.width = quota ? Math.min(100, used / quota * 100).toFixed(1) + '%' : '0%';
+
+    if (persistEl) {
+      persistEl.className = 'dm-persist';
+      if (persisted === true) {
+        persistEl.classList.add('ok');
+        persistEl.textContent = '已获得持久化存储，系统不会随意清理本地数据';
+      } else if (persisted === false) {
+        persistEl.classList.add('warn');
+        persistEl.textContent = native
+          ? '系统未授予持久化存储；数据在应用私有目录，卸载 App 会清除，建议定期导出备份'
+          : '尚未获得持久化存储，空间紧张时系统可能清理数据';
+      } else {
+        persistEl.textContent = '当前环境不支持查询持久化存储状态';
+      }
+    }
+
+    var imgBits = [];
+    if (s.images.missing) imgBits.push(s.images.missing + ' 张缺失');
+    if (s.images.lost) imgBits.push(s.images.lost + ' 处灰图');
+    if (!imgBits.length) imgBits.push('引用 ' + s.images.refs + ' 张');
+
+    grid.innerHTML = [
+      _dmCard('fa-images', '图片库', _dmBytes(s.images.bytes),
+        s.images.count + ' 张 · ' + imgBits.join(' · '), s.images.missing || s.images.lost ? 'bad' : ''),
+      _dmCard('fa-comments', '聊天归档', _dmBytes(s.archive.bytes),
+        s.archive.threads + ' 个会话 · ' + s.archive.messages + ' 条消息'),
+      _dmCard('fa-microphone', '音频库', _dmBytes(s.audio.bytes), s.audio.count + ' 个文件'),
+      _dmCard('fa-hard-drive', 'localStorage', _dmBytes(s.localStorage.bytes), s.localStorage.keys + ' 个存档键'),
+      _dmCard('fa-heart', '陪伴数据', _dmBytes(s.companion.bytes), s.companion.count + ' 项'),
+      _dmCard('fa-hourglass-half', '待写入', String(s.pending || 0),
+        s.pending ? '正在搬运图片 / 保存' : '已全部落盘')
+    ].join('');
+    if (showToast) toast('已刷新');
+  }).catch(function (e) {
+    grid.innerHTML = '<div class="dm-loading">统计失败：' + escapeHtml((e && e.message) || e) + '</div>';
+  });
 }
 
 // ---- 外观 ----

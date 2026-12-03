@@ -93,6 +93,7 @@
     if (typeof hydrateAllImages === 'function') {
       try {
         var imgStat = await hydrateAllImages();
+        window.__KISMET_IMG_MISSING__ = (imgStat && imgStat.missing) || 0;
         if (imgStat && imgStat.missing) console.warn('[storage] 有 ' + imgStat.missing + ' 张图片未能恢复');
       } catch (e) { console.warn('[storage] 图片恢复失败:', e); }
     }

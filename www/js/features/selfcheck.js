@@ -621,13 +621,22 @@ function _scCheckArchive() {
 
 function _scCheckImages() {
   var refs = {};
-  var inlineCount = 0, inlineBytes = 0, badKeys = 0;
+  var inlineCount = 0, inlineBytes = 0, badKeys = 0, lostCount = 0;
 
   function scan(value) {
     _scWalk(value, function (s) {
       if (s.indexOf(IMG_REF_PREFIX) === 0) {
         refs[s.slice(IMG_REF_PREFIX.length)] = 1;
-      } else if (s.length > 256 && /^data:(image|video|audio)\//i.test(s)) {
+        return;
+      }
+      var lostId = (typeof _lostImageId === 'function') ? _lostImageId(s) : null;
+      if (lostId) {
+        refs[lostId] = 1;
+        lostCount++;
+        return;
+      }
+      if (s.indexOf(IMG_LOST_DATA_URL) === 0) { lostCount++; return; }
+      if (s.length > 256 && /^data:(image|video|audio)\//i.test(s)) {
         inlineCount++;
         inlineBytes += s.length;
       }
@@ -655,12 +664,15 @@ function _scCheckImages() {
     if (missing.length) {
       issues.push(missing.length + ' 张图片有引用但图片库缺失（会显示“图片已丢失”）');
     }
+    if (lostCount) {
+      issues.push(lostCount + ' 处已是“图片已丢失”占位（旧版本读库失败时写坏的）');
+    }
     if (inlineCount) {
       issues.push(inlineCount + ' 个媒体仍是内联数据（约 ' + _scFmtBytes(inlineBytes) + '），保存后会自动迁移');
     }
     if (badKeys) issues.push(badKeys + ' 个存档键无法解析，已跳过');
 
-    var status = missing.length ? 'fail' : (inlineBytes > 512 * 1024 ? 'warn' : (inlineCount ? 'info' : 'pass'));
+    var status = (missing.length || lostCount) ? 'fail' : (inlineBytes > 512 * 1024 ? 'warn' : (inlineCount ? 'info' : 'pass'));
     var detail = '图片引用 ' + Object.keys(refs).length + ' 张 · 图片库 ' + (keys || []).length + ' 张';
     detail += issues.length ? ' · ' + issues.join(' · ') : ' · 引用全部可解析';
     return { status: status, detail: detail };

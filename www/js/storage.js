@@ -14,6 +14,21 @@ var IMG_LOST_DATA_URL = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent
   '<text x="120" y="125" font-size="18" fill="#9a9a9a" text-anchor="middle">图片已丢失</text></svg>'
 );
 
+// 引用还在、但图片库暂时读不到时，不能把真正的 idbimg://<id> 换成灰图再存回去：
+// 那样一次读库失败就会把引用永久毁掉，之后图片库恢复也找不回来。
+// 这里给灰图加一个 #<id> 片段（data URL 的 fragment 不参与解码，仍显示灰图），
+// 内存里显示灰图，落盘时再还原成 idbimg://<id>，下次启动还有机会恢复。
+var IMG_LOST_FRAGMENT = '#';
+function _lostImageUrl(id) {
+  return IMG_LOST_DATA_URL + IMG_LOST_FRAGMENT + String(id || '');
+}
+function _lostImageId(s) {
+  if (typeof s !== 'string') return null;
+  var prefix = IMG_LOST_DATA_URL + IMG_LOST_FRAGMENT;
+  if (s.indexOf(prefix) !== 0) return null;
+  return s.slice(prefix.length) || null;
+}
+
 var ImageStore = {
   db: null,
   open: function () {
@@ -118,8 +133,10 @@ function _imageRefId(dataUrl) {
 }
 
 function _isExternalImage(s) {
-  return typeof s === 'string' && s.length > 256 && s !== IMG_LOST_DATA_URL &&
-    /^data:(image|video|audio)\//i.test(s);
+  if (typeof s !== 'string' || s.length <= 256) return false;
+  // 灰图（含带 id 片段的丢失占位图）不是用户图片，不能写进图片库
+  if (s.indexOf(IMG_LOST_DATA_URL) === 0) return false;
+  return /^data:(image|video|audio)\//i.test(s);
 }
 
 function _isPlainObject(v) {
@@ -138,6 +155,9 @@ function _externalizeValue(value) {
 
   function walk(node, keepNewInline) {
     if (typeof node === 'string') {
+      // 丢失占位图带 #<id>：落盘时还原成引用，避免把灰图存成正式内容
+      var lostId = _lostImageId(node);
+      if (lostId) return IMG_REF_PREFIX + lostId;
       if (_isExternalImage(node)) {
         var id = _imageRefId(node);
         var known = !!(_imgPersisted && _imgPersisted.has(id));
@@ -188,7 +208,12 @@ function _hasInlineImage(node) {
 }
 
 function _collectImageRefs(node, set) {  if (typeof node === 'string') {
-    if (node.indexOf(IMG_REF_PREFIX) === 0) set.add(node.slice(IMG_REF_PREFIX.length));
+    if (node.indexOf(IMG_REF_PREFIX) === 0) {
+      set.add(node.slice(IMG_REF_PREFIX.length));
+    } else {
+      var lostId = _lostImageId(node);
+      if (lostId) set.add(lostId);
+    }
   } else if (Array.isArray(node)) {
     for (var i = 0; i < node.length; i++) _collectImageRefs(node[i], set);
   } else if (_isPlainObject(node)) {
@@ -198,13 +223,35 @@ function _collectImageRefs(node, set) {  if (typeof node === 'string') {
   }
 }
 
+// 统计已经存成灰图占位的地方（旧版本「读库失败 → 灰图写回存档」留下的）
+function _countLostImages(node) {
+  var n = 0;
+  function walk(v) {
+    if (typeof v === 'string') {
+      if (v.indexOf(IMG_LOST_DATA_URL) === 0) n++;
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (var i = 0; i < v.length; i++) walk(v[i]);
+      return;
+    }
+    if (_isPlainObject(v)) {
+      for (var k in v) {
+        if (Object.prototype.hasOwnProperty.call(v, k)) walk(v[k]);
+      }
+    }
+  }
+  walk(node);
+  return n;
+}
+
 // 启动时把引用换回 dataURL。只改对象内部，不换引用——各模块在脚本加载阶段
 // 从 Storage.get 拿到的数组 / 对象会一起变成完整图片。
 function _hydrateImageRefs(node, map) {
   if (typeof node === 'string') {
     if (node.indexOf(IMG_REF_PREFIX) === 0) {
       var id = node.slice(IMG_REF_PREFIX.length);
-      return map[id] || IMG_LOST_DATA_URL;
+      return map[id] || _lostImageUrl(id);
     }
     return node;
   }
@@ -234,53 +281,72 @@ function hydrateAllImages() {
   values.forEach(function (v) { _collectImageRefs(v, refs); });
   if (!refs.size) return Promise.resolve({ total: 0, missing: 0 });
   var ids = Array.from(refs);
-  return ImageStore.getMany(ids).then(function (map) {
+
+  function applyMap(map) {
     var missing = 0;
     ids.forEach(function (id) {
       if (!map[id]) missing++;
       else if (_imgPersisted) _imgPersisted.add(id);   // 已在库里，重写时不必再写一遍
     });
-    values.forEach(function (v) { _hydrateImageRefs(v, map); });
+    keys.forEach(function (key, i) {
+      var before = values[i];
+      var after = _hydrateImageRefs(before, map);
+      values[i] = after;
+      if (after === before) return;
+      // 对象 / 数组是原地修改；顶层字符串（homeBoxBg、momentsCover 等）需要写回缓存
+      try { Storage._cache[key] = after; } catch (e) {}
+      // 这些全局变量在脚本加载时已经拿到了旧字符串，这里顺手换掉，
+      // 否则主页 / 朋友圈背景会显示 idbimg:// 文本。
+      if (typeof after === 'string' && typeof window !== 'undefined' && window[key] === before) {
+        try { window[key] = after; } catch (e) {}
+      }
+    });
     return { total: ids.length, missing: missing };
-  }).catch(function (e) {
+  }
+
+  return ImageStore.getMany(ids).then(applyMap).catch(function (e) {
     console.warn('[storage] 读取图片库失败:', e);
     // 读不到本体也要把引用换掉，否则界面会显示一串 idbimg:// 文本
-    values.forEach(function (v) { _hydrateImageRefs(v, {}); });
-    return { total: ids.length, missing: ids.length };
+    return applyMap({});
   });
 }
 
 // 清理不再被任何存档引用的图片（删除表情 / 消息 / 朋友圈后，图库不会无限膨胀）
 function gcImageStore() {
-  // 注意：要从 localStorage 的原始存档里找引用。内存里的值此时已经换回 dataURL，
-  // 用内存值判断会把所有图片都当成“没人用”而误删。
-  var refs = new Set();
-  try {
-    for (var i = 0; i < localStorage.length; i++) {
-      var k = localStorage.key(i);
-      if (!k || k.indexOf(APP_PREFIX) !== 0) continue;
-      try { _collectImageRefs(JSON.parse(localStorage.getItem(k)), refs); } catch (e) {}
-    }
-  } catch (e) {}
-  // 完整聊天记录存在 IndexedDB，里面也有图片引用；漏掉它会把旧消息里的图删掉
-  var archiveP = (typeof MessageArchive !== 'undefined')
-    ? MessageArchive.loadAll().catch(function () { return {}; })
-    : Promise.resolve({});
-  return archiveP.then(function (archive) {
-    Object.keys(archive || {}).forEach(function (cid) {
-      _collectImageRefs(archive[cid], refs);
-    });
-    return ImageStore.keys();
-  }).then(function (ids) {
-    var orphans = ids.filter(function (id) {
-      return !refs.has(id) && !(_sessionWritten && _sessionWritten.has(id));
-    });
-    if (!orphans.length) return 0;
-    return Promise.all(orphans.map(function (id) { return ImageStore.del(id); })).then(function () {
-      console.log('[storage] 已清理 ' + orphans.length + ' 张未引用图片');
-      return orphans.length;
-    });
-  }).catch(function () { return 0; });
+  // 先等正在进行的图片搬运结束，否则刚写入的引用可能还没落到 localStorage，
+  // 这次 GC 会把它们当成孤儿删掉。
+  var ready = (typeof Storage !== 'undefined' && Storage.flush) ? Storage.flush() : Promise.resolve();
+  return ready.then(function () {
+    // 注意：要从 localStorage 的原始存档里找引用。内存里的值此时已经换回 dataURL，
+    // 用内存值判断会把所有图片都当成“没人用”而误删。
+    var refs = new Set();
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(APP_PREFIX) !== 0) continue;
+        try { _collectImageRefs(JSON.parse(localStorage.getItem(k)), refs); } catch (e) {}
+      }
+    } catch (e) {}
+    // 完整聊天记录存在 IndexedDB，里面也有图片引用；漏掉它会把旧消息里的图删掉
+    var archiveP = (typeof MessageArchive !== 'undefined')
+      ? MessageArchive.loadAll().catch(function () { return {}; })
+      : Promise.resolve({});
+    return archiveP.then(function (archive) {
+      Object.keys(archive || {}).forEach(function (cid) {
+        _collectImageRefs(archive[cid], refs);
+      });
+      return ImageStore.keys();
+    }).then(function (ids) {
+      var orphans = ids.filter(function (id) {
+        return !refs.has(id) && !(_sessionWritten && _sessionWritten.has(id));
+      });
+      if (!orphans.length) return 0;
+      return Promise.all(orphans.map(function (id) { return ImageStore.del(id); })).then(function () {
+        console.log('[storage] 已清理 ' + orphans.length + ' 张未引用图片');
+        return orphans.length;
+      });
+    }).catch(function () { return 0; });
+  });
 }
 
 var _quotaWarned = false;
@@ -327,10 +393,11 @@ function _persistKey(key, value) {
 
   // 1) 先同步写安全版：文字 + 新图片都不会因为进程被杀而消失
   if (_storageSeq[key] === seq) {
-    var safeWritten = _writeKey(key, result.safeValue);
-    // 安全版太大（配额满）时退回引用版，至少保住文字和消息结构
-    if (!safeWritten) _writeKey(key, result.value);
+    _writeKey(key, result.safeValue);
   }
+  // 注意：安全版写失败时不要立刻改写成引用版。此时图片还没进 IndexedDB，
+  // 写引用等于留下“有引用、没图片”的死链，重开 App 就会一片灰图。
+  // 等下面的写库任务成功后再换成引用版；失败则回退内联。
 
   // 2) 再把图片搬进 IndexedDB，成功后把 localStorage 换成引用版腾空间
   var job = Promise.all(result.pending.map(function (item) {
@@ -362,6 +429,43 @@ function _persistKey(key, value) {
   return job;
 }
 
+// 通用 IndexedDB 占用统计：条数 + 粗略字节数（字符串按字符数，Blob 按 size）
+function _idbStoreStats(dbName, storeName) {
+  return new Promise(function (resolve) {
+    var out = { count: 0, bytes: 0 };
+    if (typeof indexedDB === 'undefined') { resolve(out); return; }
+    var req;
+    try { req = indexedDB.open(dbName, 1); } catch (e) { resolve(out); return; }
+    req.onupgradeneeded = function () {
+      var db = req.result;
+      if (!db.objectStoreNames.contains(storeName)) db.createObjectStore(storeName);
+    };
+    req.onerror = function () { resolve(out); };
+    req.onsuccess = function () {
+      var db = req.result;
+      function finish() { try { db.close(); } catch (e) {} resolve(out); }
+      try {
+        if (!db.objectStoreNames.contains(storeName)) { finish(); return; }
+        var tx = db.transaction(storeName, 'readonly');
+        var cur = tx.objectStore(storeName).openCursor();
+        cur.onsuccess = function () {
+          var c = cur.result;
+          if (!c) return;
+          out.count++;
+          var v = c.value;
+          if (typeof v === 'string') out.bytes += v.length;
+          else if (v && typeof v.size === 'number') out.bytes += v.size;
+          else { try { out.bytes += JSON.stringify(v).length; } catch (e) {} }
+          c.continue();
+        };
+        tx.oncomplete = finish;
+        tx.onerror = finish;
+        tx.onabort = finish;
+      } catch (e) { finish(); }
+    };
+  });
+}
+
 var Storage = {
   _cache: {},
   get: function (key) {
@@ -385,6 +489,80 @@ var Storage = {
     return Promise.all(_pendingJobs.map(function (job) {
       return job.catch(function () {});
     }));
+  },
+  // 数据页用：统计 localStorage / 图片库 / 聊天归档 / 音频 / 陪伴数据的占用
+  stats: function () {
+    var out = {
+      localStorage: { keys: 0, bytes: 0 },
+      images: { count: 0, bytes: 0, refs: 0, missing: 0, lost: 0 },
+      archive: { threads: 0, messages: 0, bytes: 0 },
+      audio: { count: 0, bytes: 0 },
+      companion: { count: 0, bytes: 0 },
+      pending: _pendingJobs.length
+    };
+    var refs = new Set();
+    var rawValues = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(APP_PREFIX) !== 0) continue;
+        var raw = localStorage.getItem(k) || '';
+        out.localStorage.keys++;
+        out.localStorage.bytes += (k.length + raw.length) * 2;
+        try { rawValues.push(JSON.parse(raw)); } catch (e) {}
+      }
+    } catch (e) {}
+    rawValues.forEach(function (v) { _collectImageRefs(v, refs); });
+
+    var archiveP = (typeof MessageArchive !== 'undefined')
+      ? MessageArchive.loadAll().catch(function () { return {}; })
+      : Promise.resolve({});
+
+    return Promise.all([
+      _idbStoreStats('kismet_images', 'images'),
+      _idbStoreStats('kismet_audio', 'tracks'),
+      _idbStoreStats('kismet_companion', 'kv'),
+      archiveP
+    ]).then(function (res) {
+      var img = res[0] || { count: 0, bytes: 0 };
+      out.images.count = img.count;
+      out.images.bytes = img.bytes;
+      out.audio = res[1] || out.audio;
+      out.companion = res[2] || out.companion;
+      var archive = res[3] || {};
+      Object.keys(archive).forEach(function (cid) {
+        var arr = archive[cid];
+        if (!Array.isArray(arr)) return;
+        out.archive.threads++;
+        out.archive.messages += arr.length;
+        try { out.archive.bytes += JSON.stringify(arr).length; } catch (e) {}
+      });
+      return ImageStore.keys().then(function (keys) {
+        var have = Object.create(null);
+        (keys || []).forEach(function (id) { have[id] = 1; });
+        out.images.refs = refs.size;
+        Object.keys(refs).forEach(function (id) {
+          // 保存的是引用、图片库里却没有 → 已损坏 / 待恢复
+          if (!have[id]) out.images.missing++;
+        });
+        // localStorage / 归档里已经存成灰图的（旧版本留下的）
+        out.images.lost = _countLostImages(rawValues) + _countLostImages(archive);
+        out.pending = _pendingJobs.length;
+        return out;
+      }, function () {
+        out.images.refs = refs.size;
+        return out;
+      });
+    }).catch(function () { return out; });
+  },
+  // 数据页「检查并修复图片」：重新读图片库、把内存里的引用换回图片，
+  // 再把存档统一重写一遍（丢失占位会还原成 idbimg:// 引用）。
+  repairImages: function () {
+    var self = this;
+    return hydrateAllImages().then(function (stat) {
+      try { self.repersistAll(); } catch (e) {}
+      return self.flush().then(function () { return stat || { total: 0, missing: 0 }; });
+    });
   },
   remove: function (key) {
     delete this._cache[key];
