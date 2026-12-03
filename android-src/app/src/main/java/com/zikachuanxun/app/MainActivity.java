@@ -143,6 +143,14 @@ public class MainActivity extends BridgeActivity {
         super.onDestroy();
     }
 
+    @Override
+    public void onResume() {
+        super.onResume();
+        // 明确告诉页面"真的回到前台了"：Android WebView 在 Activity 暂停后
+        // 仍可能报告 document.hasFocus() === true，靠它判断前后台并不可靠。
+        pushAppStateToJs(true);
+    }
+
     /**
      * 切到后台时不冻结 JS 定时器。
      *
@@ -157,13 +165,32 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         super.onPause();
         try {
-            if (!ForegroundService.sRunning) return;
+            if (!ForegroundService.sRunning) {
+                pushAppStateToJs(false);
+                return;
+            }
             Bridge bridge = getBridge();
             if (bridge != null && bridge.getWebView() != null) {
                 bridge.getWebView().resumeTimers();
             }
         } catch (Exception e) {
             android.util.Log.w("MainActivity", "恢复 WebView 定时器失败: " + e.getMessage());
+        }
+        // 放在 resumeTimers 之后：确保页面还能执行这条状态切换脚本。
+        pushAppStateToJs(false);
+    }
+
+    /** 把真实的前后台状态推给页面（页面据此决定横幅 / 系统通知）。 */
+    private void pushAppStateToJs(boolean active) {
+        try {
+            Bridge bridge = getBridge();
+            if (bridge == null || bridge.getWebView() == null) return;
+            String flag = active ? "true" : "false";
+            String js = "(function(){try{if(typeof window.__kismetNativeAppState==='function')"
+                    + "window.__kismetNativeAppState(" + flag + ");}catch(e){}})();";
+            bridge.getWebView().evaluateJavascript(js, null);
+        } catch (Exception e) {
+            android.util.Log.w("MainActivity", "同步前后台状态到页面失败: " + e.getMessage());
         }
     }
 }

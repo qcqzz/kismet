@@ -117,9 +117,11 @@ public class NotificationPlugin extends Plugin {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setVibrate(urgent ? new long[]{0, 500, 300, 500, 300} : new long[]{0, 300, 200, 300})
             .setGroup(group)
-            .setGroupAlertBehavior(urgent
-                ? NotificationCompat.GROUP_ALERT_ALL
-                : NotificationCompat.GROUP_ALERT_SUMMARY)
+            // 每条消息都必须自己响一次。
+            // 曾经用 GROUP_ALERT_SUMMARY：只有汇总条提醒，而汇总条又设了
+            // setOnlyAlertOnce(true)、优先级 LOW —— 第一条之后的消息全都静默
+            // 堆在通知栏，用户切回前台才看到，表现就是「后台消息积压」。
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
             .setWhen(System.currentTimeMillis())
             .setOnlyAlertOnce(false)
             .setShowWhen(true);
@@ -209,6 +211,8 @@ public class NotificationPlugin extends Plugin {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup(group)
                 .setGroupSummary(true)
+                // 只让子通知发声，汇总条本身不再重复响一次
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(true);
             if (largeIcon != null) b.setLargeIcon(largeIcon);

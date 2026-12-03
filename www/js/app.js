@@ -282,14 +282,18 @@
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'hidden') {
         try { (typeof flushSave === 'function' ? flushSave : saveData)(); } catch (e) {}
-        // 切后台前把闹钟排期落定，之后 WebView 被冻结也不影响到点提醒
-        try { notifySyncNativeAlarms(); } catch (e) {}
+        // 原生壳额外兜底：即使原生生命周期回调没来得及注入，页面自己也要切到后台态
+        if (native) { try { window.__kismetNativeAppState(false); } catch (e) {} }
+        // 切后台前把闹钟排期落定；之后再 tick 也不会重排（见 notifySyncNativeAlarms），
+        // 确保系统闹钟能真正到点触发，而不是被 JS 不断往后推。
+        try { notifySyncNativeAlarms(true); } catch (e) {}
         try {
           if (native && settings.keepAliveEnabled !== false) ForegroundBridge.start();
         } catch (e) {}
         return;
       }
       // 回前台：先把"后台到点弹过通知"的消息补进聊天，再重排闹钟
+      if (native) { try { window.__kismetNativeAppState(true); } catch (e) {} }
       try { notifyDrainNativeAlarms(); } catch (e) {}
       try { notifySyncNativeAlarms(); } catch (e) {}
       try {

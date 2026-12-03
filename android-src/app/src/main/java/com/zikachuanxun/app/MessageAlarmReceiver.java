@@ -1,5 +1,6 @@
 package com.zikachuanxun.app;
 
+import android.app.ActivityManager;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -191,6 +192,20 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
 
     // ---------------- 触发 ----------------
 
+    /** 本进程当前是否真的在前台/可见。前台服务常驻时也能区分（服务态是 125，不是 100）。 */
+    private static boolean appInForeground() {
+        try {
+            ActivityManager.RunningAppProcessInfo info = new ActivityManager.RunningAppProcessInfo();
+            ActivityManager.getMyMemoryState(info);
+            int imp = info.importance;
+            return imp == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+                    || imp == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+        } catch (Throwable t) {
+            // 查询失败按后台处理：宁可多弹一条通知，也不要漏消息
+            return false;
+        }
+    }
+
     @Override
     public void onReceive(Context context, Intent intent) {
         try {
@@ -207,8 +222,16 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                     : "";
 
             if (!text.isEmpty()) {
-                postNotification(context, cid, name, text);
-                pushPending(context, cid, name, text);
+                // App 正在前台时页面自己会实时投递消息，闹钟这里再弹一条会造成
+                // 重复通知；只补后台场景。判断用系统给的进程重要级，比前端
+                // document.hasFocus() 可靠（WebView 在 Activity 失焦后常常
+                // 仍报告 hasFocus=true，这正是后台误判成前台、通知被吞的原因）。
+                if (appInForeground()) {
+                    Log.i(TAG, "应用在前台，跳过后台通知，交给页面投递: " + name);
+                } else {
+                    postNotification(context, cid, name, text);
+                    pushPending(context, cid, name, text);
+                }
             }
 
             // 自己往后顺延下一格：即使 App 再也不打开，下一条也会照常到点。

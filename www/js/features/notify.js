@@ -10,6 +10,38 @@
 
 var _nbTimer = null;
 
+// ---------- 真实前后台状态 ----------
+// 原生端（MainActivity.onPause / onResume）会把真实状态推过来。
+// 不能只信 document.hasFocus()：Android WebView 在 Activity 失焦后仍可能返回
+// true，导致后台消息被误判成前台，只弹一个用户看不到的应用内横幅，
+// 系统通知栏却什么都不出现——表现就是「切回前台才看到消息」。
+var _nbAppActive = (function () {
+  try { return document.visibilityState !== 'hidden'; } catch (e) { return true; }
+})();
+var _nbNativeStateSeen = false;
+
+window.__kismetNativeAppState = function (active) {
+  active = !!active;
+  _nbNativeStateSeen = true;
+  if (active === _nbAppActive) return;
+  _nbAppActive = active;
+  if (active) {
+    // 回前台：先把后台通知对应的消息补进聊天，再恢复页面自己的主动发送
+    try { if (typeof notifyDrainNativeAlarms === 'function') notifyDrainNativeAlarms(); } catch (e) {}
+    try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
+    try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
+  } else {
+    // 切后台：先把排期落定。只有原生闹钟真的接管了，才停掉页面的自动发送；
+    // 若用户关掉了聊天通知（没有排期）或运行在浏览器里，则保留 JS 主动发送，
+    // 免得后台连聊天记录都不再新增。
+    var armed = false;
+    try { armed = notifySyncNativeAlarms(true) === true; } catch (e) {}
+    if (armed) {
+      try { if (typeof stopAutoSend === 'function') stopAutoSend(); } catch (e) {}
+    }
+  }
+};
+
 // ---------- 基础取值 ----------
 function _nbContact(cid) {
   if (!cid) return null;
@@ -50,8 +82,11 @@ function _nbKindOn(kind) {
 // 页面可见且真正拿到焦点（切到别的窗口/别的 App 都算没焦点）
 function _nbFocused() {
   try {
+    if (!_nbAppActive) return false;
     if (document.visibilityState !== 'visible') return false;
-    if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+    // 原生端已经由 onPause / onResume 精确同步，不再依赖不可靠的 hasFocus；
+    // 浏览器端没有原生信号，继续用 hasFocus 区分"页面在但窗口没焦点"。
+    if (!_nbNativeStateSeen && typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
     return true;
   } catch (e) { return false; }
 }
@@ -350,7 +385,12 @@ function _naNative() {
   return !!(window.PushBridge && typeof PushBridge.isNative === 'function' && PushBridge.isNative());
 }
 
-// 组装排期：按「主动发消息」的间隔，往后铺几格，每格换一位梦角
+// 组装排期：按「主动发消息」的间隔往后铺几格，每格轮换一位梦角。
+//
+// 注意节奏：几格不是"每个间隔同时各发一条"，而是把同一个间隔切成 N 份，
+// 每位梦角隔 N 个间隔轮到一次，整体仍然是"每个自动发送间隔来一条消息"，
+// 和前台的 JS 主动发送保持一致。否则单个梦角会被铺成 3 格，
+// 后台每 5 分钟收到 3 条，反而像刷屏。
 function buildNativeAlarmItems() {
   var items = [];
   if (!settings || settings.autoSendEnabled !== true) return items;
@@ -365,13 +405,15 @@ function buildNativeAlarmItems() {
     singles = contacts.filter(function (c) { return !isGroupContact(c); });
   } catch (e) { singles = []; }
   if (!singles.length) return items;
-  singles = _naShuffle(singles);       // 打散，让几格尽量分给不同梦角
+  singles = _naShuffle(singles);       // 打散，让各格分给不同梦角
 
+  var slots = Math.min(NATIVE_ALARM_SLOTS, singles.length);
+  var stride = singles.length;         // 轮完所有梦角所需的格数
   var now = Date.now();
-  for (var i = 0; i < NATIVE_ALARM_SLOTS; i++) {
-    var c = singles[i % singles.length];
+  for (var i = 0; i < slots; i++) {
+    var c = singles[i];
     items.push({
-      // key 必须每位梦角每一格都唯一：原生侧用它区分 PendingIntent，
+      // key 必须每一格唯一：原生侧用它区分 PendingIntent，
       // 否则同一梦角的多格会互相覆盖，只剩最后一格生效。
       key: c.id + '#' + i,
       cid: c.id,
@@ -379,25 +421,31 @@ function buildNativeAlarmItems() {
       // 大图标 = 该梦角头像。原生侧会把它从 Intent 里摘出来单独存，
       // 避免 Base64 头像撑爆 Binder 的 1MB 事务上限。
       avatar: _nbAvatar(c),
+      // 第一轮按间隔逐格排开；之后每格以 stride 倍间隔自我续期，
+      // 于是 N 位梦角刚好拼成"每个 interval 一条"的节奏。
       atMs: now + intervalMs * (i + 1),
-      intervalMs: intervalMs,
+      intervalMs: intervalMs * stride,
       texts: _naPickTexts(c.id, NATIVE_ALARM_TEXTS)
     });
   }
   return items;
 }
 
-// 把排期交给原生。页面每次 tick / 切后台都会调一次（整体替换，不叠加）
-function notifySyncNativeAlarms() {
-  if (!_naNative()) return;
+// 把排期交给原生。页面在前台时每次 tick / 切后台时都调一次（整体替换，不叠加）。
+// 后台绝不重排：否则 60 秒一次的 tick 会把闹钟不断往后推，系统闹钟永远等不到
+// 触发点，后台消息就全部积压到用户切回前台才出现。
+function notifySyncNativeAlarms(force) {
+  if (!_naNative()) return false;
+  if (!force && !_nbFocused()) return false;
   try {
     var items = buildNativeAlarmItems();
     if (!items.length) {
       PushBridge.clearScheduledAlarms();
-      return;
+      return false;
     }
     PushBridge.syncScheduledAlarms(items);
-  } catch (e) {}
+    return true;
+  } catch (e) { return false; }
 }
 
 // 把"到点弹过通知、但还没进聊天"的消息补进对应会话
@@ -450,7 +498,9 @@ function notifyDrainNativeAlarms() {
           text: String(it.text),
           image: null,
           voice: null,
-          timestamp: Date.now(),
+          // 用通知实际弹出的时间，而不是"回到前台"的时间：
+          // 这样补投递的消息在聊天里仍是当时的时间，不会全挤在打开 App 的这一刻。
+          timestamp: at || Date.now(),
           status: 'read',
           favorited: false,
           recalled: false,

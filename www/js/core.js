@@ -1278,7 +1278,11 @@ function startAutoSend() {
   var minutes = Math.max(1, Math.min(180, Number(settings.autoSendInterval) || 5));
   _autoSendTimer = setInterval(runAutoSend, minutes * 60000);
 }
+function stopAutoSend() {
+  if (_autoSendTimer) { clearInterval(_autoSendTimer); _autoSendTimer = null; }
+}
 window.startAutoSend = startAutoSend;
+window.stopAutoSend = stopAutoSend;
 
 function runAutoSend() {
   if (!settings.replyEnabled) return;

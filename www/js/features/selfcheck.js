@@ -943,6 +943,15 @@ function _scCheckNotify() {
   }
 
   var label = plugins.NotificationPlugin ? '原生通知插件已注册' : '使用 LocalNotifications 插件';
+  // 后台准点提醒依赖自定义插件的闹钟接口；老版本原生端没有这两个方法，
+  // 表现为"后台消息要等切回前台才一起弹出来"，这里提前提示。
+  var notifPlugin = plugins.NotificationPlugin;
+  var hasAlarmApi = !!(notifPlugin
+    && typeof notifPlugin.syncScheduled === 'function'
+    && typeof notifPlugin.drainScheduled === 'function');
+  if (notifPlugin && !hasAlarmApi) {
+    label += ' · 后台闹钟接口缺失（请更新 APK）';
+  }
   if (typeof plugin.checkPermission === 'function') {
     return plugin.checkPermission().then(function (r) {
       var granted = !!(r && r.granted);
@@ -950,12 +959,12 @@ function _scCheckNotify() {
       if (settings && settings.notifyEnabled && !granted) {
         return { status: 'warn', detail: parts.join(' · ') + ' · 设置里开启了通知，建议到设置页重新授权' };
       }
-      return { status: granted ? 'pass' : 'info', detail: parts.join(' · ') };
+      return { status: (granted && hasAlarmApi) || !notifPlugin ? 'pass' : 'warn', detail: parts.join(' · ') };
     }).catch(function () {
       return { status: 'pass', detail: label + ' · 无法查询通知权限' };
     });
   }
-  return { status: 'pass', detail: label };
+  return { status: hasAlarmApi || !notifPlugin ? 'pass' : 'warn', detail: label };
 }
 
 function _scCheckBackground() {
