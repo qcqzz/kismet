@@ -11,6 +11,7 @@ import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -22,6 +23,8 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -53,6 +56,9 @@ public class ExportPlugin extends Plugin {
     // 分块流式保存：token -> 已打开的 OutputStream / Uri
     private static final Map<String, OutputStream> openStreams = new HashMap<>();
     private static final Map<String, Uri> openUris = new HashMap<>();
+    // 自动备份：token -> 应用私有目录里的临时文件 / 最终文件（abort 时删除半成品）
+    private static final Map<String, File> openFiles = new HashMap<>();
+    private static final Map<String, File> openTargets = new HashMap<>();
 
     /** 兼容旧用法（一次性整写）。仍保留 catch(Throwable) 防止 OOM 闪退。 */
     @PluginMethod
@@ -167,14 +173,31 @@ public class ExportPlugin extends Plugin {
         new Thread(() -> {
             try {
                 OutputStream os;
+                File privateFile = null;
+                File targetFile = null;
                 synchronized (openStreams) {
                     os = token == null ? null : openStreams.remove(token);
-                    if (token != null) openUris.remove(token);
+                    if (token != null) {
+                        openUris.remove(token);
+                        privateFile = openFiles.remove(token);
+                        targetFile = openTargets.remove(token);
+                    }
                 }
                 if (os != null) { os.flush(); os.close(); }
+                String resolvedPath = null;
+                if (privateFile != null && targetFile != null) {
+                    // 先写 .part，完成后再改名，进程中途被杀不会留下半个 .json 备份
+                    try { if (targetFile.exists()) targetFile.delete(); } catch (Throwable ignored) {}
+                    if (!privateFile.renameTo(targetFile)) {
+                        throw new Exception("rename failed: " + privateFile.getAbsolutePath());
+                    }
+                    resolvedPath = targetFile.getAbsolutePath();
+                }
+                final String privatePath = resolvedPath;
                 JSObject r = new JSObject();
                 r.put("success", true);
-                r.put("folder", "Download/" + FOLDER);
+                r.put("folder", privatePath != null ? "app-files/backups" : ("Download/" + FOLDER));
+                if (privatePath != null) r.put("path", privatePath);
                 getBridge().executeOnMainThread(() -> call.resolve(r));
             } catch (Throwable t) {
                 Log.e(TAG, "finishSave failed: " + t.getMessage(), t);
@@ -192,9 +215,14 @@ public class ExportPlugin extends Plugin {
             try {
                 OutputStream os;
                 Uri uri = null;
+                File privateFile = null;
                 synchronized (openStreams) {
                     os = token == null ? null : openStreams.remove(token);
-                    if (token != null) uri = openUris.remove(token);
+                    if (token != null) {
+                        uri = openUris.remove(token);
+                        privateFile = openFiles.remove(token);
+                        openTargets.remove(token);
+                    }
                 }
                 if (os != null) {
                     try { os.close(); } catch (Throwable ignored) {}
@@ -202,11 +230,166 @@ public class ExportPlugin extends Plugin {
                 if (uri != null) {
                     try { getContext().getContentResolver().delete(uri, null, null); } catch (Throwable ignored) {}
                 }
+                if (privateFile != null && privateFile.exists()) {
+                    try { privateFile.delete(); } catch (Throwable ignored) {}
+                }
                 JSObject r = new JSObject();
                 r.put("ok", true);
                 getBridge().executeOnMainThread(() -> call.resolve(r));
             } catch (Throwable t) {
                 getBridge().executeOnMainThread(() -> call.reject("Abort failed"));
+            }
+        }).start();
+    }
+
+    // ==== 应用私有目录：自动备份 ====
+    // 备份写在 getExternalFilesDir()/backups 下：
+    // - 不需要任何存储权限，不会弹授权框；
+    // - 升级 App 不会清掉，清除 WebView 数据也不会影响；
+    // - 卸载 App 时系统会一起删除（这是应用私有目录的预期行为）。
+
+    private File privateRoot() {
+        File base = getContext().getExternalFilesDir(null);
+        return base != null ? base : getContext().getFilesDir();
+    }
+
+    private File privateDir(String folder) throws Exception {
+        String name = new File(folder == null || folder.isEmpty() ? "backups" : folder).getName();
+        File dir = new File(privateRoot(), name);
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new Exception("Failed to create directory: " + dir.getAbsolutePath());
+        }
+        return dir;
+    }
+
+    private boolean isInsidePrivateRoot(File file) {
+        try {
+            String base = privateRoot().getCanonicalPath();
+            String path = file.getCanonicalPath();
+            return path.equals(base) || path.startsWith(base + File.separator);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 打开应用私有目录里的文件，配合 writeChunk / finishSave / abortSave 使用。 */
+    @PluginMethod
+    public void openPrivateSave(PluginCall call) {
+        final String fileName = call.getString("fileName", "kismet-auto-backup.json");
+        final String folder = call.getString("folder", "backups");
+        new Thread(() -> {
+            try {
+                File dir = privateDir(folder);
+                File outFile = new File(dir, new File(fileName).getName());
+                File partFile = new File(dir, outFile.getName() + ".part");
+                OutputStream os = new FileOutputStream(partFile);
+                String token = UUID.randomUUID().toString();
+                synchronized (openStreams) {
+                    openStreams.put(token, os);
+                    openFiles.put(token, partFile);
+                    openTargets.put(token, outFile);
+                }
+                JSObject result = new JSObject();
+                result.put("token", token);
+                result.put("success", true);
+                result.put("path", outFile.getAbsolutePath());
+                getBridge().executeOnMainThread(() -> call.resolve(result));
+            } catch (Throwable t) {
+                Log.e(TAG, "openPrivateSave failed: " + t.getMessage(), t);
+                final String msg = "Open failed: " + t.getMessage();
+                getBridge().executeOnMainThread(() -> call.reject(msg));
+            }
+        }).start();
+    }
+
+    /** 列出应用私有目录里的备份，按修改时间倒序。 */
+    @PluginMethod
+    public void listPrivateFiles(PluginCall call) {
+        final String folder = call.getString("folder", "backups");
+        new Thread(() -> {
+            try {
+                File dir = privateDir(folder);
+                File[] files = dir.listFiles();
+                if (files == null) files = new File[0];
+                Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                JSArray arr = new JSArray();
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    JSObject o = new JSObject();
+                    o.put("name", f.getName());
+                    o.put("path", f.getAbsolutePath());
+                    o.put("size", f.length());
+                    o.put("mtime", f.lastModified());
+                    arr.put(o);
+                }
+                JSObject result = new JSObject();
+                result.put("files", arr);
+                getBridge().executeOnMainThread(() -> call.resolve(result));
+            } catch (Throwable t) {
+                Log.e(TAG, "listPrivateFiles failed: " + t.getMessage(), t);
+                final String msg = "List failed: " + t.getMessage();
+                getBridge().executeOnMainThread(() -> call.reject(msg));
+            }
+        }).start();
+    }
+
+    /** 分块读取应用私有目录里的文件（恢复自动备份用，避免一次性把大文件读进内存）。 */
+    @PluginMethod
+    public void readPrivateChunk(PluginCall call) {
+        final String path = call.getString("path");
+        final int offset = call.getInt("offset", 0);
+        final int length = call.getInt("length", 262144);
+        new Thread(() -> {
+            try {
+                if (path == null) throw new Exception("path is required");
+                File file = new File(path);
+                if (!isInsidePrivateRoot(file)) throw new Exception("path outside app storage");
+                if (!file.exists()) throw new Exception("file not found");
+                long size = file.length();
+                if (offset >= size) {
+                    JSObject r = new JSObject();
+                    r.put("data", "");
+                    r.put("size", size);
+                    r.put("eof", true);
+                    getBridge().executeOnMainThread(() -> call.resolve(r));
+                    return;
+                }
+                int n = (int) Math.min(Math.max(length, 1), size - offset);
+                byte[] buf = new byte[n];
+                try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+                    raf.seek(offset);
+                    raf.readFully(buf);
+                }
+                JSObject r = new JSObject();
+                r.put("data", Base64.encodeToString(buf, Base64.NO_WRAP));
+                r.put("size", size);
+                r.put("eof", offset + n >= size);
+                getBridge().executeOnMainThread(() -> call.resolve(r));
+            } catch (Throwable t) {
+                Log.e(TAG, "readPrivateChunk failed: " + t.getMessage(), t);
+                final String msg = "Read failed: " + t.getMessage();
+                getBridge().executeOnMainThread(() -> call.reject(msg));
+            }
+        }).start();
+    }
+
+    /** 删除应用私有目录里的文件（只允许操作 App 私有目录）。 */
+    @PluginMethod
+    public void deletePrivateFile(PluginCall call) {
+        final String path = call.getString("path");
+        new Thread(() -> {
+            try {
+                if (path == null) throw new Exception("path is required");
+                File file = new File(path);
+                if (!isInsidePrivateRoot(file)) throw new Exception("path outside app storage");
+                boolean deleted = !file.exists() || file.delete();
+                JSObject r = new JSObject();
+                r.put("deleted", deleted);
+                getBridge().executeOnMainThread(() -> call.resolve(r));
+            } catch (Throwable t) {
+                Log.e(TAG, "deletePrivateFile failed: " + t.getMessage(), t);
+                final String msg = "Delete failed: " + t.getMessage();
+                getBridge().executeOnMainThread(() -> call.reject(msg));
             }
         }).start();
     }

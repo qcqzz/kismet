@@ -138,6 +138,12 @@
     setTimeout(function () {
       try { Storage.gcImages(); } catch (e) {}
     }, 15000);
+    // 每天在应用私有目录留一份完整备份（仅 APK 生效，浏览器自动跳过）
+    setTimeout(function () {
+      if (typeof AutoBackup !== 'undefined' && AutoBackup.maybeAuto) {
+        try { AutoBackup.maybeAuto(); } catch (e) { console.warn('[autobackup] 启动检查失败:', e); }
+      }
+    }, 12000);
 
     // 设置页返回：子页先回主设置，否则回主页
     document.getElementById('btn-settings-back').addEventListener('click', function () {

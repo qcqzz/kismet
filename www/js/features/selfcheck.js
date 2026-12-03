@@ -239,6 +239,7 @@ function _scBuildChecks() {
     { group: '存储', name: 'IndexedDB 写入', run: _scCheckIdbWrite },
     { group: '存储', name: '存储空间', run: _scCheckQuota },
     { group: '存储', name: '持久化存储', run: _scCheckPersist },
+    { group: '存储', name: '自动备份', run: _scCheckAutoBackup },
     { group: '存储', name: '存档格式', run: _scCheckRawKeys },
 
     { group: '数据完整性', name: '会话数据', run: _scCheckContacts },
@@ -271,6 +272,7 @@ function _scCheckScripts() {
     ['数据恢复', 'hydrateMessages', 'function'],
     ['语音权限', 'requestMicPermission', 'function'],
     ['备份导出', 'exportData', 'function'],
+    ['自动备份', 'AutoBackup', 'object'],
     ['陪伴入口', 'CompanionEntry', 'object'],
     ['陪伴导航', 'CompanionNav', 'object']
   ];
@@ -456,6 +458,29 @@ function _scCheckQuota() {
   });
 }
 
+function _scCheckAutoBackup() {
+  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+  if (!native) {
+    return { status: 'info', detail: '浏览器环境没有应用私有目录，自动备份不生效（请手动导出备份）' };
+  }
+  if (typeof AutoBackup === 'undefined' || !AutoBackup.supported()) {
+    return { status: 'fail', detail: '当前版本的原生插件不支持自动备份，请更新 App' };
+  }
+  return AutoBackup.list().then(function (files) {
+    if (!files.length) {
+      return { status: 'warn', detail: '还没有自动备份，可在 设置 → 数据与存储 里点「立即备份」' };
+    }
+    var latest = files[0];
+    var days = (Date.now() - (Number(latest.mtime) || 0)) / 86400000;
+    var detail = '最近一份 ' + AutoBackup.fmtTime(latest.mtime) + ' · ' +
+      _scFmtBytes(latest.size) + ' · 共 ' + files.length + ' 份';
+    if (days > 3) return { status: 'warn', detail: detail + '，已超过 3 天没有更新' };
+    return { status: 'pass', detail: detail };
+  }).catch(function (e) {
+    return { status: 'warn', detail: '读取自动备份失败：' + ((e && e.message) || e) };
+  });
+}
+
 function _scCheckPersist() {
   if (!navigator.storage || !navigator.storage.persisted) {
     return { status: 'info', detail: '当前环境不支持查询持久化存储状态' };
@@ -466,7 +491,7 @@ function _scCheckPersist() {
     if (native) {
       return {
         status: 'info',
-        detail: 'Android WebView 未授予持久化存储；数据保存在应用私有目录，卸载 App 会一并清除，建议定期导出备份'
+        detail: 'Android WebView 未授予持久化存储；本地数据仍可能被清理，已每天自动备份到应用私有目录'
       };
     }
     return {

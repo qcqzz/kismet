@@ -1848,7 +1848,21 @@ function renderDataPanel() {
       '<button class="sc-btn" id="dm-import"><i class="fas fa-download"></i> 导入备份</button>' +
       '<button class="sc-btn" id="dm-persist-btn">申请持久化存储</button>' +
     '</div>' +
+    '<div class="dm-auto" id="dm-auto">' +
+      '<div class="dm-auto-head">' +
+        '<span class="dm-auto-title"><i class="fas fa-shield-halved"></i> 自动备份</span>' +
+        '<span class="dm-auto-state" id="dm-auto-state">读取中…</span>' +
+      '</div>' +
+      '<div class="dm-auto-note" id="dm-auto-note">正在读取应用私有目录里的备份…</div>' +
+      '<div class="dm-auto-list" id="dm-auto-list"></div>' +
+      '<div class="dm-actions" id="dm-auto-actions" style="display:none;margin:10px 0 0">' +
+        '<button class="sc-btn primary" id="dm-auto-now"><i class="fas fa-download"></i> 立即备份</button>' +
+        '<button class="sc-btn" id="dm-auto-restore"><i class="fas fa-clock-rotate-left"></i> 恢复最近备份</button>' +
+      '</div>' +
+    '</div>' +
     '<div class="set-note">数据保存在本机：卸载 App 或清除应用数据会一起删除，建议定期导出备份。' +
+    'Android App 会每天自动把完整备份（含图片、语音）写到应用私有目录，只保留最近 3 份，' +
+    '清除 WebView 数据后仍可从「自动备份」恢复。' +
     '图片与语音存放在 IndexedDB，localStorage 只保留引用和最近 300 条聊天作为兜底。</div>';
 
   var on = function (id, fn) {
@@ -1897,8 +1911,102 @@ function renderDataPanel() {
       toast('申请失败，请稍后再试');
     });
   });
+  on('dm-auto-now', function () {
+    if (typeof AutoBackup === 'undefined') return;
+    var btn = document.getElementById('dm-auto-now');
+    if (btn) btn.disabled = true;
+    AutoBackup.backupNow({ silent: true }).then(function (v) {
+      if (btn) btn.disabled = false;
+      if (v) toast('自动备份已保存（' + _dmBytes(v.lastSize) + '）');
+      _dmRefreshAuto();
+    });
+  });
+  on('dm-auto-restore', function () {
+    if (typeof AutoBackup === 'undefined') return;
+    AutoBackup.list().then(function (files) {
+      if (!files.length) { toast('还没有自动备份'); return; }
+      _dmRestoreAuto(files[0]);
+    }).catch(function (e) {
+      toast('读取自动备份失败：' + ((e && e.message) || e));
+    });
+  });
 
   _dmRefresh();
+}
+
+// 从应用私有目录的自动备份恢复（结构与手动导入的备份完全一致）
+function _dmRestoreAuto(file) {
+  confirmModal('恢复自动备份',
+    '将用 ' + AutoBackup.fmtTime(file.mtime) + ' 的自动备份覆盖当前全部数据并重启，确定吗？', function () {
+      if (typeof hideTyping === 'function') hideTyping();
+      toast('正在读取自动备份…');
+      AutoBackup.restore(file).then(function (data) {
+        return _restoreBackup(data);
+      }).then(function () {
+        toast('恢复成功，正在重启…');
+        setTimeout(function () { location.reload(); }, 700);
+      }).catch(function (e) {
+        console.warn('[autobackup] 恢复失败:', e);
+        toast('恢复失败：' + ((e && e.message) || '未知错误'));
+      });
+    }, { danger: true });
+}
+
+// 数据页「自动备份」区块：状态 + 备份列表（仅 Android App 可用）
+function _dmRefreshAuto() {
+  var stateEl = document.getElementById('dm-auto-state');
+  var noteEl = document.getElementById('dm-auto-note');
+  var listEl = document.getElementById('dm-auto-list');
+  var actions = document.getElementById('dm-auto-actions');
+  if (!stateEl || !noteEl || !listEl) return Promise.resolve();
+
+  if (typeof AutoBackup === 'undefined' || !AutoBackup.supported()) {
+    stateEl.className = 'dm-auto-state';
+    stateEl.textContent = '仅 Android App 支持';
+    noteEl.textContent = '浏览器环境没有应用私有目录，自动备份不生效；请用「导出备份」手动保存。';
+    listEl.innerHTML = '';
+    if (actions) actions.style.display = 'none';
+    return Promise.resolve();
+  }
+
+  var info = AutoBackup.info();
+  stateEl.className = 'dm-auto-state' + (Number(info.lastAt) ? ' ok' : ' warn');
+  stateEl.textContent = Number(info.lastAt) ? ('上次 ' + AutoBackup.fmtTime(info.lastAt)) : '尚未备份';
+  noteEl.textContent = '每天自动备份到应用私有目录，只保留最近 3 份；清除应用数据后仍可从下面恢复。';
+
+  return AutoBackup.list().then(function (files) {
+    if (actions) actions.style.display = '';
+    var restoreBtn = document.getElementById('dm-auto-restore');
+    if (!files.length) {
+      stateEl.className = 'dm-auto-state warn';
+      stateEl.textContent = '还没有自动备份';
+      listEl.innerHTML = '<div class="dm-auto-empty">点「立即备份」先存一份，之后每天自动更新。</div>';
+      if (restoreBtn) restoreBtn.disabled = true;
+      return;
+    }
+    if (restoreBtn) restoreBtn.disabled = false;
+    listEl.innerHTML = files.map(function (f, i) {
+      return '<div class="dm-auto-item">' +
+        '<div class="dm-auto-item-main">' +
+          '<div class="dm-auto-item-time">' + escapeHtml(AutoBackup.fmtTime(f.mtime)) +
+            (i === 0 ? ' · 最新' : '') + '</div>' +
+          '<div class="dm-auto-item-sub">' + escapeHtml(_dmBytes(f.size)) + ' · ' +
+            escapeHtml(String(f.name || '')) + '</div>' +
+        '</div>' +
+        '<button class="sc-btn dm-auto-restore-one" data-idx="' + i + '">恢复</button>' +
+      '</div>';
+    }).join('');
+    listEl.querySelectorAll('.dm-auto-restore-one').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var f = files[Number(btn.dataset.idx)];
+        if (f) _dmRestoreAuto(f);
+      });
+    });
+  }).catch(function (e) {
+    stateEl.className = 'dm-auto-state warn';
+    stateEl.textContent = '读取失败';
+    noteEl.textContent = '无法读取自动备份：' + ((e && e.message) || e);
+  });
 }
 
 function _dmRefresh(showToast) {
@@ -1908,6 +2016,9 @@ function _dmRefresh(showToast) {
   var persistEl = document.getElementById('dm-persist');
   if (!grid) return Promise.resolve();
   grid.innerHTML = '<div class="dm-loading">正在统计…</div>';
+  if (typeof _dmRefreshAuto === 'function') {
+    try { _dmRefreshAuto(); } catch (e) {}
+  }
 
   var statsP = (typeof Storage !== 'undefined' && Storage.stats)
     ? Storage.stats() : Promise.resolve(null);
@@ -1938,7 +2049,7 @@ function _dmRefresh(showToast) {
       } else if (persisted === false) {
         persistEl.classList.add('warn');
         persistEl.textContent = native
-          ? '系统未授予持久化存储；数据在应用私有目录，卸载 App 会清除，建议定期导出备份'
+          ? '系统未授予持久化存储，WebView 数据仍可能被清理；已每天自动备份到应用私有目录'
           : '尚未获得持久化存储，空间紧张时系统可能清理数据';
       } else {
         persistEl.textContent = '当前环境不支持查询持久化存储状态';
@@ -2236,16 +2347,14 @@ function _importCompanionStore(map) {
   }));
 }
 
-async function exportData() {
-  try {
-    toast('正在整理备份…');
-    // 先把防抖队列里的内容落盘，再把图片引用换回 dataURL，导出才是完整可迁移的
-    if (typeof flushSave === 'function') await flushSave();
-    if (typeof hydrateAllImages === 'function') {
-      try { await hydrateAllImages(); } catch (e) {}
-    }
+async function buildBackupData() {
+  // 先把防抖队列里的内容落盘，再把图片引用换回 dataURL，导出才是完整可迁移的
+  if (typeof flushSave === 'function') await flushSave();
+  if (typeof hydrateAllImages === 'function') {
+    try { await hydrateAllImages(); } catch (e) {}
+  }
 
-    var data = {
+  var data = {
       app: 'zikka-chuanxun',
       version: VERSION,
       exportedAt: new Date().toISOString(),
@@ -2295,6 +2404,13 @@ async function exportData() {
     data.companion = await _exportCompanionStore();
     data.audio = await _exportBlobStore('kismet_audio', 'tracks');
     data.entMedia = await _exportBlobStore('kismet_ent_media', 'files');
+    return data;
+}
+
+async function exportData() {
+  try {
+    toast('正在整理备份…');
+    var data = await buildBackupData();
 
     var base = 'Kismet-backup-' + new Date().toISOString().slice(0, 10);
     // 首选 zip：里面放一份 backup.json，方便和其他资料一起归档
