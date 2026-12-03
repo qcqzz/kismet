@@ -469,6 +469,8 @@ var MessageArchive = {
 };
 
 var _msgSig = Object.create(null);
+// loadAllData() 里修正过多少条旧时间戳：交给 hydrateMessages() 触发一次落盘
+var _timestampsFixed = 0;
 var _archiveTimer = null;
 
 function _messageSig(arr) {
@@ -621,6 +623,22 @@ function hydrateMessages() {
           changed = true;
         }
       });
+      if (_normalizeTimestamps()) changed = true;
+      if (_timestampsFixed) {
+        _timestampsFixed = 0;
+        changed = true;
+      }
+      // 归一化后再排一次序：归档里的旧时间戳在合并时还可能是字符串，
+      // 当时会按 0 排到最前面，修正后需要重新按真实时间排列。
+      if (changed) {
+        Object.keys(messagesByContact).forEach(function (cid) {
+          var arr = messagesByContact[cid];
+          if (!Array.isArray(arr)) return;
+          arr.sort(function (a, b) {
+            return (Number(a && a.timestamp) || 0) - (Number(b && b.timestamp) || 0);
+          });
+        });
+      }
       if (stale.length) {
         stale.forEach(function (cid) { delete _msgSig[cid]; });
         MessageArchive.save({}, stale).catch(function (e) {
@@ -643,6 +661,62 @@ function ensurePersistentStorage() {
     }
   } catch (e) {}
   return Promise.resolve(false);
+}
+
+// 旧版本部分模块把 timestamp 写成了 Date 对象，存进 localStorage 后变成 ISO 字符串。
+// 字符串时间戳会让“按时间排序”和 lastTime 相减失效，启动时统一转回毫秒数。
+function _timestampMs(value) {
+  if (typeof value === 'number') return isFinite(value) ? value : null;
+  if (value instanceof Date) {
+    var dt = value.getTime();
+    return isFinite(dt) ? dt : null;
+  }
+  if (typeof value === 'string') {
+    var s = value.trim();
+    if (!s) return null;
+    var n = Number(s);
+    if (isFinite(n)) return n;
+    var t = Date.parse(s);
+    if (isFinite(t)) return t;
+    t = Date.parse(s.replace(/-/g, '/'));
+    if (isFinite(t)) return t;
+  }
+  return null;
+}
+
+function _normalizeTimestamps() {
+  var changed = 0;
+  Object.keys(messagesByContact || {}).forEach(function (cid) {
+    var arr = messagesByContact[cid];
+    if (!Array.isArray(arr)) return;
+    arr.forEach(function (m) {
+      if (!m || typeof m !== 'object') return;
+      if (m.timestamp === undefined || m.timestamp === null || m.timestamp === '') return;
+      var ms = _timestampMs(m.timestamp);
+      if (ms !== null && ms !== m.timestamp) {
+        m.timestamp = ms;
+        changed++;
+      }
+    });
+  });
+  (Array.isArray(contacts) ? contacts : []).forEach(function (c) {
+    if (!c || typeof c !== 'object') return;
+    var ms = _timestampMs(c.lastTime);
+    if (ms === null) ms = 0;
+    var arr = messagesByContact[c.id];
+    var max = 0;
+    if (Array.isArray(arr)) {
+      arr.forEach(function (m) {
+        if (m && typeof m.timestamp === 'number' && m.timestamp > max) max = m.timestamp;
+      });
+    }
+    if (max > ms) ms = max;
+    if (ms !== c.lastTime) {
+      c.lastTime = ms;
+      changed++;
+    }
+  });
+  return changed;
 }
 
 function loadAllData() {
@@ -730,6 +804,10 @@ function loadAllData() {
   });
 
   messagesByContact = (savedMsgs && typeof savedMsgs === 'object') ? savedMsgs : {};
+
+  // 旧版本部分模块把 timestamp 存成了 Date 对象，落盘后变成 ISO 字符串；
+  // 字符串会让按时间排序、lastTime 相减失效，启动时统一转回毫秒数。
+  _timestampsFixed = _normalizeTimestamps();
 
   // 基础字卡库（全员可用）：基础 + 自定义（自定义单独存，便于增删）
   var customReplies = Storage.get('customReplies');

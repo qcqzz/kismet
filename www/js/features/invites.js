@@ -107,7 +107,7 @@
       sender: sender,
       type: 'invite',
       text: '',
-      timestamp: new Date(),
+      timestamp: Date.now(),
       status: sender === 'user' ? 'sent' : 'received',
       inviteData: cardData(n)
     });

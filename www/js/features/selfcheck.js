@@ -460,8 +460,15 @@ function _scCheckPersist() {
   if (!navigator.storage || !navigator.storage.persisted) {
     return { status: 'info', detail: '当前环境不支持查询持久化存储状态' };
   }
+  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
   return navigator.storage.persisted().then(function (ok) {
     if (ok) return { status: 'pass', detail: '已获得持久化存储，系统不会随意清理本地数据' };
+    if (native) {
+      return {
+        status: 'info',
+        detail: 'Android WebView 未授予持久化存储；数据保存在应用私有目录，卸载 App 会一并清除，建议定期导出备份'
+      };
+    }
     return {
       status: 'warn',
       detail: '尚未获得持久化存储，空间不足时系统可能清理数据，建议定期导出备份'
@@ -873,23 +880,45 @@ function _scCheckAudio() {
 }
 
 function _scCheckNotify() {
+  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+  var plugins = (window.Capacitor && Capacitor.Plugins) || {};
+  // 本项目用的是自定义 NotificationPlugin，LocalNotifications 作为后备；
+  // PushNotifications 是另一套插件，不能拿它判断本项目通知是否可用。
+  var plugin = plugins.NotificationPlugin || plugins.LocalNotifications || plugins.PushNotifications || null;
   var supported = typeof Notification !== 'undefined';
   var perm = supported ? Notification.permission : 'unsupported';
-  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
-  var plugin = !!(window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.PushNotifications);
-  var parts = ['系统通知 ' + perm];
-  if (native) parts.push(plugin ? '原生通知插件已注册' : '原生通知插件未注册');
-  else parts.push('浏览器预览');
 
-  var status = 'pass';
-  if (settings && settings.notifyEnabled && perm === 'denied') {
-    status = 'warn';
-    parts.push('设置里开启了通知，但系统权限被拒绝');
-  } else if (!supported && !native) {
-    status = 'warn';
-    parts.push('当前环境不支持系统通知');
+  if (!native) {
+    var status = 'pass';
+    var detail = '浏览器通知 ' + perm;
+    if (settings && settings.notifyEnabled && perm === 'denied') {
+      status = 'warn';
+      detail += ' · 设置里开启了通知，但浏览器权限被拒绝';
+    } else if (!supported) {
+      status = 'warn';
+      detail += ' · 当前浏览器不支持系统通知';
+    }
+    return { status: status, detail: detail };
   }
-  return { status: status, detail: parts.join(' · ') };
+
+  if (!plugin) {
+    return { status: 'fail', detail: '原生通知插件未注册，后台消息不会弹出通知' };
+  }
+
+  var label = plugins.NotificationPlugin ? '原生通知插件已注册' : '使用 LocalNotifications 插件';
+  if (typeof plugin.checkPermission === 'function') {
+    return plugin.checkPermission().then(function (r) {
+      var granted = !!(r && r.granted);
+      var parts = [label, granted ? '通知权限已授予' : '通知权限未授予'];
+      if (settings && settings.notifyEnabled && !granted) {
+        return { status: 'warn', detail: parts.join(' · ') + ' · 设置里开启了通知，建议到设置页重新授权' };
+      }
+      return { status: granted ? 'pass' : 'info', detail: parts.join(' · ') };
+    }).catch(function () {
+      return { status: 'pass', detail: label + ' · 无法查询通知权限' };
+    });
+  }
+  return { status: 'pass', detail: label };
 }
 
 function _scCheckBackground() {

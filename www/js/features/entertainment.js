@@ -263,7 +263,7 @@
         sender: sender,
         type: 'normal',
         text: text,
-        timestamp: new Date(),
+        timestamp: Date.now(),
         status: sender === 'user' ? 'sent' : 'received'
       });
     } catch (e) { console.warn('[Ent] 主聊天同步失败:', e); }

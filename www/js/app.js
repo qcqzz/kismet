@@ -99,7 +99,12 @@
     // 完整聊天记录存在 IndexedDB：和 localStorage 的最近 300 条合并后再渲染，
     // 避免重开 App 后旧消息被 300 条上限截断。
     if (typeof hydrateMessages === 'function') {
-      try { await hydrateMessages(); } catch (e) { console.warn('[storage] 聊天记录恢复失败:', e); }
+      try {
+        // 返回 true 表示合并了旧消息或修正了旧时间戳，立即落盘一次，
+        // 避免每次启动都重复修复同一批历史数据。
+        var hydrated = await hydrateMessages();
+        if (hydrated && typeof saveData === 'function') saveData();
+      } catch (e) { console.warn('[storage] 聊天记录恢复失败:', e); }
     }
     applyBubbleTheme();
     if (typeof applyAppearance === 'function') applyAppearance();
