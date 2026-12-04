@@ -25,6 +25,9 @@
   // 所以再记一个「已用账号接口验证过」的会话标记，避免每次都被误判成未登录。
   var _session = !!Storage.get(KEY_SESSION);
   var _cookies = {};
+  var _jarSynced = false;
+  var _lastPollCode = null;
+  var _lastError = '';
   (function () {
     var saved = Storage.get(KEY_COOKIE);
     if (saved && typeof saved === 'object') { _cookies = saved; return; }
@@ -61,7 +64,7 @@
   }
 
   // ---------- Cookie ----------
-  function saveCookies() { Storage.set(KEY_COOKIE, _cookies); }
+  function saveCookies() { Storage.set(KEY_COOKIE, _cookies); _jarSynced = false; }
 
   function absorbCookies(raw) {
     var list = Array.isArray(raw) ? raw : [String(raw || '')];
@@ -115,18 +118,42 @@
   function nativeCookiePlugin() {
     try {
       if (global.NeteaseCookie && typeof global.NeteaseCookie.get === 'function') return global.NeteaseCookie;
-      var p = global.Capacitor && global.Capacitor.Plugins && global.Capacitor.Plugins.NeteaseCookie;
+      var cap = global.Capacitor;
+      if (!cap || !cap.Plugins || !cap.Plugins.NeteaseCookie) return null;
+      // 旧 APK / 插件注册失败时不要拿到一个“看起来存在、调用就报错”的代理
+      if (typeof cap.isPluginAvailable === 'function' && !cap.isPluginAvailable('NeteaseCookie')) return null;
+      var p = cap.Plugins.NeteaseCookie;
       if (p && typeof p.get === 'function') return p;
     } catch (e) {}
     return null;
   }
 
+  // 把本地保存的 Cookie 补写回原生 CookieJar。
+  // 重装 / 清 WebView 数据 / CookieJar 被系统清掉时，只靠内存里的 MUSIC_U 也能恢复。
+  function syncJar() {
+    if (_jarSynced) return Promise.resolve();
+    var p = nativeCookiePlugin();
+    if (!p || typeof p.set !== 'function' || !_cookies.MUSIC_U) {
+      _jarSynced = true;
+      return Promise.resolve();
+    }
+    return Promise.resolve(p.set({ url: base(), cookie: cookieHeader() })).then(function () {
+      _jarSynced = true;
+    }).catch(function () {
+      _jarSynced = true;
+    });
+  }
+
   function absorbFromCookieJar() {
     var p = nativeCookiePlugin();
     if (!p) return Promise.resolve(loggedIn());
-    return Promise.resolve(p.get({ url: base() })).then(function (res) {
+    return syncJar().then(function () {
+      return p.get({ url: base() });
+    }).then(function (res) {
       var raw = res && (res.cookie || res.value);
       if (typeof raw === 'string' && raw) absorbCookies(raw);
+      // 刚从 CookieJar 读出来的，不需要再回写
+      _jarSynced = true;
       return loggedIn();
     }).catch(function () { return loggedIn(); });
   }
@@ -143,32 +170,57 @@
     var cookie = cookieHeader();
     if (cookie) headers['Cookie'] = cookie;
 
-    var ch = nativeHttp();
-    if (ch) {
-      var opts = {
-        url: b + path,
-        headers: headers,
-        connectTimeout: 15000,
-        readTimeout: 15000
-      };
-      if (body != null) opts.data = body;
-      var fn = method === 'GET' ? ch.get : ch.post;
-      if (typeof fn !== 'function') { opts.method = method; fn = ch.request; }
-      return Promise.resolve(fn.call(ch, opts)).then(function (res) {
-        absorbCookies(headerGet(res && res.headers, 'set-cookie'));
-        var data = res && res.data;
-        if (typeof data === 'string') {
-          try { data = JSON.parse(data); } catch (e) { data = null; }
-        }
-        return data || {};
-      });
-    }
+    return syncJar().then(function () {
+      // 优先走自己的原生通道：它会显式返回 Set-Cookie，
+      // 不依赖 CapacitorHttp 是否把 HttpOnly Cookie 暴露给 JS。
+      var np = nativeCookiePlugin();
+      if (np && typeof np.request === 'function') {
+        return Promise.resolve(np.request({
+          url: b + path,
+          method: method,
+          headers: headers,
+          data: body == null ? null : body
+        })).then(function (res) {
+          if (res && res.setCookie) absorbCookies(res.setCookie);
+          absorbCookies(headerGet(res && res.headers, 'set-cookie'));
+          var data = res && res.data;
+          if (typeof data === 'string') {
+            try { data = JSON.parse(data); } catch (e) { data = null; }
+          }
+          return data || {};
+        });
+      }
 
-    // 浏览器预览：仅用于开发期验证协议，登录态拿不到
-    if (!global.__NETEASE_ALLOW_WEB__) return Promise.reject(new Error('native only'));
-    var init = { method: method, headers: headers, credentials: 'omit' };
-    if (body != null) init.body = body;
-    return fetch(b + path, init).then(function (r) { return r.json(); });
+      var ch = nativeHttp();
+      if (ch) {
+        var opts = {
+          url: b + path,
+          headers: headers,
+          connectTimeout: 15000,
+          readTimeout: 15000
+        };
+        if (body != null) opts.data = body;
+        var fn = method === 'GET' ? ch.get : ch.post;
+        if (typeof fn !== 'function') { opts.method = method; fn = ch.request; }
+        return Promise.resolve(fn.call(ch, opts)).then(function (res) {
+          absorbCookies(headerGet(res && res.headers, 'set-cookie'));
+          var data = res && res.data;
+          if (typeof data === 'string') {
+            try { data = JSON.parse(data); } catch (e) { data = null; }
+          }
+          return data || {};
+        });
+      }
+
+      // 浏览器预览：仅用于开发期验证协议，登录态拿不到
+      if (!global.__NETEASE_ALLOW_WEB__) return Promise.reject(new Error('native only'));
+      var init = { method: method, headers: headers, credentials: 'omit' };
+      if (body != null) init.body = body;
+      return fetch(b + path, init).then(function (r) { return r.json(); });
+    }).catch(function (e) {
+      _lastError = (e && e.message) || String(e);
+      throw e;
+    });
   }
 
   function httpPost(path, body) { return httpRequest('POST', path, body); }
@@ -268,6 +320,7 @@
     return api('/weapi/login/qrcode/client/login', { key: key, type: 1 }).then(function (d) {
       absorbCookieField(d);
       var code = d && d.code;
+      _lastPollCode = (typeof code === 'number') ? code : null;
       if (code === 803) return 'ok';
       if (code === 802) return 'scanned';
       if (code === 800) return 'expired';
@@ -420,9 +473,38 @@
     });
   }
 
+  // 登录诊断：真机上如果还是显示未登录，用它确认卡在哪一步。
+  function diagnose() {
+    var p = nativeCookiePlugin();
+    var out = {
+      plugin: !!p,
+      canRequest: !!(p && typeof p.request === 'function'),
+      canSet: !!(p && typeof p.set === 'function'),
+      hasMusicU: !!_cookies.MUSIC_U,
+      cookieLength: cookieHeader().length,
+      session: _session,
+      loggedIn: loggedIn(),
+      lastPollCode: _lastPollCode,
+      lastError: _lastError
+    };
+    if (p && typeof p.diagnose === 'function') {
+      return Promise.resolve(p.diagnose({ url: base() })).then(function (r) {
+        out.jar = r;
+        return out;
+      }).catch(function (e) {
+        out.jarError = (e && e.message) || String(e);
+        return out;
+      });
+    }
+    return Promise.resolve(out);
+  }
+
   function logout() {
     _acc = null;
     _cookies = {};
+    _jarSynced = false;
+    _lastPollCode = null;
+    _lastError = '';
     setSession(false);
     Storage.remove(KEY_ACC);
     Storage.remove(KEY_COOKIE);
@@ -477,6 +559,7 @@
     startQr: startQr,
     pollQr: pollQr,
     verifyLogin: verifyLogin,
+    diagnose: diagnose,
     fetchProfile: fetchProfile,
     syncProfile: syncProfile,
     warmProfile: warmProfile,

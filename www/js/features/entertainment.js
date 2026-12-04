@@ -1350,6 +1350,7 @@
         '<div class="nm-qr-tip" id="nm-qr-tip">用网易云音乐 APP 扫码</div>' +
         '<div class="app-actions">' +
           '<button class="app-btn" data-nmq="close">关闭</button>' +
+          '<button class="app-btn" data-nmq="diag">诊断</button>' +
           '<button class="app-btn primary" data-nmq="refresh">刷新二维码</button>' +
         '</div>' +
       '</div>';
@@ -1409,7 +1410,14 @@
                 refreshNmAccount();
                 if (acc && acc.nickname) toastMsg('已登录：' + acc.nickname);
                 else if (logged) toastMsg('已登录，账号资料稍后自动同步');
-                else toastMsg('登录未完成，请重新扫码');
+                else {
+                  if (typeof N.diagnose === 'function') {
+                    N.diagnose().then(function (d) {
+                      try { console.warn('[netease] login failed', d); } catch (e) {}
+                    }).catch(function () {});
+                  }
+                  toastMsg('登录未完成（未拿到登录凭证），请点诊断查看');
+                }
               }).catch(function () {
                 close();
                 refreshNmAccount();
@@ -1430,7 +1438,22 @@
       var b = e.target.closest('[data-nmq]');
       if (!b) return;
       if (b.getAttribute('data-nmq') === 'close') { close(); return; }
-      if (b.getAttribute('data-nmq') === 'refresh') load();
+      if (b.getAttribute('data-nmq') === 'refresh') { load(); return; }
+      if (b.getAttribute('data-nmq') === 'diag') {
+        if (typeof N.diagnose !== 'function') { tipEl.textContent = '当前版本不支持诊断'; return; }
+        tipEl.textContent = '正在诊断…';
+        N.diagnose().then(function (d) {
+          var jar = d.jar || {};
+          tipEl.textContent = '插件:' + (d.plugin ? '有' : '无') +
+            ' · 请求:' + (d.canRequest ? '有' : '无') +
+            ' · Cookie:' + (jar.length != null ? jar.length : d.cookieLength) +
+            ' · MUSIC_U:' + ((jar.hasMusicU || d.hasMusicU) ? '有' : '无') +
+            ' · 上次code:' + (d.lastPollCode == null ? '-' : d.lastPollCode);
+          try { console.warn('[netease] diagnose', d); } catch (err) {}
+        }).catch(function (err) {
+          tipEl.textContent = '诊断失败：' + ((err && err.message) || err);
+        });
+      }
     });
 
     load();
