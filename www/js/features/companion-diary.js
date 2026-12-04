@@ -133,31 +133,32 @@
         if (Math.random() < 0.2) return '';
 
         try {
-            // 字卡库变量是模块作用域的 customReplies，全局暴露在 window._customReplies
-            const replies = (typeof customReplies !== 'undefined' && Array.isArray(customReplies))
-                ? customReplies
-                : (window._customReplies || []);
-            if (!Array.isArray(replies) || replies.length === 0) return '';
+            // 与聊天回复共用同一套字卡池：基础库 + 当前梦角专属库，
+            // 并且已经过滤掉被屏蔽的字卡。
+            // 旧代码读的是 window._customReplies，但这个变量从未被赋值，
+            // 所以日记里梦角的备注永远是空的。
+            const c = (typeof window._companionContact === 'function') ? window._companionContact() : null;
+            const cid = (c && c.id) || window._companionCid ||
+                ((typeof activeContactId !== 'undefined') ? activeContactId : null);
 
-            // 过滤掉被禁用的字卡（兼容 listeners.js 的 disabledReplyItems）
-            let disabledItems = new Set();
-            try {
-                const raw = localStorage.getItem(_dKey('disabledReplyItems'));
-                if (raw) disabledItems = new Set(JSON.parse(raw));
-            } catch (e) {}
+            let pool = [];
+            if (typeof poolFor === 'function') {
+                pool = poolFor(cid) || [];
+            } else {
+                const base = (typeof replyPool !== 'undefined' && Array.isArray(replyPool)) ? replyPool : [];
+                const own = (cid && typeof contactReplyPools !== 'undefined' &&
+                    contactReplyPools && Array.isArray(contactReplyPools[cid]))
+                    ? contactReplyPools[cid] : [];
+                pool = base.concat(own);
+            }
 
-            // 过滤掉被禁用分组里的字卡
-            const disabledGroupItems = new Set();
-            (window.customReplyGroups || []).forEach(g => {
-                if (g.disabled && Array.isArray(g.items)) {
-                    g.items.forEach(item => disabledGroupItems.add(item));
-                }
+            // 去空白 + 去重，避免基础库和专属库重复条目被抽中两次
+            const seen = new Set();
+            pool = pool.map(r => String(r || '').trim()).filter(t => {
+                if (!t || seen.has(t)) return false;
+                seen.add(t);
+                return true;
             });
-
-            const pool = replies
-                .filter(r => !disabledItems.has(r) && !disabledGroupItems.has(r))
-                .map(r => String(r || '').trim())
-                .filter(Boolean);
 
             if (pool.length === 0) return '';
 
