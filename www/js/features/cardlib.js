@@ -313,7 +313,7 @@ function bindVoiceTab(body, contactId, rerender) {
             saveData();
             rerender();
             toast('已添加语音条');
-          }).catch(function () { toast('保存失败，存储空间可能不足'); });
+          }).catch(function (e) { toast('保存失败：' + ((e && e.message) || '存储空间可能不足')); });
         });
       };
       probe.addEventListener('loadedmetadata', function () { done(Math.round(probe.duration || 0)); });

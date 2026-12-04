@@ -1963,8 +1963,11 @@ function renderDataPanel() {
 
 // 从应用私有目录的自动备份恢复（结构与手动导入的备份完全一致）
 function _dmRestoreAuto(file) {
+  var guard = (typeof _backupFileHint === 'function') ? _backupFileHint(file && file.size) : {};
+  if (guard.blocked) { toast(guard.blocked); return; }
   confirmModal('恢复自动备份',
-    '将用 ' + AutoBackup.fmtTime(file.mtime) + ' 的自动备份覆盖当前全部数据并重启，确定吗？', function () {
+    '将用 ' + AutoBackup.fmtTime(file.mtime) + ' 的自动备份覆盖当前全部数据并重启，确定吗？' +
+    (guard.warn ? '\n\n' + guard.warn : ''), function () {
       if (typeof hideTyping === 'function') hideTyping();
       toast('正在读取自动备份…');
       AutoBackup.restore(file).then(function (data) {
@@ -2087,13 +2090,17 @@ function _dmRefresh(showToast) {
     if (s.images.missing) imgBits.push(s.images.missing + ' 张缺失');
     if (s.images.lost) imgBits.push(s.images.lost + ' 处灰图');
     if (!imgBits.length) imgBits.push('引用 ' + s.images.refs + ' 张');
+    if (s.images.max) imgBits.push('最大 ' + _dmBytes(s.images.max));
+
+    var audioBits = s.audio.count + ' 个文件';
+    if (s.audio.max) audioBits += ' · 最大 ' + _dmBytes(s.audio.max);
 
     grid.innerHTML = [
       _dmCard('fa-images', '图片库', _dmBytes(s.images.bytes),
         s.images.count + ' 张 · ' + imgBits.join(' · '), s.images.missing || s.images.lost ? 'bad' : ''),
       _dmCard('fa-comments', '聊天归档', _dmBytes(s.archive.bytes),
         s.archive.threads + ' 个会话 · ' + s.archive.messages + ' 条消息'),
-      _dmCard('fa-microphone', '音频库', _dmBytes(s.audio.bytes), s.audio.count + ' 个文件'),
+      _dmCard('fa-microphone', '音频库', _dmBytes(s.audio.bytes), audioBits),
       _dmCard('fa-hard-drive', 'localStorage', _dmBytes(s.localStorage.bytes), s.localStorage.keys + ' 个存档键'),
       _dmCard('fa-heart', '陪伴数据', _dmBytes(s.companion.bytes), s.companion.count + ' 项'),
       _dmCard('fa-hourglass-half', '待写入', String(s.pending || 0),
@@ -2292,27 +2299,36 @@ function _dataUrlToBlob(dataUrl) {
 function _exportBlobStore(dbName, storeName) {
   return _backupOpenDB(dbName, storeName).then(function (db) {
     return new Promise(function (resolve, reject) {
-      var out = {};
-      var jobs = [];
+      var entries = [];
       var tx = db.transaction(storeName, 'readonly');
-      var store = tx.objectStore(storeName);
-      var req = store.openCursor();
+      var req = tx.objectStore(storeName).openCursor();
       req.onsuccess = function () {
         var cur = req.result;
         if (!cur) return;
         var val = cur.value;
         if (typeof Blob !== 'undefined' && val instanceof Blob) {
-          (function (key, blob) {
-            jobs.push(_blobToDataUrl(blob).then(function (d) {
-              out[key] = { type: blob.type || '', data: d };
-            }));
-          })(cur.key, val);
+          entries.push({ key: cur.key, blob: val });
         }
         cur.continue();
       };
       req.onerror = function () { reject(req.error); };
       tx.oncomplete = function () {
-        Promise.all(jobs).then(function () { resolve(out); }).catch(reject);
+        // 逐个转 base64，而不是全部并发：多段大音频同时转码会在低内存机型上闪退
+        var out = {};
+        var i = 0;
+        function next() {
+          if (i >= entries.length) { resolve(out); return; }
+          var it = entries[i++];
+          _blobToDataUrl(it.blob).then(function (d) {
+            out[it.key] = { type: it.blob.type || '', data: d };
+            next();
+          }).catch(function (e) {
+            // 单个文件失败不影响整体备份，下次还能从本地库恢复
+            console.warn('[backup] 跳过无法读取的媒体:', it.key, e);
+            next();
+          });
+        }
+        next();
       };
       tx.onerror = function () { reject(tx.error); };
       tx.onabort = function () { reject(tx.error); };
@@ -2327,20 +2343,22 @@ function _importBlobStore(dbName, storeName, map) {
   var keys = Object.keys(map || {});
   if (!keys.length) return Promise.resolve();
   return _backupOpenDB(dbName, storeName).then(function (db) {
-    return Promise.all(keys.map(function (k) {
+    // 逐个解码 + 逐个写入：大备份里可能有多段几十 MB 的音频，一次性 Promise.all 会翻倍占内存
+    var i = 0;
+    function next() {
+      if (i >= keys.length) return Promise.resolve();
+      var k = keys[i++];
       return _dataUrlToBlob(map[k] && map[k].data).then(function (blob) {
-        return { key: k, blob: blob };
-      });
-    })).then(function (items) {
-      return new Promise(function (resolve, reject) {
-        var tx = db.transaction(storeName, 'readwrite');
-        var store = tx.objectStore(storeName);
-        items.forEach(function (it) { store.put(it.blob, it.key); });
-        tx.oncomplete = function () { resolve(); };
-        tx.onerror = function () { reject(tx.error); };
-        tx.onabort = function () { reject(tx.error); };
-      });
-    });
+        return new Promise(function (resolve, reject) {
+          var tx = db.transaction(storeName, 'readwrite');
+          tx.objectStore(storeName).put(blob, k);
+          tx.oncomplete = function () { resolve(); };
+          tx.onerror = function () { reject(tx.error); };
+          tx.onabort = function () { reject(tx.error); };
+        });
+      }).then(next);
+    }
+    return next();
   });
 }
 
@@ -2582,6 +2600,24 @@ async function _restoreBackup(data) {
   }
 }
 
+// 大备份保护：超过 1GB 基本不可能在手机 WebView 里安全读完；
+// 超过 128MB 也提前提醒，避免恢复过程中被系统杀后台。
+var BACKUP_FILE_MAX = 1024 * 1024 * 1024;
+var BACKUP_FILE_WARN = 128 * 1024 * 1024;
+function _backupFileHint(size) {
+  size = Number(size) || 0;
+  if (size > BACKUP_FILE_MAX) {
+    return { blocked: '备份文件超过 1GB，手机无法安全读取。请先在电脑上解压，只导入其中的 backup.json。' };
+  }
+  if (size > BACKUP_FILE_WARN) {
+    return {
+      warn: '备份较大（' + (size / 1024 / 1024).toFixed(0) +
+        'MB），恢复时会占用较多内存，请保持 App 在前台并留出足够存储空间。'
+    };
+  }
+  return {};
+}
+
 function importData() {
   var input = document.createElement('input');
   input.type = 'file';
@@ -2589,6 +2625,8 @@ function importData() {
   input.onchange = function () {
     var file = input.files[0];
     if (!file) return;
+    var guard = _backupFileHint(file.size);
+    if (guard.blocked) { toast(guard.blocked); return; }
     _readBackupFile(file).then(function (data) {
       if (!data || data.app !== 'zikka-chuanxun') {
         // 也可能是 chat 自定义回复里导出的字卡备份：合并进基础字卡库，而不是整包覆盖
@@ -2611,7 +2649,8 @@ function importData() {
         toast('不是有效的字卡备份');
         return;
       }
-      confirmModal('导入数据', '将恢复全部数据（含完整聊天记录、陪伴素材、音乐等）并重启，确定吗？', function () {
+      confirmModal('导入数据', '将恢复全部数据（含完整聊天记录、陪伴素材、音乐等）并重启，确定吗？' +
+        (guard.warn ? '\n\n' + guard.warn : ''), function () {
         if (typeof hideTyping === 'function') hideTyping();
         toast('正在恢复数据…');
         _restoreBackup(data).then(function () {

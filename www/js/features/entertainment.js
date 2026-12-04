@@ -61,22 +61,71 @@
     open: function () {
       if (MediaStore.db) return Promise.resolve(MediaStore.db);
       return new Promise(function (resolve, reject) {
+        if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB 不可用')); return; }
         var req = indexedDB.open('kismet_ent_media', 1);
         req.onupgradeneeded = function () {
           var db = req.result;
           if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
         };
-        req.onsuccess = function () { MediaStore.db = req.result; resolve(req.result); };
-        req.onerror = function () { reject(req.error); };
+        req.onblocked = function () { reject(_mediaError('影视媒体库被其他页面占用')); };
+        req.onsuccess = function () {
+          var db = req.result;
+          db.onversionchange = function () {
+            try { db.close(); } catch (e) {}
+            if (MediaStore.db === db) MediaStore.db = null;
+          };
+          MediaStore.db = db;
+          resolve(db);
+        };
+        req.onerror = function () { reject(req.error || new Error('影视媒体库打开失败')); };
       });
     },
     put: function (id, blob) {
+      if (!id) return Promise.reject(_mediaError('媒体 id 为空'));
+      if (!blob || typeof blob.size !== 'number' || !blob.size) {
+        return Promise.reject(_mediaError('媒体文件为空'));
+      }
+      // 视频 / 音频单文件上限：超过后 IndexedDB 和备份都扛不住
+      var isVideo = blob.type && blob.type.indexOf('video/') === 0;
+      var limit = isVideo
+        ? ((MEDIA_LIMITS && MEDIA_LIMITS.videoBytes) || 500 * 1024 * 1024)
+        : ((MEDIA_LIMITS && MEDIA_LIMITS.audioBytes) || 100 * 1024 * 1024);
+      if (blob.size > limit) {
+        return Promise.reject(_mediaError((isVideo ? '视频' : '音频') + '请小于 ' +
+          Math.round(limit / 1024 / 1024) + 'MB'));
+      }
       return MediaStore.open().then(function (db) {
         return new Promise(function (resolve, reject) {
-          var tx = db.transaction('files', 'readwrite');
+          var settled = false;
+          var timer = setTimeout(function () {
+            finish(false, _mediaError('媒体写入超时，请重试'));
+          }, isVideo ? 60000 : 30000);
+          function finish(ok, val) {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (ok) resolve(val); else reject(val);
+          }
+          var tx;
+          try { tx = db.transaction('files', 'readwrite'); }
+          catch (e) { finish(false, _mediaError('媒体写入失败：' + _mediaErrorText(e), e)); return; }
           tx.objectStore('files').put(blob, id);
-          tx.oncomplete = function () { resolve(); };
-          tx.onerror = function () { reject(tx.error); };
+          tx.oncomplete = function () {
+            // 视频体积大，不做整段读回；只确认记录存在且大小一致
+            var check;
+            try { check = db.transaction('files').objectStore('files').get(id); }
+            catch (e) { finish(false, _mediaError('媒体写入后校验失败：' + _mediaErrorText(e), e)); return; }
+            check.onsuccess = function () {
+              var v = check.result;
+              if (!v || v.size !== blob.size) finish(false, _mediaError('媒体写入后校验失败，请重新上传'));
+              else finish(true);
+            };
+            check.onerror = function () {
+              finish(false, _mediaError('媒体写入后无法读回：' + _mediaErrorText(check.error), check.error));
+            };
+          };
+          tx.onerror = function () { finish(false, _mediaError('媒体写入失败：' + _mediaErrorText(tx.error), tx.error)); };
+          tx.onabort = function () { finish(false, _mediaError('媒体写入中止：' + _mediaErrorText(tx.error), tx.error)); };
         });
       });
     },
@@ -96,6 +145,7 @@
           tx.objectStore('files').delete(id);
           tx.oncomplete = function () { resolve(); };
           tx.onerror = function () { resolve(); };
+          tx.onabort = function () { resolve(); };
         });
       });
     }
@@ -963,7 +1013,7 @@
         save();
         renderAll();
         toastMsg('已添加歌曲');
-      }).catch(function () { toastMsg('添加失败（存储空间不足？）'); });
+      }).catch(function (e) { toastMsg('添加失败：' + ((e && e.message) || '请重试')); });
     };
     input.click();
   }
@@ -1110,7 +1160,7 @@
         pushMsg(st.cinema.messages, 'system', '观影开始：《' + (st.cinema.appt.title || '电影') + '》');
         save();
         renderAll();
-      }).catch(function () { toastMsg('影片保存失败（文件太大？）'); });
+      }).catch(function (e) { toastMsg('影片保存失败：' + ((e && e.message) || '请重试')); });
     };
     input.click();
   }
@@ -1348,7 +1398,12 @@
             if (st === 'ok') {
               stop();
               tipEl.textContent = '登录成功，正在同步资料…';
-              N.syncProfile(4).then(function (acc) {
+              // 优先用 verifyLogin：它不看本地 MUSIC_U 标记，直接问账号接口，
+              // 避免 HttpOnly cookie 没被 JS 读到就误判成未登录。
+              var verify = (typeof N.verifyLogin === 'function')
+                ? N.verifyLogin(4)
+                : N.syncProfile(4, true);
+              verify.then(function (acc) {
                 var logged = !!(acc || (N.loggedIn && N.loggedIn()));
                 close();
                 refreshNmAccount();
@@ -1470,7 +1525,7 @@
           setPreview(u);
           setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
           toastMsg('唱片图已更换');
-        }).catch(function () { toastMsg('保存失败（图片太大？）'); });
+        }).catch(function (e) { toastMsg('保存失败：' + ((e && e.message) || '请重试')); });
         fileInput.value = '';
       });
 

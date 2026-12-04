@@ -1089,9 +1089,16 @@
                     if (typeof showNotification === 'function') showNotification('日记背景不能超过10MB', 'error');
                     return;
                 }
-                const reader = new FileReader();
-                reader.onload = async (ev) => {
-                    const base64 = ev.target.result;
+                // 先等比压缩再转 base64：原图直接进 localforage 会让日记打开明显变慢
+                const encode = (typeof encodeImageFile === 'function')
+                    ? encodeImageFile(file, {
+                        max: 1600,
+                        quality: 0.82,
+                        maxInputBytes: 10 * 1024 * 1024,
+                        maxOutputBytes: 1200 * 1024
+                    })
+                    : Promise.reject(new Error('当前版本不支持图片压缩'));
+                encode.then(async (base64) => {
                     const bgId = 'user-' + Date.now();
 
                     // 阶段三B：如果已连云端，上传全尺寸到云端，本地只存缩略图
@@ -1127,8 +1134,10 @@
                     await applyDiaryBg(valueToApply);
                     renderDiaryBgGallery();
                     if (typeof showNotification === 'function') showNotification('日记背景已添加并应用', 'success');
-                };
-                reader.readAsDataURL(file);
+                }).catch((err) => {
+                    console.warn('[diary] 背景处理失败', err);
+                    if (typeof showNotification === 'function') showNotification((err && err.message) || '图片处理失败', 'error');
+                });
                 e.target.value = '';
             });
         }

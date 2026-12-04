@@ -264,6 +264,12 @@
 
     function readFileAsBase64(file) {
         return new Promise((resolve, reject) => {
+            // 本地没有云端时的兜底：base64 会膨胀 ~1.33 倍，超过 150MB 直接拒绝，
+            // 避免低内存机型在转码阶段闪退。
+            if (file && file.size > 150 * 1024 * 1024) {
+                reject(new Error('文件超过 150MB，无法在本地转存'));
+                return;
+            }
             const reader = new FileReader();
             reader.onload = e => resolve(e.target.result);
             reader.onerror = reject;
@@ -1389,20 +1395,50 @@
             const isVideo = file.type.startsWith('video/');
             const isImage = file.type.startsWith('image/');
             if (!isVideo && !isImage) { notify('请上传图片或视频文件', 'error'); return; }
+            if (isVideo && file.size > 120 * 1024 * 1024) {
+                notify('视频请小于 120MB', 'error');
+                e.target.value = '';
+                return;
+            }
             if (file.size > 100 * 1024 * 1024) notify('文件超过 100MB，加载可能较慢', 'warning');
 
             notify('正在处理文件...', 'info');
-            const base64 = await readFileAsBase64(file);
-            // 阶段三B：连了云端就上传，本地 pending 只存引用
+            let base64;
+            if (isVideo) {
+                // 视频预览用 objectURL，不先转 base64：100MB 视频转码会额外占 130MB 内存
+                base64 = URL.createObjectURL(file);
+            } else {
+                try {
+                    base64 = (typeof optimizeImage === 'function')
+                        ? await optimizeImage(file, { max: 1600, maxInputBytes: 100 * 1024 * 1024 })
+                        : await readFileAsBase64(file);
+                } catch (err) {
+                    console.warn('[companion] 背景图片处理失败', err);
+                    notify('图片处理失败，请换一张试试', 'error');
+                    e.target.value = '';
+                    return;
+                }
+            }
+
+            // 阶段三B：连了云端就上传，本地 pending 只存引用；上传直接传 File，避免大文件转 base64
             let mediaData = base64;
             let cloudKey = null;
             try {
                 notify('正在上传到云端...', 'info', 2000);
-                const r = await _uploadCompanionMedia(base64, 'companion-backgrounds');
+                const r = await _uploadCompanionMedia(file, 'companion-backgrounds');
                 mediaData = r.data;
                 cloudKey = r.cloudKey;
-            } catch (e) {
-                console.warn('[companion] setup 背景云端上传失败，降级本地', e);
+            } catch (err) {
+                console.warn('[companion] setup 背景云端上传失败，降级本地', err);
+                if (isVideo) {
+                    try { mediaData = await readFileAsBase64(file); }
+                    catch (e2) {
+                        notify('视频过大，无法在本地保存；请连接云端后再上传', 'error');
+                        e.target.value = '';
+                        return;
+                    }
+                }
+                // 图片已经压缩成 base64，直接用 mediaData
             }
             window._setupPendingBg = { type: isVideo ? 'video' : 'image', data: mediaData, cloudKey, name: file.name };
 
@@ -1452,16 +1488,21 @@
                     skippedCount++;
                     continue;
                 }
+                if (file.size > 40 * 1024 * 1024) {
+                    skippedCount++;
+                    continue;
+                }
                 try {
-                    const base64 = await readFileAsBase64(file);
-                    let mediaData = base64;
+                    let mediaData = null;
                     let cloudKey = null;
                     try {
-                        const r = await _uploadCompanionMedia(base64, 'companion-voices');
+                        // 优先上传 File，避免先把音频转成 base64 占双倍内存
+                        const r = await _uploadCompanionMedia(file, 'companion-voices');
                         mediaData = r.data;
                         cloudKey = r.cloudKey;
                     } catch (e) {
                         console.warn('[companion] setup 语音云端上传失败，降级本地', e);
+                        mediaData = await readFileAsBase64(file);
                     }
                     window._setupPendingVoices.push({
                         id: generateId(), data: mediaData, cloudKey,
@@ -1476,9 +1517,9 @@
             }
             renderSetupVoiceListDyn(modal);
             if (skippedCount > 0 && addedCount === 0) {
-                notify('请选择音频文件（mp3/m4a/wav 等），不能上传图片或视频', 'warning');
+                notify('请选择音频文件（mp3/m4a/wav 等，单段不超过 40MB）', 'warning');
             } else if (skippedCount > 0) {
-                notify(`已添加 ${addedCount} 段，${skippedCount} 个非音频文件已跳过`, 'info');
+                notify(`已添加 ${addedCount} 段，${skippedCount} 个非音频或超过 40MB 的文件已跳过`, 'info');
             }
             e.target.value = '';
         });
@@ -2295,18 +2336,20 @@
                 const isAudio = file.type.startsWith('audio/') ||
                     /\.(mp3|m4a|aac|wav|ogg|flac|amr|opus)$/i.test(file.name);
                 if (!isAudio) continue;
+                if (file.size > 40 * 1024 * 1024) continue;
                 try {
-                    const base64 = await readFileAsBase64(file);
                     const id = generateId();
                     if (!firstAddedId) firstAddedId = id;
-                    let mediaData = base64;
+                    let mediaData = null;
                     let cloudKey = null;
                     try {
-                        const r = await _uploadCompanionMedia(base64, 'companion-noises');
+                        // 传 File 而不是 base64，云端可用时省掉一次整段转码
+                        const r = await _uploadCompanionMedia(file, 'companion-noises');
                         mediaData = r.data;
                         cloudKey = r.cloudKey;
                     } catch (e) {
                         console.warn('[companion] 白噪音云端上传失败，降级本地', e);
+                        mediaData = await readFileAsBase64(file);
                     }
                     companionData.noises[currentMode].push({
                         id,
@@ -3447,19 +3490,23 @@
                 skippedCount++;
                 continue;
             }
+            if (file.size > 40 * 1024 * 1024) {
+                skippedCount++;
+                continue;
+            }
             try {
-                const base64 = await readFileAsBase64(file);
                 // 改用当前场景的语音列表
                 const targetMode = currentMode || 'study';
                 if (!companionData.voices[targetMode]) companionData.voices[targetMode] = [];
-                let mediaData = base64;
+                let mediaData = null;
                 let cloudKey = null;
                 try {
-                    const r = await _uploadCompanionMedia(base64, 'companion-voices');
+                    const r = await _uploadCompanionMedia(file, 'companion-voices');
                     mediaData = r.data;
                     cloudKey = r.cloudKey;
                 } catch (e) {
                     console.warn('[companion] 语音云端上传失败，降级本地', e);
+                    mediaData = await readFileAsBase64(file);
                 }
                 companionData.voices[targetMode].push({
                     id: generateId(),
@@ -3479,7 +3526,7 @@
             renderVoiceManagerInPanel();
             notify(`已添加 ${addedCount} 段语音${skippedCount > 0 ? `（${skippedCount} 个非音频文件已跳过）` : ''}`, 'success');
         } else if (skippedCount > 0) {
-            notify('请选择音频文件（mp3/m4a/wav 等），不能上传图片或视频', 'warning');
+            notify('请选择音频文件（mp3/m4a/wav 等，单段不超过 40MB），不能上传图片或视频', 'warning');
         }
         e.target.value = '';
     }
@@ -3491,19 +3538,32 @@
         const isVideo = file.type.startsWith('video/');
         const isImage = file.type.startsWith('image/');
         if (!isVideo && !isImage) { notify('请上传图片或视频', 'error'); return; }
+        if (isVideo && file.size > 120 * 1024 * 1024) { notify('视频请小于 120MB', 'error'); return; }
         if (file.size > 100 * 1024 * 1024) notify('文件超过 100MB，加载可能较慢', 'warning');
 
         notify('正在处理...', 'info');
-        const base64 = await readFileAsBase64(file);
-        let mediaData = base64;
+        let mediaData = null;
         let cloudKey = null;
         try {
             notify('正在上传到云端...', 'info', 2000);
-            const r = await _uploadCompanionMedia(base64, 'companion-backgrounds');
+            const r = await _uploadCompanionMedia(file, 'companion-backgrounds');
             mediaData = r.data;
             cloudKey = r.cloudKey;
         } catch (e) {
             console.warn('[companion] 背景云端上传失败，降级本地', e);
+            try {
+                if (isVideo) {
+                    mediaData = await readFileAsBase64(file);
+                } else {
+                    mediaData = (typeof optimizeImage === 'function')
+                        ? await optimizeImage(file, { max: 1600, maxInputBytes: 100 * 1024 * 1024 })
+                        : await readFileAsBase64(file);
+                }
+            } catch (e2) {
+                notify('文件过大，无法在本地保存；请连接云端后再上传', 'error');
+                e.target.value = '';
+                return;
+            }
         }
         const bg = { id: generateId(), type: isVideo ? 'video' : 'image', data: mediaData, cloudKey, name: file.name, addedAt: Date.now() };
         companionData.backgrounds[currentMode].push(bg);
@@ -3798,7 +3858,7 @@
                 } else {
                     try {
                         mediaData = (typeof optimizeImage === 'function')
-                            ? await optimizeImage(file)
+                            ? await optimizeImage(file, { max: 1600, maxInputBytes: 100 * 1024 * 1024 })
                             : await readFileAsBase64(file);
                     } catch (convErr) {
                         console.warn('[companion] 本地转存失败', convErr);

@@ -26,6 +26,54 @@ var CROP_PRESETS = {
 // onDone(dataUrl) 在用户点「完成」后回调（取消则不回调）。
 function openCropper(file, kind, onDone) {
   var preset = CROP_PRESETS[kind] || CROP_PRESETS.cover;
+  if (!file) return;
+  // 裁剪器也可能被直接调用，这里再兜一次底
+  if (typeof MAX_IMAGE_SIZE !== 'undefined' && file.size > MAX_IMAGE_SIZE) {
+    toast('图片请小于 ' + Math.round(MAX_IMAGE_SIZE / 1024 / 1024) + 'MB');
+    return;
+  }
+  // 超大像素图要在创建 <img> 之前处理：一旦 <img> 加载，整张原图就已经解码进内存，
+  // 再画到 canvas 只是多占一份，低内存机型会在打开裁剪器的一瞬间闪退。
+  var limit = (typeof MEDIA_LIMITS !== 'undefined' && MEDIA_LIMITS.imagePixels) || 40000000;
+  var probe = (typeof _readImageSize === 'function') ? _readImageSize(file) : Promise.resolve(null);
+  probe.then(function (dim) {
+    if (dim && dim.w && dim.h && dim.w * dim.h > limit) {
+      _cropperDownscale(file, dim, function (blob) {
+        if (blob) openCropper(blob, kind, onDone);
+        else toast('图片尺寸过大（' + dim.w + '×' + dim.h + '），请先裁剪或缩小后再上传');
+      });
+      return;
+    }
+    _openCropperUI(file, preset, kind, onDone);
+  });
+}
+
+// 只缩小、不裁剪：按长边 4096 生成一个临时 Blob，再走正常裁剪流程。
+function _cropperDownscale(file, dim, cb) {
+  if (typeof createImageBitmap !== 'function') { cb(null); return; }
+  var scale = Math.min(1, 4096 / Math.max(dim.w, dim.h));
+  var rw = Math.max(1, Math.round(dim.w * scale));
+  var rh = Math.max(1, Math.round(dim.h * scale));
+  createImageBitmap(file, {
+    resizeWidth: rw,
+    resizeHeight: rh,
+    resizeQuality: 'high'
+  }).then(function (bmp) {
+    try {
+      var c = document.createElement('canvas');
+      c.width = rw;
+      c.height = rh;
+      var ctx = c.getContext('2d');
+      if (!ctx || !c.toBlob) { cb(null); return; }
+      ctx.drawImage(bmp, 0, 0, rw, rh);
+      c.toBlob(function (blob) { cb(blob || null); }, 'image/jpeg', 0.9);
+    } finally {
+      try { bmp.close(); } catch (e) {}
+    }
+  }, function () { cb(null); });
+}
+
+function _openCropperUI(file, preset, kind, onDone) {
   var old = document.getElementById('cropper');
   if (old) old.remove();
 

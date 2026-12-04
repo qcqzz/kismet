@@ -29,6 +29,243 @@ function _lostImageId(s) {
   return s.slice(prefix.length) || null;
 }
 
+// ---------------- 大文件防护 ----------------
+// 图片真正危险的是「解码」而不是文件本身：5MB 的 PNG 也可能是一亿像素，
+// 直接塞进 <img> / canvas 会把低内存机型打崩。所有上传入口统一走
+// encodeImageFile：文件大小 → 头部尺寸 → 等比压缩 → 输出大小四道闸。
+// 音频 / 视频则限制单文件体积，并在写入后做一次读回校验。
+var MEDIA_LIMITS = {
+  imageBytes: (typeof MAX_IMAGE_SIZE !== 'undefined' ? MAX_IMAGE_SIZE : 5 * 1024 * 1024),
+  imagePixels: 40 * 1000 * 1000,
+  imageOutputBytes: 2 * 1024 * 1024,
+  audioBytes: 100 * 1024 * 1024,
+  videoBytes: 500 * 1024 * 1024
+};
+
+function _mediaError(message, cause) {
+  var e = new Error(message);
+  if (cause) e.cause = cause;
+  return e;
+}
+
+// IndexedDB 的报错名对用户不友好，统一翻成人话
+function _mediaErrorText(e) {
+  var name = e && e.name;
+  if (name === 'QuotaExceededError') return '存储空间不足，请先清理一些图片或音频';
+  if (name === 'AbortError') return '写入被中断，请重试';
+  if (name === 'InvalidStateError') return '数据库状态异常，请重试';
+  if (name === 'VersionError') return '数据库版本冲突，请重启 App 后再试';
+  return (e && e.message) || '未知错误';
+}
+
+function _be32(v, o) {
+  return ((v[o] << 24) | (v[o + 1] << 16) | (v[o + 2] << 8) | v[o + 3]) >>> 0;
+}
+function _le16(v, o) { return v[o] | (v[o + 1] << 8); }
+function _le24(v, o) { return v[o] | (v[o + 1] << 8) | (v[o + 2] << 16); }
+function _le32(v, o) {
+  return (v[o] | (v[o + 1] << 8) | (v[o + 2] << 16) | (v[o + 3] << 24)) >>> 0;
+}
+
+// 只读文件头就能拿到尺寸：避免为了判断“是不是超大图”而先解码整张图。
+function _parseImageSize(v) {
+  if (!v || v.length < 24) return null;
+  // PNG
+  if (v[0] === 0x89 && v[1] === 0x50 && v[2] === 0x4e && v[3] === 0x47) {
+    return { w: _be32(v, 16), h: _be32(v, 20), type: 'png' };
+  }
+  // GIF
+  if (v[0] === 0x47 && v[1] === 0x49 && v[2] === 0x46) {
+    return { w: _le16(v, 6), h: _le16(v, 8), type: 'gif' };
+  }
+  // BMP
+  if (v[0] === 0x42 && v[1] === 0x4d) {
+    return { w: _le32(v, 18), h: Math.abs(_le32(v, 22) | 0), type: 'bmp' };
+  }
+  // WebP
+  if (v[0] === 0x52 && v[1] === 0x49 && v[2] === 0x46 && v[3] === 0x46 &&
+      v[8] === 0x57 && v[9] === 0x45 && v[10] === 0x42 && v[11] === 0x50) {
+    var fourcc = String.fromCharCode(v[12], v[13], v[14], v[15]);
+    if (fourcc === 'VP8X' && v.length >= 30) {
+      return { w: _le24(v, 24) + 1, h: _le24(v, 27) + 1, type: 'webp' };
+    }
+    if (fourcc === 'VP8L' && v.length >= 25) {
+      var b0 = v[21], b1 = v[22], b2 = v[23], b3 = v[24];
+      return {
+        w: 1 + (((b1 & 0x3f) << 8) | b0),
+        h: 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6)),
+        type: 'webp'
+      };
+    }
+    if (fourcc === 'VP8 ' && v.length >= 30) {
+      return { w: _le16(v, 26) & 0x3fff, h: _le16(v, 28) & 0x3fff, type: 'webp' };
+    }
+  }
+  // JPEG：扫 SOF 帧头（跳过缩略图 / 无尺寸的段）
+  if (v[0] === 0xff && v[1] === 0xd8) {
+    var i = 2;
+    while (i + 9 < v.length) {
+      if (v[i] !== 0xff) { i++; continue; }
+      var m = v[i + 1];
+      if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+      var len = (v[i + 2] << 8) | v[i + 3];
+      if (len < 2) break;
+      if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) {
+        return {
+          w: (v[i + 7] << 8) | v[i + 8],
+          h: (v[i + 5] << 8) | v[i + 6],
+          type: 'jpeg'
+        };
+      }
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+
+function _readImageSize(file) {
+  return new Promise(function (resolve) {
+    try {
+      var r = new FileReader();
+      r.onload = function () {
+        try { resolve(_parseImageSize(new Uint8Array(r.result))); }
+        catch (e) { resolve(null); }
+      };
+      r.onerror = function () { resolve(null); };
+      r.readAsArrayBuffer(file.slice(0, 256 * 1024));
+    } catch (e) { resolve(null); }
+  });
+}
+
+function _loadImageElement(file) {
+  return new Promise(function (resolve, reject) {
+    var url = null, settled = false;
+    var img = new Image();
+    try { img.decoding = 'async'; } catch (e) {}
+    function finish(ok, val) {
+      if (settled) return;
+      settled = true;
+      // 图片已经解码完成，objectURL 可以立刻释放，避免整张原图长期占内存
+      if (url) { try { URL.revokeObjectURL(url); } catch (e) {} }
+      if (ok) resolve(val); else reject(val);
+    }
+    img.onload = function () { finish(true, img); };
+    img.onerror = function () { finish(false, _mediaError('图片读取失败，请换一张试试')); };
+    try {
+      url = URL.createObjectURL(file);
+      img.src = url;
+    } catch (e) {
+      finish(false, _mediaError('图片读取失败：' + _mediaErrorText(e), e));
+    }
+  });
+}
+
+// 把已经解码的图源画到 canvas 并编码；输出超过上限时自动降质量 / 缩小。
+function _encodeImageCanvas(source, sw, sh, opts) {
+  var max = Math.max(1, Number(opts.max) || 1080);
+  var scale = Math.min(1, max / Math.max(sw || 1, sh || 1));
+  var w = Math.max(1, Math.round((sw || max) * scale));
+  var h = Math.max(1, Math.round((sh || max) * scale));
+  var mime = opts.keepAlpha ? 'image/webp' : 'image/jpeg';
+  var quality = typeof opts.quality === 'number' ? opts.quality : 0.82;
+  var maxBytes = Number(opts.maxOutputBytes) || MEDIA_LIMITS.imageOutputBytes;
+
+  for (var attempt = 0; attempt < 4; attempt++) {
+    var canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    var ctx = canvas.getContext('2d');
+    if (!ctx) throw _mediaError('当前设备无法处理这张图片');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // JPEG 不支持透明：先铺白底，否则透明区会变成黑块
+    if (!opts.keepAlpha) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+    }
+    try { ctx.drawImage(source, 0, 0, w, h); }
+    catch (e) {
+      canvas.width = 1; canvas.height = 1;
+      throw _mediaError('图片解码失败，请换一张试试', e);
+    }
+
+    var out = '';
+    try { out = canvas.toDataURL(mime, quality); }
+    catch (e) { out = ''; }
+    canvas.width = 1;
+    canvas.height = 1;
+    if (!out || out.indexOf('data:image/') !== 0) {
+      throw _mediaError('图片压缩失败，请换一张试试');
+    }
+
+    var comma = out.indexOf(',');
+    var bytes = Math.round((out.length - comma - 1) * 3 / 4);
+    if (bytes <= maxBytes || attempt === 3) return out;
+
+    // 仍然太大：先降质量，两轮后再小幅缩小尺寸
+    quality = Math.max(0.5, quality - 0.12);
+    if (attempt >= 1) {
+      w = Math.max(1, Math.round(w * 0.85));
+      h = Math.max(1, Math.round(h * 0.85));
+    }
+  }
+  throw _mediaError('图片压缩失败，请换一张试试');
+}
+
+// 统一图片入口：file -> dataURL。opts:
+//   max  最长边（默认 1080）  quality 质量（默认 0.82）
+//   keepAlpha 保留透明（表情包用）  maxBytes 输出上限（默认 2MB）
+function encodeImageFile(file, opts) {
+  opts = opts || {};
+  if (!file || !file.size) return Promise.reject(_mediaError('没有选择图片'));
+  if (file.type && file.type.indexOf('image/') !== 0) {
+    return Promise.reject(_mediaError('请选择图片文件'));
+  }
+  var maxInput = Number(opts.maxInputBytes) || MEDIA_LIMITS.imageBytes;
+  if (file.size > maxInput) {
+    return Promise.reject(_mediaError('图片请小于 ' + Math.round(maxInput / 1024 / 1024) + 'MB'));
+  }
+
+  return _readImageSize(file).then(function (dim) {
+    var pixels = dim && dim.w && dim.h ? dim.w * dim.h : 0;
+    var maxPixels = Number(opts.maxPixels) || MEDIA_LIMITS.imagePixels;
+
+    if (pixels > maxPixels) {
+      // 超大像素图：先按目标尺寸让浏览器缩放解码，避免整张图进 canvas
+      var max = Math.max(1, Number(opts.max) || 1080);
+      var scale = Math.min(1, max / Math.max(dim.w, dim.h));
+      var rw = Math.max(1, Math.round(dim.w * scale));
+      var rh = Math.max(1, Math.round(dim.h * scale));
+      if (typeof createImageBitmap === 'function') {
+        return createImageBitmap(file, {
+          resizeWidth: rw,
+          resizeHeight: rh,
+          resizeQuality: 'high'
+        }).then(function (bmp) {
+          try { return _encodeImageCanvas(bmp, rw, rh, opts); }
+          finally { try { bmp.close(); } catch (e) {} }
+        }, function () {
+          throw _mediaError('图片尺寸过大（' + dim.w + '×' + dim.h + '），请先裁剪或缩小后再上传');
+        });
+      }
+      throw _mediaError('图片尺寸过大（' + dim.w + '×' + dim.h + '），请先裁剪或缩小后再上传');
+    }
+
+    return _loadImageElement(file).then(function (img) {
+      return _encodeImageCanvas(
+        img,
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height,
+        opts
+      );
+    });
+  });
+}
+
+function _idbOpenErrorText(label) {
+  return label + '打开失败';
+}
+
 var ImageStore = {
   db: null,
   open: function () {
@@ -40,18 +277,60 @@ var ImageStore = {
         var db = req.result;
         if (!db.objectStoreNames.contains('images')) db.createObjectStore('images');
       };
-      req.onsuccess = function () { ImageStore.db = req.result; resolve(req.result); };
-      req.onerror = function () { reject(req.error || new Error('图片库打开失败')); };
+      req.onblocked = function () { reject(_mediaError('图片库被其他页面占用，请关掉多余的窗口')); };
+      req.onsuccess = function () {
+        var db = req.result;
+        // 版本升级 / 外部删除时主动放手，避免后续写入全部失败
+        db.onversionchange = function () {
+          try { db.close(); } catch (e) {}
+          if (ImageStore.db === db) ImageStore.db = null;
+        };
+        ImageStore.db = db;
+        resolve(db);
+      };
+      req.onerror = function () { reject(req.error || new Error(_idbOpenErrorText('图片库'))); };
     });
   },
   put: function (id, dataUrl) {
+    if (!id) return Promise.reject(_mediaError('图片 id 为空'));
+    if (typeof dataUrl !== 'string' || dataUrl.indexOf('data:') !== 0) {
+      return Promise.reject(_mediaError('图片数据无效'));
+    }
     return ImageStore.open().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx = db.transaction('images', 'readwrite');
+        var settled = false;
+        var timer = setTimeout(function () {
+          finish(false, _mediaError('图片写入超时，请重试'));
+        }, 25000);
+        function finish(ok, val) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (ok) resolve(val); else reject(val);
+        }
+        var tx;
+        try { tx = db.transaction('images', 'readwrite'); }
+        catch (e) { finish(false, _mediaError('图片写入失败：' + _mediaErrorText(e), e)); return; }
         tx.objectStore('images').put(dataUrl, id);
-        tx.oncomplete = function () { resolve(); };
-        tx.onerror = function () { reject(tx.error || new Error('图片写入失败')); };
-        tx.onabort = function () { reject(tx.error || new Error('图片写入中止')); };
+        tx.oncomplete = function () {
+          // 读回校验只比较长度，不再复制一份大字符串；写丢了就交给上层回退内联保存
+          var check;
+          try { check = db.transaction('images').objectStore('images').get(id); }
+          catch (e) { finish(false, _mediaError('图片写入后校验失败：' + _mediaErrorText(e), e)); return; }
+          check.onsuccess = function () {
+            var v = check.result;
+            if (typeof v !== 'string' || v.length !== dataUrl.length) {
+              finish(false, _mediaError('图片写入后校验失败，已改为内联保存'));
+            } else {
+              finish(true);
+            }
+          };
+          check.onerror = function () {
+            finish(false, _mediaError('图片写入后无法读回：' + _mediaErrorText(check.error), check.error));
+          };
+        };
+        tx.onerror = function () { finish(false, _mediaError('图片写入失败：' + _mediaErrorText(tx.error), tx.error)); };
+        tx.onabort = function () { finish(false, _mediaError('图片写入中止：' + _mediaErrorText(tx.error), tx.error)); };
       });
     });
   },
@@ -120,6 +399,23 @@ function _imgHash(str) {
 }
 
 var _imgIdByString = (typeof Map !== 'undefined') ? new Map() : null;
+// dataURL 很长，Map 的 key 会把整张图一直留在内存里；只缓存最近几 MB，
+// 超出后淘汰最老的，重复图片仍能靠哈希得到同一个 id。
+var _imgIdCacheOrder = [];
+var _imgIdCacheBytes = 0;
+var IMG_ID_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
+function _cacheImgId(dataUrl, id) {
+  if (!_imgIdByString || _imgIdByString.has(dataUrl)) return;
+  _imgIdByString.set(dataUrl, id);
+  _imgIdCacheOrder.push(dataUrl);
+  _imgIdCacheBytes += dataUrl.length;
+  while (_imgIdCacheBytes > IMG_ID_CACHE_MAX_BYTES && _imgIdCacheOrder.length > 1) {
+    var old = _imgIdCacheOrder.shift();
+    if (_imgIdByString.delete(old)) _imgIdCacheBytes -= old.length;
+  }
+}
+
 var _imgPersisted = (typeof Set !== 'undefined') ? new Set() : null;
 // 本次启动后新写入的图片：GC 一律不删，避免和进行中的保存抢跑
 var _sessionWritten = (typeof Set !== 'undefined') ? new Set() : null;
@@ -128,7 +424,7 @@ function _imageRefId(dataUrl) {
   var cached = _imgIdByString && _imgIdByString.get(dataUrl);
   if (cached) return cached;
   var id = 'i' + _imgHash(dataUrl) + '_' + dataUrl.length.toString(36);
-  if (_imgIdByString) _imgIdByString.set(dataUrl, id);
+  _cacheImgId(dataUrl, id);
   return id;
 }
 
@@ -432,7 +728,7 @@ function _persistKey(key, value) {
 // 通用 IndexedDB 占用统计：条数 + 粗略字节数（字符串按字符数，Blob 按 size）
 function _idbStoreStats(dbName, storeName) {
   return new Promise(function (resolve) {
-    var out = { count: 0, bytes: 0 };
+    var out = { count: 0, bytes: 0, max: 0, maxKey: '' };
     if (typeof indexedDB === 'undefined') { resolve(out); return; }
     var req;
     try { req = indexedDB.open(dbName, 1); } catch (e) { resolve(out); return; }
@@ -453,9 +749,12 @@ function _idbStoreStats(dbName, storeName) {
           if (!c) return;
           out.count++;
           var v = c.value;
-          if (typeof v === 'string') out.bytes += v.length;
-          else if (v && typeof v.size === 'number') out.bytes += v.size;
-          else { try { out.bytes += JSON.stringify(v).length; } catch (e) {} }
+          var bytes = 0;
+          if (typeof v === 'string') bytes = v.length;
+          else if (v && typeof v.size === 'number') bytes = v.size;
+          else { try { bytes = JSON.stringify(v).length; } catch (e) {} }
+          out.bytes += bytes;
+          if (bytes > out.max) { out.max = bytes; out.maxKey = String(c.key || ''); }
           c.continue();
         };
         tx.oncomplete = finish;
@@ -494,10 +793,10 @@ var Storage = {
   stats: function () {
     var out = {
       localStorage: { keys: 0, bytes: 0 },
-      images: { count: 0, bytes: 0, refs: 0, missing: 0, lost: 0 },
+      images: { count: 0, bytes: 0, refs: 0, missing: 0, lost: 0, max: 0 },
       archive: { threads: 0, messages: 0, bytes: 0 },
-      audio: { count: 0, bytes: 0 },
-      companion: { count: 0, bytes: 0 },
+      audio: { count: 0, bytes: 0, max: 0 },
+      companion: { count: 0, bytes: 0, max: 0 },
       pending: _pendingJobs.length
     };
     var refs = new Set();
@@ -527,6 +826,7 @@ var Storage = {
       var img = res[0] || { count: 0, bytes: 0 };
       out.images.count = img.count;
       out.images.bytes = img.bytes;
+      out.images.max = img.max || 0;
       out.audio = res[1] || out.audio;
       out.companion = res[2] || out.companion;
       var archive = res[3] || {};
@@ -605,7 +905,16 @@ var MessageArchive = {
         var db = req.result;
         if (!db.objectStoreNames.contains('threads')) db.createObjectStore('threads');
       };
-      req.onsuccess = function () { MessageArchive.db = req.result; resolve(req.result); };
+      req.onblocked = function () { reject(new Error('聊天归档库被其他页面占用')); };
+      req.onsuccess = function () {
+        var db = req.result;
+        db.onversionchange = function () {
+          try { db.close(); } catch (e) {}
+          if (MessageArchive.db === db) MessageArchive.db = null;
+        };
+        MessageArchive.db = db;
+        resolve(req.result);
+      };
       req.onerror = function () { reject(req.error || new Error('聊天记录库打开失败')); };
     });
   },

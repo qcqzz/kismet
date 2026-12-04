@@ -13,6 +13,7 @@
 
   var KEY_ACC = 'neteaseAccount';
   var KEY_COOKIE = 'neteaseCookie';
+  var KEY_SESSION = 'neteaseSession';
 
   var PRESET_KEY = '0CoJUm6Qyw8W8jud';
   var IV = '0102030405060708';
@@ -20,6 +21,9 @@
   var MODULUS = '00e0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7';
 
   var _acc = Storage.get(KEY_ACC) || null;
+  // 有 MUSIC_U 才算登录；但 CapacitorHttp 不一定把 Set-Cookie 暴露给 JS，
+  // 所以再记一个「已用账号接口验证过」的会话标记，避免每次都被误判成未登录。
+  var _session = !!Storage.get(KEY_SESSION);
   var _cookies = {};
   (function () {
     var saved = Storage.get(KEY_COOKIE);
@@ -80,6 +84,9 @@
   }
 
   function cookieHeader() {
+    // 没有 MUSIC_U 时不手动带 Cookie：此时会话在原生 CookieJar 里，
+    // 只带半截 __csrf 反而可能把完整 Cookie 覆盖掉。交给系统自动附加。
+    if (!_cookies.MUSIC_U) return '';
     var parts = [];
     ['MUSIC_U', '__csrf', 'NMTID'].forEach(function (k) {
       if (_cookies[k]) parts.push(k + '=' + _cookies[k]);
@@ -89,8 +96,40 @@
 
   function cookieValue(name) { return _cookies[name] || ''; }
 
-  // 只要拿到 MUSIC_U 就说明账号已经登上了，昵称头像属于「资料」，可以慢慢补
-  function loggedIn() { return !!_cookies.MUSIC_U; }
+  // 只要拿到 MUSIC_U 就说明账号已经登上了，昵称头像属于「资料」，可以慢慢补。
+  // _session 是「账号接口已经验证成功」的标记：MUSIC_U 是 HttpOnly，
+  // 有的机型上 CapacitorHttp 不会把 Set-Cookie 回传给 JS，但原生 CookieJar
+  // 已经拿到了，账号接口能正常返回资料，这时也要算已登录。
+  function loggedIn() { return !!_cookies.MUSIC_U || !!_session; }
+
+  function setSession(on) {
+    on = !!on;
+    if (_session === on) return;
+    _session = on;
+    if (on) Storage.set(KEY_SESSION, true);
+    else Storage.remove(KEY_SESSION);
+  }
+
+  // 直接读 WebView 的 CookieJar（含 HttpOnly 的 MUSIC_U）。
+  // 由原生 NeteaseCookie 插件提供；旧版本 APK 没有这个插件时静默跳过。
+  function nativeCookiePlugin() {
+    try {
+      if (global.NeteaseCookie && typeof global.NeteaseCookie.get === 'function') return global.NeteaseCookie;
+      var p = global.Capacitor && global.Capacitor.Plugins && global.Capacitor.Plugins.NeteaseCookie;
+      if (p && typeof p.get === 'function') return p;
+    } catch (e) {}
+    return null;
+  }
+
+  function absorbFromCookieJar() {
+    var p = nativeCookiePlugin();
+    if (!p) return Promise.resolve(loggedIn());
+    return Promise.resolve(p.get({ url: base() })).then(function (res) {
+      var raw = res && (res.cookie || res.value);
+      if (typeof raw === 'string' && raw) absorbCookies(raw);
+      return loggedIn();
+    }).catch(function () { return loggedIn(); });
+  }
 
   // ---------- 请求 ----------
   function httpRequest(method, path, body) {
@@ -238,11 +277,27 @@
 
   function pollQr(key) {
     return pollQrOnce(key).then(function (st) {
-      // 803 之后再补一次，有的账号 MUSIC_U 会晚一拍才下发
-      if (st === 'ok' && !loggedIn()) {
-        return delay(600).then(function () {
-          return pollQrOnce(key).then(function () { return 'ok'; }, function () { return 'ok'; });
+      if (st === 'ok') {
+        // 803 之后先从 WebView CookieJar 补读一次：MUSIC_U 是 HttpOnly，
+        // 响应头里经常拿不到，但原生 CookieHandler 一定已经写进去了。
+        return absorbFromCookieJar().then(function () {
+          if (loggedIn()) return 'ok';
+          // 有的账号 MUSIC_U 会晚一拍才下发
+          return delay(700).then(function () {
+            return absorbFromCookieJar().then(function () {
+              if (loggedIn()) return 'ok';
+              return pollQrOnce(key).then(function () {
+                return absorbFromCookieJar().then(function () { return 'ok'; });
+              }, function () {
+                return absorbFromCookieJar().then(function () { return 'ok'; });
+              });
+            });
+          });
         });
+      }
+      // 已扫码时也顺手读一次，个别账号在这一步就开始下发 cookie
+      if (st === 'scanned') {
+        return absorbFromCookieJar().then(function () { return 'scanned'; });
       }
       return st;
     });
@@ -310,13 +365,28 @@
   // 刚登录时资料接口偶尔要等一会儿才认这个 session，失败就隔一会儿再试
   var _syncing = null;
   var _profileStale = false;
-  function syncProfile(tries) {
+
+  // 强制验证：不看本地登录标记，直接问账号接口。扫码刚完成时尤其重要——
+  // 此时 MUSIC_U 可能还没被 JS 读到，但原生 CookieJar 已经有会话了。
+  function verifyLogin(tries) {
+    var left = typeof tries === 'number' ? tries : 3;
+    function attempt(n) {
+      return fetchProfilePlain().then(function (acc) {
+        if (acc) { setSession(true); return acc; }
+        if (n <= 1) return null;
+        return delay(900).then(function () { return attempt(n - 1); });
+      });
+    }
+    return absorbFromCookieJar().then(function () { return attempt(left); });
+  }
+
+  function syncProfile(tries, force) {
     if (_syncing) return _syncing;
-    if (!loggedIn()) return Promise.resolve(null);
+    if (!force && !loggedIn()) return Promise.resolve(null);
     var left = typeof tries === 'number' ? tries : 3;
     function attempt(n) {
       return fetchProfile().then(function (acc) {
-        if (acc) return acc;
+        if (acc) { setSession(true); return acc; }
         if (n <= 1 || !loggedIn()) return null;
         return delay(1200).then(function () { return attempt(n - 1); });
       });
@@ -337,16 +407,30 @@
 
   // 已经登录但还没昵称头像时，静默补一次资料
   function warmProfile() {
-    if (!loggedIn()) return Promise.resolve(null);
+    // 本地标记丢了但 CookieJar 里还有登录态：静默补一次，避免显示成未登录
+    if (!loggedIn()) {
+      return absorbFromCookieJar().then(function (ok) {
+        if (!ok) return null;
+        return verifyLogin(1);
+      });
+    }
     if (_acc && _acc.nickname) return Promise.resolve(_acc);
-    return syncProfile(1);
+    return verifyLogin(1).then(function (acc) {
+      return acc || syncProfile(1, true);
+    });
   }
 
   function logout() {
     _acc = null;
     _cookies = {};
+    setSession(false);
     Storage.remove(KEY_ACC);
     Storage.remove(KEY_COOKIE);
+    // 原生 CookieJar 里也清掉，否则自动附加的 MUSIC_U 会让“退出”形同虚设
+    var p = nativeCookiePlugin();
+    if (p && typeof p.clear === 'function') {
+      try { Promise.resolve(p.clear({})).catch(function () {}); } catch (e) {}
+    }
   }
 
   function pickUrl(d) {
@@ -355,7 +439,7 @@
   }
 
   function songUrl(id) {
-    if (!id || !_cookies.MUSIC_U) return Promise.resolve('');
+    if (!id || !loggedIn()) return Promise.resolve('');
     return api('/weapi/song/enhance/player/url/v1', {
       ids: '[' + id + ']',
       level: 'exhigh',
@@ -392,6 +476,7 @@
     cookie: function () { return cookieHeader(); },
     startQr: startQr,
     pollQr: pollQr,
+    verifyLogin: verifyLogin,
     fetchProfile: fetchProfile,
     syncProfile: syncProfile,
     warmProfile: warmProfile,

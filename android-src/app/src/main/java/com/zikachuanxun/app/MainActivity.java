@@ -28,6 +28,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ForegroundPlugin.class);
         registerPlugin(NotificationPlugin.class);
         registerPlugin(ExportPlugin.class);
+        registerPlugin(NeteaseCookiePlugin.class);
         super.onCreate(savedInstanceState);
 
         // 覆盖 WebChromeClient，自己处理 WebView 的麦克风权限请求。

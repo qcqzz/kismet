@@ -247,6 +247,7 @@ function _scBuildChecks() {
     { group: '数据完整性', name: '聊天归档', run: _scCheckArchive },
     { group: '数据完整性', name: '图片引用', run: _scCheckImages },
     { group: '数据完整性', name: '语音资源', run: _scCheckVoice },
+    { group: '数据完整性', name: '媒体大小', run: _scCheckMediaSize },
     { group: '数据完整性', name: '设置完整性', run: _scCheckSettings },
     { group: '数据完整性', name: '字卡与专属数据', run: _scCheckPools },
     { group: '数据完整性', name: '陪伴数据', run: _scCheckCompanion },
@@ -752,6 +753,36 @@ function _scCheckVoice() {
     return { status: status, detail: detail };
   }, function (e) {
     return { status: 'fail', detail: '打开音频库失败：' + ((e && e.message) || e) };
+  });
+}
+
+function _scCheckMediaSize() {
+  if (typeof Storage === 'undefined' || !Storage.stats) {
+    return { status: 'info', detail: '当前环境无法统计媒体文件大小' };
+  }
+  return Storage.stats().then(function (s) {
+    var img = s.images || {};
+    var aud = s.audio || {};
+    var parts = [];
+    parts.push('图片 ' + (img.count || 0) + ' 张 / ' + _scFmtBytes(img.bytes || 0) +
+      (img.max ? '（最大 ' + _scFmtBytes(img.max) + '）' : ''));
+    parts.push('音频 ' + (aud.count || 0) + ' 个 / ' + _scFmtBytes(aud.bytes || 0) +
+      (aud.max ? '（最大 ' + _scFmtBytes(aud.max) + '）' : ''));
+
+    var issues = [];
+    // 单张图超过 5MB、单段音频超过 100MB，通常是没压缩就存进来了：
+    // 会拖慢启动、撑大备份，低内存机型还可能在加载时闪退。
+    if ((img.max || 0) > 5 * 1024 * 1024) issues.push('有单张图片超过 5MB');
+    if ((aud.max || 0) > 100 * 1024 * 1024) issues.push('有单个音频超过 100MB');
+    if ((img.bytes || 0) + (aud.bytes || 0) > 1024 * 1024 * 1024) {
+      issues.push('图片 + 音频合计超过 1GB，备份和启动会明显变慢');
+    }
+    return {
+      status: issues.length ? 'warn' : 'pass',
+      detail: parts.join(' · ') + (issues.length ? ' · ' + issues.join(' · ') + '，建议清理或重新上传压缩后的版本' : '')
+    };
+  }).catch(function (e) {
+    return { status: 'warn', detail: '统计媒体大小失败：' + ((e && e.message) || e) };
   });
 }
 

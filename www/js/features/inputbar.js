@@ -370,8 +370,8 @@ function initVoiceHold() {
           });
           hideReplyPreview();
           triggerDelayedReply(true);
-        }).catch(function () {
-          toast('保存语音失败，存储空间可能不足');
+        }).catch(function (e) {
+          toast('保存语音失败：' + ((e && e.message) || '存储空间可能不足'));
         });
       };
       try {
@@ -471,25 +471,13 @@ function hideReplyPreview() {
 }
 
 // ---------- 图片工具 ----------
-function optimizeImage(file) {
-  return new Promise(function (resolve, reject) {
-    var reader = new FileReader();
-    reader.onerror = reject;
-    reader.onload = function () {
-      var img = new Image();
-      img.onerror = reject;
-      img.onload = function () {
-        var max = 1080;
-        var scale = Math.min(1, max / Math.max(img.width, img.height));
-        var canvas = document.createElement('canvas');
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+function optimizeImage(file, opts) {
+  opts = opts || {};
+  return encodeImageFile(file, {
+    max: opts.max || 1080,
+    quality: typeof opts.quality === 'number' ? opts.quality : 0.82,
+    maxInputBytes: opts.maxInputBytes || (MEDIA_LIMITS && MEDIA_LIMITS.imageBytes) || 5 * 1024 * 1024,
+    maxOutputBytes: opts.maxOutputBytes || 1500 * 1024
   });
 }
 

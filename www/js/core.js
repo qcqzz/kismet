@@ -955,6 +955,28 @@ function deliverPartnerSticker(sticker, senderId, contactId) {
 // ---------- 语音条：渲染 + 播放 ----------
 var _voiceAudio = null;      // 当前正在播放的 <audio>
 var _voiceUrls = {};         // audioId -> objectURL 缓存
+var _voiceUrlOrder = [];     // 只保留最近几条，避免听过的语音越攒越占内存
+
+// 缓存 objectURL，同时把最老的几个释放掉；正在播放的那条永远不回收
+function _cacheVoiceUrl(audioId, blob) {
+  if (_voiceUrls[audioId]) return _voiceUrls[audioId];
+  var url = URL.createObjectURL(blob);
+  _voiceUrls[audioId] = url;
+  _voiceUrlOrder.push(audioId);
+  while (_voiceUrlOrder.length > 6) {
+    var old = _voiceUrlOrder.shift();
+    if (old === audioId) { _voiceUrlOrder.push(old); break; }
+    if (_voiceAudio && _voiceAudio.getAttribute('data-audio-id') === old) {
+      _voiceUrlOrder.push(old);
+      // 播放中的不回收，继续往后找一条可回收的
+      continue;
+    }
+    var oldUrl = _voiceUrls[old];
+    if (oldUrl) { try { URL.revokeObjectURL(oldUrl); } catch (e) {} }
+    delete _voiceUrls[old];
+  }
+  return url;
+}
 
 function voiceHtml(msg) {
   var v = msg.voice;
@@ -988,8 +1010,9 @@ function playVoiceMsg(el) {
   resetVoiceBars();
 
   function attach(blob) {
-    if (!blob) { toast('语音文件已丢失'); return; }
-    if (!_voiceUrls[audioId]) _voiceUrls[audioId] = URL.createObjectURL(blob);
+    // 有缓存时 blob 为 null，不能直接当成“文件丢失”；只有既没缓存又没读到本体才算丢
+    if (blob && !_voiceUrls[audioId]) _voiceUrls[audioId] = _cacheVoiceUrl(audioId, blob);
+    if (!_voiceUrls[audioId]) { toast('语音文件已丢失'); return; }
     var a = new Audio(_voiceUrls[audioId]);
     a.setAttribute('data-audio-id', audioId);
     a.addEventListener('ended', function () { resetVoiceBars(); _voiceAudio = null; });

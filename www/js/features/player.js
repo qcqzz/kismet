@@ -6,22 +6,69 @@ var AudioStore = {
   open: function () {
     if (AudioStore.db) return Promise.resolve(AudioStore.db);
     return new Promise(function (resolve, reject) {
+      if (typeof indexedDB === 'undefined') { reject(new Error('IndexedDB 不可用')); return; }
       var req = indexedDB.open('kismet_audio', 1);
       req.onupgradeneeded = function () {
         var db = req.result;
         if (!db.objectStoreNames.contains('tracks')) db.createObjectStore('tracks');
       };
-      req.onsuccess = function () { AudioStore.db = req.result; resolve(req.result); };
-      req.onerror = function () { reject(req.error); };
+      req.onblocked = function () { reject(_mediaError('音频库被其他页面占用，请关掉多余的窗口')); };
+      req.onsuccess = function () {
+        var db = req.result;
+        db.onversionchange = function () {
+          try { db.close(); } catch (e) {}
+          if (AudioStore.db === db) AudioStore.db = null;
+        };
+        AudioStore.db = db;
+        resolve(db);
+      };
+      req.onerror = function () { reject(req.error || new Error('音频库打开失败')); };
     });
   },
   put: function (id, blob) {
+    if (!id) return Promise.reject(_mediaError('音频 id 为空'));
+    if (!blob || typeof blob.size !== 'number' || !blob.size) {
+      return Promise.reject(_mediaError('音频文件为空'));
+    }
+    var limit = (MEDIA_LIMITS && MEDIA_LIMITS.audioBytes) || 100 * 1024 * 1024;
+    if (blob.size > limit) {
+      return Promise.reject(_mediaError('音频请小于 ' + Math.round(limit / 1024 / 1024) + 'MB'));
+    }
     return AudioStore.open().then(function (db) {
       return new Promise(function (resolve, reject) {
-        var tx = db.transaction('tracks', 'readwrite');
+        var settled = false;
+        var timer = setTimeout(function () {
+          finish(false, _mediaError('音频写入超时，请重试'));
+        }, 30000);
+        function finish(ok, val) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (ok) resolve(val); else reject(val);
+        }
+        var tx;
+        try { tx = db.transaction('tracks', 'readwrite'); }
+        catch (e) { finish(false, _mediaError('音频写入失败：' + _mediaErrorText(e), e)); return; }
         tx.objectStore('tracks').put(blob, id);
-        tx.oncomplete = function () { resolve(); };
-        tx.onerror = function () { reject(tx.error); };
+        tx.oncomplete = function () {
+          // 读回校验：只比较大小和类型，不把整段音频再读进 JS 内存
+          var check;
+          try { check = db.transaction('tracks').objectStore('tracks').get(id); }
+          catch (e) { finish(false, _mediaError('音频写入后校验失败：' + _mediaErrorText(e), e)); return; }
+          check.onsuccess = function () {
+            var v = check.result;
+            if (!v || v.size !== blob.size) {
+              finish(false, _mediaError('音频写入后校验失败，请重新上传'));
+            } else {
+              finish(true);
+            }
+          };
+          check.onerror = function () {
+            finish(false, _mediaError('音频写入后无法读回：' + _mediaErrorText(check.error), check.error));
+          };
+        };
+        tx.onerror = function () { finish(false, _mediaError('音频写入失败：' + _mediaErrorText(tx.error), tx.error)); };
+        tx.onabort = function () { finish(false, _mediaError('音频写入中止：' + _mediaErrorText(tx.error), tx.error)); };
       });
     });
   },
@@ -41,6 +88,7 @@ var AudioStore = {
         tx.objectStore('tracks').delete(id);
         tx.oncomplete = function () { resolve(); };
         tx.onerror = function () { resolve(); }; // 删除失败不阻塞
+        tx.onabort = function () { resolve(); };
       });
     });
   }
@@ -147,12 +195,19 @@ function uploadTrackAudio(track) {
   input.onchange = function () {
     var file = input.files[0];
     if (!file) return;
+    if (file.type && file.type.indexOf('audio/') !== 0 && !/\.(mp3|m4a|aac|wav|ogg|flac|amr|opus)$/i.test(file.name)) {
+      toast('请选择音频文件');
+      return;
+    }
+    toast('正在保存音频…');
     AudioStore.put(track.id, file).then(function () {
       track.hasAudio = true;
       saveData();
       renderHome();
       toast('已上传，点 ▶ 播放');
-    }).catch(function () { toast('上传失败（存储空间不足？）'); });
+    }).catch(function (e) {
+      toast('上传失败：' + ((e && e.message) || '请重试'));
+    });
   };
   input.click();
 }
