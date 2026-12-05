@@ -1759,6 +1759,9 @@
 
     function openCompanionPage(opts) {
         opts = opts || {};
+        // 兜底：还没选过场景就直接打开陪伴页（比如从外部接口调用）时，
+        // 不要让 cfg 变成 undefined 后在 cfg.hint 处抛错。
+        if (!MODES[currentMode]) currentMode = 'study';
         const cfg = MODES[currentMode];
         const page = $('companion-page');
 
