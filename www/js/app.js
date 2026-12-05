@@ -134,6 +134,27 @@
     setTimeout(function () {
       try { Storage.repersistAll(); } catch (e) { console.warn('[storage] 迁移图片失败:', e); }
     }, 0);
+    // 图片库里有引用、但图片本体丢失时，尝试从最近的自动备份里按内容找回。
+    // 只在确实有缺失时才读备份，正常启动不会产生额外开销。
+    setTimeout(function () {
+      if (typeof AutoBackup === 'undefined' || typeof AutoBackup.recoverMissingImages !== 'function') return;
+      if (!(Number(window.__KISMET_IMG_MISSING__) > 0)) return;
+      AutoBackup.recoverMissingImages().then(function (res) {
+        if (!res || !res.recovered) return;
+        return Promise.resolve(typeof hydrateAllImages === 'function' ? hydrateAllImages() : null).then(function (stat) {
+          if (stat) window.__KISMET_IMG_MISSING__ = stat.missing || 0;
+          if (typeof hydrateMessages === 'function') return hydrateMessages();
+        }).then(function () {
+          if (typeof saveData === 'function') saveData();
+          if (typeof renderHome === 'function') { try { renderHome(); } catch (e) {} }
+          if (typeof renderContactList === 'function') { try { renderContactList(); } catch (e) {} }
+          if (typeof renderAllMessages === 'function' && typeof activeContactId !== 'undefined' && activeContactId) {
+            try { renderAllMessages(); } catch (e) {}
+          }
+          if (typeof toast === 'function') toast('已从自动备份找回 ' + res.recovered + ' 张图片');
+        });
+      }).catch(function (e) { console.warn('[autobackup] 恢复缺失图片失败:', e); });
+    }, 9000);
     // 清理删除内容后遗留的图片，避免图库越用越大（不阻塞启动）
     setTimeout(function () {
       try { Storage.gcImages(); } catch (e) {}

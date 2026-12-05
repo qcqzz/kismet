@@ -1109,14 +1109,22 @@ function hydrateMessages() {
       (Array.isArray(contacts) ? contacts : []).forEach(function (c) {
         if (c && c.id != null) contactIds[c.id] = true;
       });
+      // 会话列表读不出来（空数组）时不清理归档，避免一次读取失败误删全部聊天记录。
+      contactIds.__loaded = !!(Array.isArray(contacts) && contacts.length);
       var stale = [];
       Object.keys(archive).forEach(function (cid) {
         var archived = archive[cid];
         if (!Array.isArray(archived) || !archived.length) return;
         var hasKey = Object.prototype.hasOwnProperty.call(messagesByContact, cid);
         var current = hasKey && Array.isArray(messagesByContact[cid]) ? messagesByContact[cid] : null;
-        // 会话已删除，或聊天记录已被主动清空：归档里的旧记录不能“复活”
-        if ((!hasKey && !contactIds[cid]) || (current && current.length === 0)) {
+        // 只有会话真的被删除时才丢弃归档。
+        // 不能把「localStorage 里当前记录为空」当成用户主动清空：localStorage 写入失败、
+        // 存档被系统清掉、或者只是还没合并时，这里都会是空数组；旧逻辑会顺手把
+        // IndexedDB 里的完整归档也删掉，表现为重开一次 App 聊天记录全没了。
+        // 真正的「清空聊天记录」会直接调用 dropMessageArchive()，不需要靠空数组推断。
+        // 另外，会话列表本身没读出来时（contacts 为空）也绝不能按“已删除会话”清理，
+        // 否则一次 localStorage 读取失败会把所有聊天归档一起删掉。
+        if (!hasKey && !contactIds[cid] && contactIds.__loaded) {
           stale.push(cid);
           return;
         }
@@ -1181,8 +1189,15 @@ function ensurePersistentStorage() {
 
 // 旧版本部分模块把 timestamp 写成了 Date 对象，存进 localStorage 后变成 ISO 字符串。
 // 字符串时间戳会让“按时间排序”和 lastTime 相减失效，启动时统一转回毫秒数。
+function _epochMs(n) {
+  if (!isFinite(n)) return null;
+  // 10 位是秒（旧接口 / 手写数据常见），13 位才是毫秒。别把 2001 年的秒当成 1970 年。
+  if (n > 1000000000 && n < 100000000000) return Math.round(n * 1000);
+  return n;
+}
+
 function _timestampMs(value) {
-  if (typeof value === 'number') return isFinite(value) ? value : null;
+  if (typeof value === 'number') return _epochMs(value);
   if (value instanceof Date) {
     var dt = value.getTime();
     return isFinite(dt) ? dt : null;
@@ -1191,7 +1206,7 @@ function _timestampMs(value) {
     var s = value.trim();
     if (!s) return null;
     var n = Number(s);
-    if (isFinite(n)) return n;
+    if (isFinite(n)) return _epochMs(n);
     var t = Date.parse(s);
     if (isFinite(t)) return t;
     t = Date.parse(s.replace(/-/g, '/'));
@@ -1200,30 +1215,76 @@ function _timestampMs(value) {
   return null;
 }
 
+// 合理时间范围：2000-01-01 ~ 当前时间 + 7 天。超出范围的 timestamp 基本是
+// 旧版本写入失败留下的 NaN / 0 / 错误字符串；继续留着会让消息排到 1970 年，
+// 也会让「最近聊天时间」显示成负数。这里直接按前后消息补一个合理时间。
+var _TS_MIN = 946684800000;
+function _isSaneTimestamp(ms, now) {
+  return typeof ms === 'number' && isFinite(ms) && ms >= _TS_MIN && ms <= now + 7 * 86400000;
+}
+
 function _normalizeTimestamps() {
   var changed = 0;
+  var now = Date.now();
+  var contactLast = {};
+  (Array.isArray(contacts) ? contacts : []).forEach(function (c) {
+    if (c && c.id != null) contactLast[c.id] = _timestampMs(c.lastTime);
+  });
+
   Object.keys(messagesByContact || {}).forEach(function (cid) {
     var arr = messagesByContact[cid];
-    if (!Array.isArray(arr)) return;
-    arr.forEach(function (m) {
-      if (!m || typeof m !== 'object') return;
-      if (m.timestamp === undefined || m.timestamp === null || m.timestamp === '') return;
-      var ms = _timestampMs(m.timestamp);
-      if (ms !== null && ms !== m.timestamp) {
-        m.timestamp = ms;
+    if (!Array.isArray(arr) || !arr.length) return;
+
+    // 先标出哪些消息的时间可用，再给坏时间找前后参照，避免边修边算导致连锁错误。
+    var sane = new Array(arr.length);
+    for (var i = 0; i < arr.length; i++) {
+      var m = arr[i];
+      var parsed = (m && typeof m === 'object') ? _timestampMs(m.timestamp) : null;
+      sane[i] = _isSaneTimestamp(parsed, now);
+      if (sane[i] && parsed !== m.timestamp) {
+        m.timestamp = parsed;
         changed++;
       }
-    });
+    }
+
+    for (var j = 0; j < arr.length; j++) {
+      if (sane[j]) continue;
+      var msg = arr[j];
+      if (!msg || typeof msg !== 'object') continue;
+      var prev = null, next = null;
+      for (var p = j - 1; p >= 0; p--) {
+        if (sane[p]) { prev = _timestampMs(arr[p].timestamp); break; }
+      }
+      for (var n2 = j + 1; n2 < arr.length; n2++) {
+        if (sane[n2]) { next = _timestampMs(arr[n2].timestamp); break; }
+      }
+      var fixed;
+      if (prev != null && next != null && next > prev) fixed = prev + Math.min(1000, Math.round((next - prev) / 2));
+      else if (prev != null) fixed = prev + 1000;
+      else if (next != null) fixed = next - 1000;
+      else if (_isSaneTimestamp(contactLast[cid], now)) fixed = contactLast[cid];
+      else fixed = now - (arr.length - j) * 1000;
+      if (!_isSaneTimestamp(fixed, now)) fixed = now;
+      msg.timestamp = fixed;
+      sane[j] = true;
+      changed++;
+    }
+
+    // 不在这里强行保证单调：合并归档时数组可能还没排序，
+    // 按当前位置硬改会把本来正确、只是顺序靠后的旧消息时间改坏。
+    // 调用方会在归一化之后统一按 timestamp 排序。
   });
+
   (Array.isArray(contacts) ? contacts : []).forEach(function (c) {
     if (!c || typeof c !== 'object') return;
     var ms = _timestampMs(c.lastTime);
-    if (ms === null) ms = 0;
+    if (ms === null || !_isSaneTimestamp(ms, now)) ms = 0;
     var arr = messagesByContact[c.id];
     var max = 0;
     if (Array.isArray(arr)) {
       arr.forEach(function (m) {
-        if (m && typeof m.timestamp === 'number' && m.timestamp > max) max = m.timestamp;
+        var t = m && _timestampMs(m.timestamp);
+        if (_isSaneTimestamp(t, now) && t > max) max = t;
       });
     }
     if (max > ms) ms = max;

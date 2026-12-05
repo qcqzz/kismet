@@ -172,6 +172,7 @@ var AutoBackup = (function () {
           }
           offset += bin.length;
           if (res && res.eof) { resolve(parts.join('')); return; }
+          if (!bin) { reject(new Error('读取备份中断，请重试')); return; }
           step();
         }).catch(reject);
       }
@@ -186,6 +187,128 @@ var AutoBackup = (function () {
       try { data = JSON.parse(text); } catch (e) { throw new Error('自动备份内容损坏'); }
       if (!data || data.app !== 'zikka-chuanxun') throw new Error('不是有效的 𝓚𝓲𝓼𝓶𝓮𝓽 备份');
       return data;
+    });
+  }
+
+  // ---------- 从自动备份里找回图片库缺失的图片 ----------
+  // 备份 JSON 里的图片是内联 dataURL（没有 id），而图片 id 是「内容哈希 + 长度」，
+  // 所以能按 id 反查：只对长度匹配的字符串做哈希，避免把几百 MB 全部重算一遍。
+  function _missingImageIds() {
+    if (typeof ImageStore === 'undefined' || typeof _collectImageRefs !== 'function') {
+      return Promise.resolve([]);
+    }
+    var refs = {};
+    function collect(v) {
+      var set = new Set();
+      try { _collectImageRefs(v, set); } catch (e) { return; }
+      set.forEach(function (id) { refs[id] = 1; });
+    }
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(APP_PREFIX) !== 0) continue;
+        try { collect(JSON.parse(localStorage.getItem(k))); } catch (e) {}
+      }
+    } catch (e) {}
+    var archP = (typeof MessageArchive !== 'undefined' && MessageArchive.loadAll)
+      ? MessageArchive.loadAll().catch(function () { return {}; })
+      : Promise.resolve({});
+    return archP.then(function (arch) {
+      Object.keys(arch || {}).forEach(function (cid) { collect(arch[cid]); });
+      return ImageStore.keys().then(function (keys) {
+        var have = {};
+        (keys || []).forEach(function (id) { have[id] = 1; });
+        return Object.keys(refs).filter(function (id) { return !have[id]; });
+      });
+    });
+  }
+
+  function _walkInlineMedia(node, byLen, found, wanted) {
+    if (typeof node === 'string') {
+      if (node.length <= 256 || !/^data:(image|video|audio)\//i.test(node)) return;
+      if (!byLen[node.length]) return;
+      var id = (typeof _imageRefId === 'function') ? _imageRefId(node) : '';
+      if (id && wanted[id] && !found[id]) found[id] = node;
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (var i = 0; i < node.length; i++) _walkInlineMedia(node[i], byLen, found, wanted);
+      return;
+    }
+    if (node && typeof node === 'object') {
+      for (var k in node) {
+        if (Object.prototype.hasOwnProperty.call(node, k)) {
+          _walkInlineMedia(node[k], byLen, found, wanted);
+        }
+      }
+    }
+  }
+
+  function recoverMissingImages() {
+    if (!supported()) return Promise.resolve({ checked: 0, recovered: 0, remaining: 0 });
+    return _missingImageIds().then(function (missing) {
+      if (!missing.length) return { checked: 0, recovered: 0, remaining: 0 };
+      var wanted = {};
+      var byLen = {};
+      missing.forEach(function (id) {
+        wanted[id] = 1;
+        var pos = id.lastIndexOf('_');
+        var len = parseInt(id.slice(pos + 1), 36);
+        if (len > 0) {
+          if (!byLen[len]) byLen[len] = 1;
+        }
+      });
+
+      return list().then(function (files) {
+        if (!files.length) {
+          return { checked: missing.length, recovered: 0, remaining: missing.length };
+        }
+        var found = {};
+        var index = 0;
+
+        function nextFile() {
+          if (index >= files.length || Object.keys(found).length >= missing.length) return Promise.resolve();
+          var f = files[index++];
+          // 超大备份整包读进内存会拖垮低内存机型；宁可跳过让用户手动恢复。
+          if (Number(f.size) > 300 * 1024 * 1024) return nextFile();
+          return readText(f.path).then(function (text) {
+            var data;
+            try { data = JSON.parse(text); } catch (e) { return nextFile(); }
+            _walkInlineMedia(data, byLen, found, wanted);
+            return nextFile();
+          }).catch(function () { return nextFile(); });
+        }
+
+        return nextFile().then(function () {
+          var ids = Object.keys(found);
+          if (!ids.length) {
+            return { checked: missing.length, recovered: 0, remaining: missing.length };
+          }
+          // 串行写入，避免大图片同时解码占满内存
+          var recovered = 0;
+          var i = 0;
+          function putNext() {
+            if (i >= ids.length) return Promise.resolve();
+            var id = ids[i++];
+            return ImageStore.put(id, found[id]).then(function () {
+              recovered++;
+              delete found[id];
+            }, function () {
+              delete found[id];
+            }).then(putNext);
+          }
+          return putNext().then(function () {
+            return {
+              checked: missing.length,
+              recovered: recovered,
+              remaining: Math.max(0, missing.length - recovered)
+            };
+          });
+        });
+      });
+    }).catch(function (e) {
+      console.warn('[autobackup] 恢复缺失图片失败:', e);
+      return { checked: 0, recovered: 0, remaining: 0 };
     });
   }
 
@@ -204,6 +327,7 @@ var AutoBackup = (function () {
     maybeAuto: maybeAuto,
     readText: readText,
     restore: restore,
+    recoverMissingImages: recoverMissingImages,
     info: info,
     fmtBytes: fmtBytes,
     fmtTime: fmtTime

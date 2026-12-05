@@ -490,10 +490,12 @@ function _scCheckPersist() {
   return navigator.storage.persisted().then(function (ok) {
     if (ok) return { status: 'pass', detail: '已获得持久化存储，系统不会随意清理本地数据' };
     if (native) {
-      return {
-        status: 'info',
-        detail: 'Android WebView 未授予持久化存储；本地数据仍可能被清理，已每天自动备份到应用私有目录'
-      };
+      // Android WebView 基本不会授予持久化标记；数据实际在应用私有目录，
+      // 而且每天有自动备份兜底，这里不再当成异常项反复提醒。
+      var guarded = !!(window.AutoBackup && typeof AutoBackup.supported === 'function' && AutoBackup.supported());
+      return guarded
+        ? { status: 'pass', detail: 'Android 应用私有目录 + 每日自动备份，WebView 未授予持久化标记不影响' }
+        : { status: 'info', detail: 'Android WebView 未授予持久化存储；请在 设置 → 数据与存储 里开启自动备份' };
     }
     return {
       status: 'warn',
@@ -578,7 +580,14 @@ function _scCheckMessages() {
   var orphanThreads = [];
   var allIds = {};
   var idSet = {};
+  var now = Date.now();
   (contacts || []).forEach(function (c) { if (c && c.id) idSet[c.id] = 1; });
+
+  function timeOk(ts) {
+    if (ts === undefined || ts === null || ts === '') return false;
+    var ms = (typeof _timestampMs === 'function') ? _timestampMs(ts) : Number(ts);
+    return typeof ms === 'number' && isFinite(ms) && ms >= 946684800000 && ms <= now + 7 * 86400000;
+  }
 
   Object.keys(messagesByContact || {}).forEach(function (cid) {
     var arr = messagesByContact[cid];
@@ -596,7 +605,7 @@ function _scCheckMessages() {
         else if (!allIds[key]) allIds[key] = cid;
       }
       if (m && m.contactId && m.contactId !== cid) wrongCid++;
-      if (m && m.timestamp !== undefined && m.timestamp !== null && !isFinite(Number(m.timestamp))) badTime++;
+      if (!m || !timeOk(m.timestamp)) badTime++;
     });
   });
 
@@ -688,7 +697,7 @@ function _scCheckImages() {
 
     var issues = [];
     if (missing.length) {
-      issues.push(missing.length + ' 张图片有引用但图片库缺失（会显示“图片已丢失”）');
+      issues.push(missing.length + ' 张图片有引用但图片库缺失（会显示“图片已丢失”），可在数据与存储里点“检查并修复图片”从自动备份找回');
     }
     if (lostCount) {
       issues.push(lostCount + ' 处已是“图片已丢失”占位（旧版本读库失败时写坏的）');
@@ -698,7 +707,7 @@ function _scCheckImages() {
     }
     if (badKeys) issues.push(badKeys + ' 个存档键无法解析，已跳过');
 
-    var status = (missing.length || lostCount) ? 'fail' : (inlineBytes > 512 * 1024 ? 'warn' : (inlineCount ? 'info' : 'pass'));
+    var status = (missing.length || lostCount) ? 'warn' : (inlineBytes > 512 * 1024 ? 'warn' : (inlineCount ? 'info' : 'pass'));
     var detail = '图片引用 ' + Object.keys(refs).length + ' 张 · 图片库 ' + (keys || []).length + ' 张';
     detail += issues.length ? ' · ' + issues.join(' · ') : ' · 引用全部可解析';
     return { status: status, detail: detail };

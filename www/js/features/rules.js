@@ -1902,9 +1902,14 @@ function renderDataPanel() {
     var btn = document.getElementById('dm-repair');
     if (btn) btn.disabled = true;
     toast('正在检查图片…');
-    var p = (typeof Storage !== 'undefined' && Storage.repairImages)
-      ? Storage.repairImages() : Promise.resolve({ total: 0, missing: 0 });
-    p.then(function (stat) {
+    var recP = (typeof AutoBackup !== 'undefined' && typeof AutoBackup.recoverMissingImages === 'function')
+      ? AutoBackup.recoverMissingImages().catch(function () { return null; })
+      : Promise.resolve(null);
+    recP.then(function (rec) {
+      if (rec && rec.recovered) toast('已从自动备份找回 ' + rec.recovered + ' 张图片');
+      return (typeof Storage !== 'undefined' && Storage.repairImages)
+        ? Storage.repairImages() : Promise.resolve({ total: 0, missing: 0 });
+    }).then(function (stat) {
       if (btn) btn.disabled = false;
       _dmRefresh();
       if (stat && stat.missing) toast('仍有 ' + stat.missing + ' 张图片在图片库里找不到，可尝试从备份恢复');
