@@ -564,6 +564,34 @@ function _hydrateImageRefs(node, map) {
   return node;
 }
 
+function _isStoredImageValue(s) {
+  return typeof s === 'string' && /^(data:(image|video|audio)\/|https?:|blob:)/i.test(s);
+}
+
+// settings / homeProfile 在 loadAllData() 里是用 Object.assign 复制出来的新对象，
+// 启动时 _hydrateImageRefs 只把 Storage 缓存里的那一份（对象原地修改）换成了 dataURL。
+// 不同步回全局变量的话：界面拿到的还是 idbimg://（背景 / 头像显示不回来），
+// 紧接着的 saveData() 还会把这些引用原样写回去甚至写成空串，图片就永久丢了。
+function _syncHydratedGlobals() {
+  var cache = Storage._cache || {};
+  try {
+    if (typeof settings !== 'undefined' && settings && cache.settings && cache.settings !== settings) {
+      Object.keys(cache.settings).forEach(function (k) {
+        var v = cache.settings[k];
+        if (_isStoredImageValue(v) && settings[k] !== v) settings[k] = v;
+      });
+    }
+  } catch (e) {}
+  try {
+    if (typeof homeProfile !== 'undefined' && homeProfile && cache.homeProfile && cache.homeProfile !== homeProfile) {
+      Object.keys(cache.homeProfile).forEach(function (k) {
+        var v = cache.homeProfile[k];
+        if (_isStoredImageValue(v) && homeProfile[k] !== v) homeProfile[k] = v;
+      });
+    }
+  } catch (e) {}
+}
+
 function hydrateAllImages() {
   var keys = [];
   try {
@@ -597,6 +625,7 @@ function hydrateAllImages() {
         try { window[key] = after; } catch (e) {}
       }
     });
+    _syncHydratedGlobals();
     return { total: ids.length, missing: missing };
   }
 
@@ -1228,8 +1257,12 @@ function loadAllData() {
   homeProfile = Object.assign({}, DEFAULT_HOME, Storage.get('homeProfile') || {});
   // 用户头像和梦角同源：现在只认上传的图片。老存档里的默认 emoji 在这里清掉，
   // 渲染时 myAvatar() 自然落到灰色人形占位图。只改内存，随下次 saveData() 落盘。
+  // 注意：idbimg:// 引用和「已丢失」占位图也是有效存档，必须留着等图片库恢复；
+  // 以前这里把它们一并清空，下次 saveData 就把引用写成空串，头像再也找不回来。
   if (homeProfile.avatar && typeof isImageSrc === 'function' && !isImageSrc(homeProfile.avatar)) {
-    homeProfile.avatar = '';
+    var _avatarRef = homeProfile.avatar.indexOf(IMG_REF_PREFIX) === 0;
+    var _avatarLost = (typeof _lostImageId === 'function') && _lostImageId(homeProfile.avatar);
+    if (!_avatarRef && !_avatarLost) homeProfile.avatar = '';
   }
   anniversaries = Array.isArray(Storage.get('anniversaries')) ? Storage.get('anniversaries') : [];
   musicTracks = Array.isArray(Storage.get('musicTracks')) && Storage.get('musicTracks').length
