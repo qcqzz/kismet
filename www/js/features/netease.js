@@ -52,7 +52,7 @@
     return null;
   }
 
-  function available() { return !!nativeHttp(); }
+  function available() { return !!(nativeCookiePlugin() || nativeHttp()); }
 
   function headerGet(headers, name) {
     if (!headers) return '';
@@ -183,6 +183,8 @@
         })).then(function (res) {
           if (res && res.setCookie) absorbCookies(res.setCookie);
           absorbCookies(headerGet(res && res.headers, 'set-cookie'));
+          // 原生层请求结束后直接回读 CookieJar，防止某些机型丢 Set-Cookie
+          if (res && (res.jarCookie || res.cookie)) absorbCookies(res.jarCookie || res.cookie);
           var data = res && res.data;
           if (typeof data === 'string') {
             try { data = JSON.parse(data); } catch (e) { data = null; }
@@ -224,6 +226,20 @@
   }
 
   function httpPost(path, body) { return httpRequest('POST', path, body); }
+
+  // 明文表单接口：不加密、不校验 csrf。当前网易云网页版扫码登录走这套更稳，
+  // 加密接口只作为兜底。
+  function formBody(obj) {
+    var parts = [];
+    var src = obj || {};
+    for (var k in src) {
+      if (!Object.prototype.hasOwnProperty.call(src, k)) continue;
+      if (src[k] == null) continue;
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(src[k]));
+    }
+    return parts.join('&');
+  }
+  function plainPost(path, data) { return httpRequest('POST', path, formBody(data)); }
 
   // ---------- weapi 加密 ----------
   var SECRET_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -298,13 +314,29 @@
   }
 
   // ---------- 登录 ----------
+  function qrFrom(d) {
+    if (d && d.code === 200 && d.unikey) {
+      return { key: d.unikey, url: 'https://music.163.com/login?codekey=' + d.unikey };
+    }
+    return null;
+  }
+
   function startQr() {
-    return api('/weapi/login/qrcode/unikey', { type: 1 }).then(function (d) {
-      if (!d || d.code !== 200 || !d.unikey) throw new Error('unikey failed');
-      return {
-        key: d.unikey,
-        url: 'https://music.163.com/login?codekey=' + d.unikey
-      };
+    // 网易云网页版现在用 type: 3（PC 扫码），明文接口优先，失败再用加密接口
+    return plainPost('/api/login/qrcode/unikey', { type: 3 }).then(function (d) {
+      var r = qrFrom(d);
+      if (r) return r;
+      return api('/weapi/login/qrcode/unikey', { type: 3 }).then(function (d2) {
+        var r2 = qrFrom(d2);
+        if (r2) return r2;
+        throw new Error('unikey failed');
+      });
+    }).catch(function () {
+      return api('/weapi/login/qrcode/unikey', { type: 1 }).then(function (d3) {
+        var r3 = qrFrom(d3);
+        if (r3) return r3;
+        throw new Error('unikey failed');
+      });
     });
   }
 
@@ -317,7 +349,7 @@
   }
 
   function pollQrOnce(key) {
-    return api('/weapi/login/qrcode/client/login', { key: key, type: 1 }).then(function (d) {
+    function handle(d) {
       absorbCookieField(d);
       var code = d && d.code;
       _lastPollCode = (typeof code === 'number') ? code : null;
@@ -325,7 +357,15 @@
       if (code === 802) return 'scanned';
       if (code === 800) return 'expired';
       return 'waiting';
-    });
+    }
+    return plainPost('/api/login/qrcode/client/login', { key: key, type: 3 })
+      .then(handle)
+      .catch(function () {
+        return api('/weapi/login/qrcode/client/login', { key: key, type: 3 }).then(handle);
+      })
+      .catch(function () {
+        return api('/weapi/login/qrcode/client/login', { key: key, type: 1 }).then(handle);
+      });
   }
 
   function pollQr(key) {
@@ -426,11 +466,19 @@
     function attempt(n) {
       return fetchProfilePlain().then(function (acc) {
         if (acc) { setSession(true); return acc; }
-        if (n <= 1) return null;
-        return delay(900).then(function () { return attempt(n - 1); });
+        // 明文接口偶尔不认，再用加密接口试一次
+        return fetchProfile().then(function (acc2) {
+          if (acc2) { setSession(true); return acc2; }
+          if (n <= 1) return null;
+          return delay(900).then(function () { return attempt(n - 1); });
+        });
       });
     }
-    return absorbFromCookieJar().then(function () { return attempt(left); });
+    return absorbFromCookieJar().then(function () {
+      // 只要 CookieJar 里已经有 MUSIC_U，就先认登录；昵称头像可以稍后补
+      if (_cookies.MUSIC_U) setSession(true);
+      return attempt(left);
+    });
   }
 
   function syncProfile(tries, force) {
@@ -478,8 +526,10 @@
     var p = nativeCookiePlugin();
     var out = {
       plugin: !!p,
+      available: available(),
       canRequest: !!(p && typeof p.request === 'function'),
       canSet: !!(p && typeof p.set === 'function'),
+      canWebLogin: !!(p && typeof p.openLogin === 'function'),
       hasMusicU: !!_cookies.MUSIC_U,
       cookieLength: cookieHeader().length,
       session: _session,
@@ -497,6 +547,25 @@
       });
     }
     return Promise.resolve(out);
+  }
+
+  // 备用登录：在 APP 内打开网易云官方网页登录，登录成功后会写入同一个 CookieJar。
+  // 扫码接口抽风（拿不到 MUSIC_U）时用这个几乎一定能登上。
+  function webLogin() {
+    var p = nativeCookiePlugin();
+    if (!p || typeof p.openLogin !== 'function') {
+      return Promise.reject(new Error('当前版本不支持网页登录'));
+    }
+    return Promise.resolve(p.openLogin({ url: base() })).then(function (res) {
+      if (res && (res.cookie || res.jarCookie)) absorbCookies(res.cookie || res.jarCookie);
+      return absorbFromCookieJar();
+    }).then(function () {
+      if (_cookies.MUSIC_U) setSession(true);
+      return verifyLogin(2);
+    }).then(function (acc) {
+      if (_cookies.MUSIC_U) setSession(true);
+      return acc || (_cookies.MUSIC_U ? { nickname: '', avatar: '', userId: '', vipType: 0 } : null);
+    });
   }
 
   function logout() {
@@ -517,7 +586,10 @@
 
   function pickUrl(d) {
     var item = d && d.data && d.data[0];
-    return (item && item.url) || '';
+    if (!item || !item.url) return '';
+    // freeTrialInfo 表示只有 30 秒试听片段；宁可交给完整音源，也不要播一半就停
+    if (item.freeTrialInfo) return '';
+    return item.url;
   }
 
   function songUrl(id) {
@@ -559,6 +631,7 @@
     startQr: startQr,
     pollQr: pollQr,
     verifyLogin: verifyLogin,
+    webLogin: webLogin,
     diagnose: diagnose,
     fetchProfile: fetchProfile,
     syncProfile: syncProfile,

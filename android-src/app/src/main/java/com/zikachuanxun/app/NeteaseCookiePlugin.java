@@ -1,7 +1,16 @@
 package com.zikachuanxun.app;
 
+import android.app.Activity;
+import android.app.Dialog;
 import android.text.TextUtils;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.webkit.CookieManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.LinearLayout;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -115,6 +124,104 @@ public class NeteaseCookiePlugin extends Plugin {
     }
 
     /**
+     * 备用登录：在 APP 内打开网易云官方网页登录。
+     * 页面和游戏共用一个 WebView CookieManager，登录成功后可立即读到 MUSIC_U。
+     */
+    @PluginMethod
+    public void openLogin(PluginCall call) {
+        final String startUrl = call.getString("url", "https://music.163.com");
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("no activity");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            final boolean[] done = { false };
+            final Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+            final CookieManager cm = CookieManager.getInstance();
+            final WebView web = new WebView(activity);
+
+            final Runnable collect = () -> {
+                if (done[0]) return;
+                done[0] = true;
+                String cookie = "";
+                try {
+                    String c = cm.getCookie("https://music.163.com");
+                    if (c != null) cookie = c;
+                } catch (Exception ignored) {}
+                if (dialog.isShowing()) {
+                    try { dialog.dismiss(); } catch (Exception ignored) {}
+                }
+                JSObject ret = new JSObject();
+                ret.put("cookie", cookie);
+                ret.put("hasMusicU", cookie.contains("MUSIC_U="));
+                call.resolve(ret);
+            };
+
+            try {
+                cm.setAcceptCookie(true);
+                cm.setAcceptThirdPartyCookies(web, true);
+                WebSettings ws = web.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setUseWideViewPort(true);
+                ws.setLoadWithOverviewMode(true);
+                ws.setUserAgentString(
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                );
+
+                web.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onPageFinished(WebView view, String url) {
+                        try {
+                            String c = cm.getCookie("https://music.163.com");
+                            if (c != null && c.contains("MUSIC_U=")) collect.run();
+                        } catch (Exception ignored) {}
+                    }
+                });
+
+                Button closeBtn = new Button(activity);
+                closeBtn.setText("完成 / 关闭");
+                closeBtn.setOnClickListener(v -> collect.run());
+
+                LinearLayout root = new LinearLayout(activity);
+                root.setOrientation(LinearLayout.VERTICAL);
+                root.addView(closeBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                root.addView(web, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+                dialog.setContentView(root);
+                dialog.setOnDismissListener(d -> {
+                    if (!done[0]) {
+                        done[0] = true;
+                        String cookie = "";
+                        try {
+                            String c = cm.getCookie("https://music.163.com");
+                            if (c != null) cookie = c;
+                        } catch (Exception ignored) {}
+                        JSObject ret = new JSObject();
+                        ret.put("cookie", cookie);
+                        ret.put("hasMusicU", cookie.contains("MUSIC_U="));
+                        call.resolve(ret);
+                    }
+                    try { web.destroy(); } catch (Exception ignored) {}
+                });
+                dialog.show();
+                Window win = dialog.getWindow();
+                if (win != null) {
+                    win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                }
+                web.loadUrl(startUrl + "/#/login");
+            } catch (Exception e) {
+                try { dialog.dismiss(); } catch (Exception ignored) {}
+                call.reject("openLogin failed: " + e.getMessage(), e);
+            }
+        });
+    }
+
+    /**
      * 原生请求通道：显式读写 Cookie，返回 setCookie 数组。
      * 只给网易云用，避免依赖 CapacitorHttp 在部分机型上的 Cookie 行为。
      */
@@ -187,6 +294,13 @@ public class NeteaseCookiePlugin extends Plugin {
                 }
                 try { cm.flush(); } catch (Exception ignored) {}
 
+                // 请求结束后回读 CookieJar，部分机型不会把 HttpOnly 的 MUSIC_U 暴露在响应头里
+                String jarCookie = "";
+                try {
+                    String jc = cm.getCookie(url);
+                    if (jc != null) jarCookie = jc;
+                } catch (Exception ignored) {}
+
                 InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
                 String body = readAll(is, conn.getContentEncoding());
 
@@ -200,6 +314,7 @@ public class NeteaseCookiePlugin extends Plugin {
                 ret.put("status", status);
                 ret.put("headers", outHeaders);
                 ret.put("setCookie", new JSArray(setCookies));
+                ret.put("jarCookie", jarCookie);
                 ret.put("data", body);
                 call.resolve(ret);
             } catch (Exception e) {

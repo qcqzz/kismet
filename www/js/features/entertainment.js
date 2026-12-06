@@ -746,32 +746,18 @@
     var id = song.neteaseId;
     var hit = _nmCache[id];
     if (hit && Date.now() - hit.ts < 10 * 60 * 1000) return Promise.resolve(hit.url);
-    function ask(br, round) {
-      var url = 'https://music-api.gdstudio.xyz/api.php?types=url&source=netease&id=' +
-        encodeURIComponent(id) + '&br=' + br + '&r=' + Math.random();
-      return nmJson(url).then(function (d) {
-        return (d && typeof d.url === 'string' && /^https?:/i.test(d.url)) ? d.url : '';
-      }).catch(function () {
-        return round > 0 ? ask(br, round - 1) : '';
-      });
-    }
     function remember(u) {
       if (u) _nmCache[id] = { url: u, ts: Date.now() };
       return u;
     }
-    // 登录了网易云账号就先走账号接口，能播会员歌，音质也更高
+    // 登录了网易云账号就先走账号接口，能播会员歌，音质也更高；
+    // 没登录或账号没有权益时，交给下面的完整音源镜像（NM_URL_APIS）。
     var N = window.NeteaseAccount;
     var nmLogged = !!(N && ((N.loggedIn && N.loggedIn()) || (N.cookie && N.cookie())));
     var fromAccount = nmLogged
       ? N.songUrl(id).catch(function () { return ''; })
       : Promise.resolve('');
-    return fromAccount.then(function (u) {
-      if (u) return remember(u);
-      // 320 拿不到就退 128，两档都重试一次，尽量避开接口偶发 503
-      return ask(320, 1).then(function (u2) {
-        return u2 || ask(128, 0);
-      }).then(remember);
-    });
+    return fromAccount.then(remember);
   }
 
   function playSourceAt(song, list, idx, seq) {
@@ -863,9 +849,10 @@
 
   // ---------- 添加歌曲（本地文件 / 网易云链接） ----------
   var NM_URL_APIS = [
+    'https://api.qijieya.cn/meting/?server=netease&type=url&id=',
     'https://api.injahow.cn/meting/?server=netease&type=url&id=',
-    'https://music.3e0.cn/?server=netease&type=url&id=',
-    'https://meting.jmstrand.cn/?type=url&id='
+    'https://meting.jmstrand.cn/?type=url&id=',
+    'https://music.3e0.cn/?server=netease&type=url&id='
   ];
 
   function nmParse(input) {
@@ -1351,6 +1338,7 @@
         '<div class="app-actions">' +
           '<button class="app-btn" data-nmq="close">关闭</button>' +
           '<button class="app-btn" data-nmq="diag">诊断</button>' +
+          '<button class="app-btn" data-nmq="web">网页登录</button>' +
           '<button class="app-btn primary" data-nmq="refresh">刷新二维码</button>' +
         '</div>' +
       '</div>';
@@ -1406,21 +1394,25 @@
                 : N.syncProfile(4, true);
               verify.then(function (acc) {
                 var logged = !!(acc || (N.loggedIn && N.loggedIn()));
-                close();
                 refreshNmAccount();
-                if (acc && acc.nickname) toastMsg('已登录：' + acc.nickname);
-                else if (logged) toastMsg('已登录，账号资料稍后自动同步');
-                else {
+                if (!logged) {
+                  stop();
+                  tipEl.textContent = '登录未完成：没拿到登录凭证，可点「诊断」或改用「网页登录」';
                   if (typeof N.diagnose === 'function') {
                     N.diagnose().then(function (d) {
                       try { console.warn('[netease] login failed', d); } catch (e) {}
                     }).catch(function () {});
                   }
-                  toastMsg('登录未完成（未拿到登录凭证），请点诊断查看');
+                  toastMsg('登录未完成，请点诊断或网页登录');
+                  return;
                 }
-              }).catch(function () {
                 close();
+                if (acc && acc.nickname) toastMsg('已登录：' + acc.nickname);
+                else toastMsg('已登录，账号资料稍后自动同步');
+              }).catch(function () {
                 refreshNmAccount();
+                stop();
+                tipEl.textContent = '登录未完成，请重试或改用「网页登录」';
                 toastMsg('登录未完成，请重新扫码');
               });
             }
@@ -1439,6 +1431,27 @@
       if (!b) return;
       if (b.getAttribute('data-nmq') === 'close') { close(); return; }
       if (b.getAttribute('data-nmq') === 'refresh') { load(); return; }
+      if (b.getAttribute('data-nmq') === 'web') {
+        if (typeof N.webLogin !== 'function') { tipEl.textContent = '当前版本不支持网页登录'; return; }
+        stop();
+        tipEl.textContent = '已打开网易云登录页，登录成功后会自动返回…';
+        N.webLogin().then(function (acc) {
+          var logged = !!(acc || (N.loggedIn && N.loggedIn()));
+          refreshNmAccount();
+          if (!logged) {
+            tipEl.textContent = '网页登录未完成，可以重试或改用扫码';
+            load();
+            return;
+          }
+          close();
+          if (acc && acc.nickname) toastMsg('已登录：' + acc.nickname);
+          else toastMsg('已登录，账号资料稍后自动同步');
+        }).catch(function (err) {
+          tipEl.textContent = '网页登录失败：' + ((err && err.message) || err);
+          load();
+        });
+        return;
+      }
       if (b.getAttribute('data-nmq') === 'diag') {
         if (typeof N.diagnose !== 'function') { tipEl.textContent = '当前版本不支持诊断'; return; }
         tipEl.textContent = '正在诊断…';
