@@ -224,12 +224,10 @@
         try {
             var raw = Storage.get(recordsKey());
             var data = (raw && typeof raw === 'object') ? raw : {};
-            if (!data.gomoku) data.gomoku = [];
-            if (!data.go) data.go = [];
-            if (!data['2048']) data['2048'] = [];
-            if (!data.guessnum) data.guessnum = [];
-            if (!data.memory) data.memory = [];
-            if (!data.reversi) data.reversi = [];
+            var keys = ['gomoku', 'go', '2048', 'guessnum', 'memory', 'reversi'];
+            for (var i = 0; i < keys.length; i++) {
+                if (!Array.isArray(data[keys[i]])) data[keys[i]] = [];
+            }
             return data;
         } catch (e) { return { gomoku: [], go: [], '2048': [], guessnum: [], memory: [], reversi: [] }; }
     }
@@ -510,6 +508,7 @@
     // ── 主界面渲染 ─────────────────────────
     function openGame(game) {
         injectStyle();
+        clearAi();
         var view = document.getElementById('view-games');
         if (view) view.classList.add('games-playing');
         newSession(game);
@@ -556,7 +555,7 @@
             +     (state.game === 'reversi' ? rvScoreHTML() : '')
             +     '<div class="gs-board-wrap" id="gs-board-wrap">'
             +       '<canvas id="gs-board"></canvas>'
-            +      (state.started && !state.sessionOver ? '<div class="gs-hint">' + (state.turn === 'user' ? '轮到' + esc(myName()) + '落子' : esc(dream) + '思考中…') + '</div>' : '')
+            +      (state.started && !state.sessionOver && !state.draw ? '<div class="gs-hint">' + (state.turn === 'user' ? '轮到' + esc(myName()) + '落子' : esc(dream) + '思考中…') + '</div>' : '')
             +     '</div>'
             +     statusHTML()
             +     heartsHTML(dream, you)
@@ -598,7 +597,7 @@
             + '</div>';
     }
     function statusHTML() {
-        if (state.sessionOver) return '';
+        if (state.sessionOver || state.draw) return '';
         return '<div class="gs-status" id="gs-status">' + (state.started ? (state.turn === 'user' ? '🙂 轮到' + esc(myName()) + '落子' : '🤖 ' + esc(partnerName()) + '回合') : '点击「开始」开始游戏') + '</div>';
     }
     function heartsHTML(dream, you) {
@@ -608,6 +607,11 @@
             + '</div>';
     }
     function resultHTML() {
+        // 平局不算整局结束（不扣心），单独展示结果与「继续下一轮」
+        if (state.draw && state.result && state.result.winner === 'draw') {
+            return '<div class="gs-result">平局！双方都不扣心'
+                + ' <button class="gs-resbtn" onclick="window._goDrawNext()">再来一局</button></div>';
+        }
         if (!state.sessionOver || !state.result) return '';
         if (state.game === '2048') {
             return '<div class="g2-result">本局得分 <b>' + (state.result.score || 0) + '</b>'
@@ -617,7 +621,15 @@
         return '<div class="gs-result">' + w + ' 获胜！'
             + ' <button class="gs-resbtn" onclick="window._goRestart(this)">再来一局</button></div>';
     }
-    global._goRestart = function () { if (!state) return; newSession(state.game); renderScreen(); };
+    global._goRestart = function () { if (!state) return; clearAi(); newSession(state.game); renderScreen(); };
+    // 平局后继续下一轮：保留双方爱心与已用次数，不重新开一整局
+    global._goDrawNext = function () {
+        if (!state) return;
+        state.draw = false;
+        state.result = null;
+        state.over = false;
+        beginRound('user');
+    };
 
     function histPanelHTML() {
         var m = GAME_META[state.game];
@@ -632,7 +644,7 @@
     }
     function recordHTML(r) {
         if (state.game === '2048') return recordHTML2048(r);
-        var who = r.winner === 'user' ? myName() + ' 获胜' : partnerName() + ' 获胜';
+        var who = r.winner === 'draw' ? '平局' : (r.winner === 'user' ? myName() + ' 获胜' : partnerName() + ' 获胜');
         if (r.uPairs != null) who += ' · ' + r.uPairs + ':' + r.dPairs;
         if (r.uScore != null) who += ' · ' + r.uScore + ':' + r.dScore;
         return '<div class="gs-rec">'
@@ -701,6 +713,8 @@
         if (state.game === 'reversi') {
             state.over = false;
             state.sessionOver = false;
+            state.draw = false;
+            state.result = null;
             state.started = true;
             state.board = emptyBoard(8);
             state.board[3][3] = USER; state.board[4][4] = USER;
@@ -713,6 +727,9 @@
             return;
         }
         state.over = false;
+        state.sessionOver = false;
+        state.draw = false;
+        state.result = null;
         state.started = true;
         state.board = emptyBoard(state.n);
         state.lastMove = null;
@@ -727,8 +744,8 @@
     }
     global._goStart = function () {
         if (!state || state.sessionOver || state.started) return;
-        // 整局首轮：随机决定谁先落子
-        beginRound(Math.random() < 0.5 ? 'user' : 'dream');
+        // 围棋固定用户执黑先行；其他棋类随机决定谁先落子
+        beginRound(state.game === 'go' ? 'user' : (Math.random() < 0.5 ? 'user' : 'dream'));
     };
     global._goCoquettish = function () {
         if (!state) return;
@@ -746,7 +763,7 @@
     };
     global._goCheat = function () {
         if (!state) return;
-        if (state.sessionOver || !state.started) { notify('游戏进行中才能悔棋'); return; }
+        if (state.sessionOver || state.draw || !state.started) { notify('游戏进行中才能悔棋'); return; }
         if (state.cheUsed >= 5) { notify('本局耍赖次数已用完（最多5次）'); return; }
         if (state.userUndo.length === 0) { notify('还没有可悔的棋'); return; }
         var ok = Math.random() < 0.5;
@@ -799,10 +816,8 @@
         var win = state.game === 'gomoku' && checkWin(r, c, USER);
         if (win) { afterRound('', true); }
         else if (boardFull() && state.game === 'gomoku') {
-            // 五子棋盘满且无五连 → 平局收场，不走 AI（否则 aiGomoku 会因 cand 为空崩溃死锁）
-            state.over = true;
-            notify('棋盘已满，本局平局');
-            renderScreen();
+            // 五子棋盘满且无五连 → 平局收场，不走 AI
+            endDraw('棋盘已满，本局平局');
         }
         else if (boardFull() && state.game === 'go') { scoreGo(); }
         else { state.turn = 'dream'; refresh(); scheduleAi(); }
@@ -816,6 +831,12 @@
             aiTimer = null;
             if (!state || state.sessionOver || state.over || state.turn !== 'dream') return;
             var mv = state.game === 'gomoku' ? aiGomoku() : aiGo();
+            if (!mv) {
+                // 满盘且没有任何候选点：五子棋判平局；围棋理论上不会出现
+                if (state.game === 'gomoku' && boardFull()) endDraw('棋盘已满，本局平局');
+                else { state.turn = 'user'; refresh(); }
+                return;
+            }
             if (mv === 'pass') { passRound('dream'); return; }
             else {
                 state.board = mv.board;
@@ -830,6 +851,7 @@
                 // 完成一个回合 → 轮到用户
                 var win = state.game === 'gomoku' && checkWin(mv.r, mv.c, DREAM);
                 if (win) afterRound('', false);
+                else if (boardFull() && state.game === 'gomoku') endDraw('棋盘已满，本局平局');
                 else if (boardFull() && state.game === 'go') scoreGo();
                 else { state.turn = 'user'; refresh(); }
             }
@@ -849,7 +871,7 @@
     }
     // 玩家主动让手（仅围棋）
     global._goPass = function () {
-        if (!state || state.sessionOver || !state.started || state.game !== 'go' || state.turn !== 'user') return;
+        if (!state || state.sessionOver || state.draw || state.over || !state.started || state.game !== 'go' || state.turn !== 'user') return;
         passRound('user');
     };
 
@@ -1236,8 +1258,7 @@
         var s = revCount(state.board);
         state.revScore = { u: s.u, d: s.d };
         if (s.u === s.d) {
-            notify('黑白棋 ' + s.u + ' : ' + s.d + ' 平手，再来一局');
-            beginRound('user');
+            endDraw('黑白棋 ' + s.u + ' : ' + s.d + '，平局');
             return;
         }
         resolveHearts(s.u > s.d, '黑白棋 ' + myName() + ' ' + s.u + ' : ' + s.d + ' ' + partnerName());
@@ -1692,8 +1713,25 @@
         } else {
             if (userWon !== undefined) notify((detail ? detail + '，' : '') + (userWon ? myName() : partnerName()) + ' 赢了这一局');
             // 非终局：自动开启下一轮，且上一轮输家先手（本局已碎一颗心）
-            beginRound(userWon ? 'dream' : 'user');
+            // 围棋例外：用户固定执黑先行，保证贴目与先后手一致
+            beginRound(state.game === 'go' ? 'user' : (userWon ? 'dream' : 'user'));
         }
+    }
+
+    // 平局：算一轮、不扣心、写入历史，等玩家点「再来一局」继续
+    function endDraw(msg) {
+        clearAi();
+        state.over = true;
+        state.draw = true;
+        state.turn = 'user';
+        state.result = {
+            winner: 'draw',
+            dBroken: brokenCount(state.dreamHearts),
+            uBroken: brokenCount(state.userHearts)
+        };
+        recordGame(state.game, state.result);
+        notify(msg || '本局平局');
+        renderScreen();
     }
 
     function recordGame(game, result) {
@@ -1829,6 +1867,7 @@
                 // 若我方可在本手成五，直接落子致胜
                 if (dream >= 5) { bestV = 1e12; best = cand.length; }
                 var v = dream * 100 + user * 74;   // 攻守并重，稍偏防守
+                if (user >= 5) v += 6000;          // 玩家下一手就能成五：必须优先堵
                 if (user >= 4) v += 420;           // 必须堵住对方的活四/冲四
                 if (dream >= 4) v += 680;          // 我方冲四/活四，制造必胜
                 if (user >= 3) v += 120;           // 对方活三/冲三也尽早防备
@@ -1840,6 +1879,7 @@
                 cand.push({ v: v, r: r, c: c });
             }
         }
+        if (!cand.length) return null;   // 棋盘已满：交给调用方判平局，避免 mv.r 崩溃
         var mv, nb;
         if (state.dreamMercy && Math.random() < 0.6) {
             // 让着用户：随机落子，不刻意赌/堵，整体变弱
@@ -1872,6 +1912,7 @@
     }
     function simulateMove(r, c, color) {
         var n = state.n, board = cloneBoard(state.board), pris = state.prisoners.slice();
+        if (board[r][c]) return null;   // 防直接调用时覆盖已有棋子
         board[r][c] = color;
         var captured = false;
         for (var d = 0; d < ADJ.length; d++) {
@@ -1881,7 +1922,7 @@
             var gi = groupInfo(board, n, nr, nc);
             if (gi.libs === 0) {
                 for (var i = 0; i < gi.stones.length; i++) { board[gi.stones[i][0]][gi.stones[i][1]] = 0; }
-                pris[opp === USER ? 0 : 1]++;
+                pris[opp === USER ? 0 : 1] += gi.stones.length;   // 按子计数，不是按组
                 captured = true;
             }
         }
@@ -1990,7 +2031,7 @@
     function scoreGo() {
         state.over = true;
         var n = state.n, b = state.board;
-        var black = 0, white = 0;
+        var black = 0, white = 0, neutral = 0;
         // 领地：对每个空格做 flood，得到连通区域，统计仅被单色包围
         var seen = {};
         for (var r = 0; r < n; r++) {
@@ -2009,19 +2050,19 @@
                     }
                 }
                 var owner = borders[1] && !borders[2] ? 1 : (borders[2] && !borders[1] ? 2 : 0);
-                if (owner) { if (owner === 1) black += region.length; else white += region.length; }
+                if (owner === 1) black += region.length;
+                else if (owner === 2) white += region.length;
+                else neutral += region.length;
             }
         }
-        // 子数
+        // 中国规则面积计分：只算「活子 + 领地」，提掉的子已不在盘上，不再另加提子数
         for (var rr = 0; rr < n; rr++) for (var cc = 0; cc < n; cc++) { if (b[rr][cc] === 1) black++; else if (b[rr][cc] === 2) white++; }
-        // 提子算到对方地盘：黑被提(prisoners[0])计入白方，白被提(prisoners[1])计入黑方
-        black += state.prisoners[1]; white += state.prisoners[0];
-        // 中国规则数子法：黑贴 3.75 子。全盘 n*n 点，过半= n*n/2，黑骨需 > n*n/2 + 3.75 方胜。
+        // 黑贴 3.75 子 = 7.5 分：黑需领先超过 2*komi 才算胜，中立点不偏向任何一方
         var komi = 3.75;
-        var total = n * n;
-        var blackWon = black > total / 2 + komi;
+        var blackWon = black > white + komi * 2;
         var userWon = blackWon;
-        notify('围棋结算：' + myName() + '(黑) ' + black + ' : ' + white + ' ' + partnerName() + '（黑贴 ' + komi + ' 子）');
+        notify('围棋结算（面积计分）：' + myName() + '(黑) ' + black + ' : ' + white + ' ' + partnerName()
+            + '（黑贴 ' + komi + ' 子' + (neutral ? '，中立 ' + neutral + ' 点' : '') + '）');
         resolveHearts(userWon);
         renderScreen();
     }
@@ -2069,6 +2110,7 @@
 
     function renderGrid() {
         injectStyle();
+        clearAi();
         var view = document.getElementById('view-games');
         if (view) view.classList.remove('games-playing');
         state = null;
@@ -2209,11 +2251,19 @@
             bind();
             // 存档里的梦角被删掉时，回落到首页梦角
             var c = gameContact();
-            if (c && c.id !== _gcid) {
+            var switched = !!(c && c.id !== _gcid);
+            if (switched) {
                 _gcid = c.id;
                 Storage.set(KEY_CID, _gcid);
             }
             renderSwitch();
+            // 对局进行中切页再回来：保留棋盘，不要把人踢回九宫格
+            if (state && !switched) {
+                var view = document.getElementById('view-games');
+                if (view) view.classList.add('games-playing');
+                renderScreen();
+                return;
+            }
             renderGrid();
         },
         render: renderGrid,
