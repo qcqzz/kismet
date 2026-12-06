@@ -1296,6 +1296,34 @@ function _normalizeTimestamps() {
   return changed;
 }
 
+// 字卡条目统一成字符串：早期版本/坏备份可能把对象、数字混进字卡池，
+// 这类条目在列表里会显示成 [object Object]，按文本匹配也删不掉。
+// 读取时先转成可显示的文本，空条目直接丢弃；下次 saveData 落盘时存档自然修复。
+function _cardTextOf(raw) {
+  if (raw == null) return '';
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  if (typeof raw === 'object') {
+    if (typeof raw.text === 'string') return raw.text;
+    if (typeof raw.value === 'string') return raw.value;
+    if (typeof raw.name === 'string') return raw.name;
+    try {
+      var s = JSON.stringify(raw);
+      return s === '{}' ? '' : s;
+    } catch (e) { return ''; }
+  }
+  return String(raw);
+}
+function _normalizeCardPool(list) {
+  if (!Array.isArray(list)) return [];
+  var out = [];
+  list.forEach(function (raw) {
+    var t = _cardTextOf(raw).trim();
+    if (t) out.push(t);
+  });
+  return out;
+}
+
 function loadAllData() {
   var savedSettings = Storage.get('settings');
   var savedContacts = Storage.get('contacts');
@@ -1392,11 +1420,14 @@ function loadAllData() {
 
   // 基础字卡库（全员可用）：基础 + 自定义（自定义单独存，便于增删）
   var customReplies = Storage.get('customReplies');
-  replyPool = BUILTIN_REPLIES.concat(Array.isArray(customReplies) ? customReplies : []);
+  replyPool = BUILTIN_REPLIES.concat(_normalizeCardPool(customReplies));
 
   // 专属字卡库分区 { contactId: [...] }——每个梦角建号时同步生成
   var savedPools = Storage.get('contactReplyPools');
   contactReplyPools = (savedPools && typeof savedPools === 'object') ? savedPools : {};
+  Object.keys(contactReplyPools).forEach(function (cid) {
+    contactReplyPools[cid] = _normalizeCardPool(contactReplyPools[cid]);
+  });
 
   // 字卡库分组 / 屏蔽（与 chat 一致：分组、屏蔽均为独立结构，条目本身仍是字符串）
   replyGroups = Array.isArray(Storage.get('replyGroups')) ? Storage.get('replyGroups') : [];

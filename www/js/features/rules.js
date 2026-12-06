@@ -379,17 +379,48 @@ function _rlItemGroup(ctx, item) {
   return ctx.groups.filter(function (g) { return (g.items || []).indexOf(item) !== -1; })[0] || null;
 }
 
-// 搜索 + 分组筛选叠加后的条目列表
-function _rlFiltered(ctx) {
+// 字卡条目转成可显示文本：兼容早期版本/坏备份里混进来的对象、数字、null。
+// 只用于显示、搜索、导入导出；删除和编辑一律按下标定位原值，
+// 避免文本里的 NUL、落单代理项在 HTML 属性中变成替换字符后对不上，怎么点都删不掉。
+function _rlItemText(raw) {
+  if (raw == null) return '';
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  if (typeof raw === 'object') {
+    if (typeof raw.text === 'string') return raw.text;
+    if (typeof raw.value === 'string') return raw.value;
+    if (typeof raw.name === 'string') return raw.name;
+    try {
+      var s = JSON.stringify(raw);
+      return s === '{}' ? '' : s;
+    } catch (e) { return ''; }
+  }
+  return String(raw);
+}
+
+// 搜索 + 分组筛选叠加后的条目列表，保留 pool 里的原始下标方便精确操作
+function _rlFilteredRows(ctx) {
   var q = _rlSearch.trim().toLowerCase();
   var f = _rlGroupFilter;
-  return ctx.pool.filter(function (t) {
-    if (q && String(t).toLowerCase().indexOf(q) === -1) return false;
-    if (f === null) return true;
-    if (f === '__ungrouped') return !_rlItemGroup(ctx, t);
-    var g = ctx.groups.filter(function (gg) { return gg.id === f; })[0];
-    return g ? (g.items || []).indexOf(t) !== -1 : false;
+  var rows = [];
+  ctx.pool.forEach(function (t, i) {
+    var text = _rlItemText(t);
+    if (q && text.toLowerCase().indexOf(q) === -1) return;
+    if (f !== null) {
+      if (f === '__ungrouped') {
+        if (_rlItemGroup(ctx, t)) return;
+      } else {
+        var g = ctx.groups.filter(function (gg) { return gg.id === f; })[0];
+        if (!g || (g.items || []).indexOf(t) === -1) return;
+      }
+    }
+    rows.push({ t: t, i: i });
   });
+  return rows;
+}
+
+function _rlFiltered(ctx) {
+  return _rlFilteredRows(ctx).map(function (row) { return row.t; });
 }
 
 // 当前筛选结果是否已全部选中（决定批量条上的「全选 / 全不选」文案）
@@ -448,16 +479,17 @@ function _rlListHtml(ctx) {
 }
 
 function _rlListInnerHtml(ctx) {
-  var items = _rlFiltered(ctx);
-  if (!items.length) {
+  var rows = _rlFilteredRows(ctx);
+  if (!rows.length) {
     return '<div class="empty-hint">' +
       (_rlSearch.trim() ? '没有匹配「' + escapeHtml(_rlSearch.trim()) + '」的字卡' : '这里还没有字卡，添加后即可抽取') +
       '</div>';
   }
-  return items.map(function (t) { return _rlCardHtml(ctx, t); }).join('');
+  return rows.map(function (row) { return _rlCardHtml(ctx, row.t, row.i); }).join('');
 }
 
-function _rlCardHtml(ctx, t) {
+function _rlCardHtml(ctx, t, idx) {
+  var label = _rlItemText(t);
   var isDisabled = ctx.disabled.indexOf(t) !== -1;
   var selected = _rlBatchSelected.indexOf(t) !== -1;
   var g = _rlItemGroup(ctx, t);
@@ -475,9 +507,10 @@ function _rlCardHtml(ctx, t) {
       '<button class="rl-act-btn" data-action="edit" title="编辑"><i class="fas fa-pen"></i></button>' +
       '<button class="rl-act-btn danger" data-action="delete" title="删除"><i class="fas fa-trash-alt"></i></button>' +
     '</div>';
-  return '<div class="rl-card' + (selected ? ' rl-selected' : '') + '" data-item="' + escapeHtml(t) + '">' +
+  return '<div class="rl-card' + (selected ? ' rl-selected' : '') + '"' +
+      ' data-item="' + escapeHtml(label) + '" data-idx="' + (typeof idx === 'number' ? idx : -1) + '">' +
       check +
-      '<div class="rl-text' + (isDisabled ? ' disabled' : '') + '">' + escapeHtml(t) + badge + '</div>' +
+      '<div class="rl-text' + (isDisabled ? ' disabled' : '') + '">' + escapeHtml(label) + badge + '</div>' +
       actions +
     '</div>';
 }
@@ -497,10 +530,31 @@ function _rlToggleDisable(item, ctx, rerender) {
   saveData(); rerender();
 }
 
-// 从池 / 所有分组 / 屏蔽列表里移除一个条目（池内只移除一份，避免重复项被误删）
+// 按池内下标删除（单张卡片的删除按钮走这里）。
+// 不依赖文本回读，NUL、落单代理项、对象条目都能精确删掉当前这一张。
+function _rlDeleteAt(ctx, idx) {
+  if (!(idx >= 0 && idx < ctx.pool.length)) return false;
+  var item = ctx.pool[idx];
+  ctx.pool.splice(idx, 1);
+  // 还有同值条目时保留分组/屏蔽引用；最后一个删掉后再一起清理
+  if (ctx.pool.indexOf(item) !== -1) return true;
+  ctx.groups.forEach(function (g) {
+    if (!Array.isArray(g.items)) return;
+    for (var i = g.items.length - 1; i >= 0; i--) {
+      if (g.items[i] === item) g.items.splice(i, 1);
+    }
+  });
+  for (var j = ctx.disabled.length - 1; j >= 0; j--) {
+    if (ctx.disabled[j] === item) ctx.disabled.splice(j, 1);
+  }
+  return true;
+}
+
+// 按值删除（批量删除走这里）：选中一个值就清掉池里所有同值条目
 function _rlDeleteItem(item, ctx) {
-  var idx = ctx.pool.indexOf(item);
-  if (idx !== -1) ctx.pool.splice(idx, 1);
+  for (var k = ctx.pool.length - 1; k >= 0; k--) {
+    if (ctx.pool[k] === item) ctx.pool.splice(k, 1);
+  }
   ctx.groups.forEach(function (g) {
     if (g.items) {
       for (var i = g.items.length - 1; i >= 0; i--) { if (g.items[i] === item) g.items.splice(i, 1); }
@@ -515,7 +569,8 @@ function _rlDedupe(ctx, rerender) {
   var nextPool = [];
   var removed = 0;
   ctx.pool.forEach(function (raw) {
-    var t = String(raw == null ? '' : raw).trim();
+    // 顺手把坏存档里的对象/数字条目转成字符串，空条目直接清掉
+    var t = _rlItemText(raw).trim();
     if (!t) { removed++; return; }
     var key = _rlNormText(t);
     if (kept[key]) { removed++; return; }
@@ -531,7 +586,7 @@ function _rlDedupe(ctx, rerender) {
     var seen = Object.create(null);
     var next = [];
     g.items.forEach(function (it) {
-      var key = _rlNormText(it);
+      var key = _rlNormText(_rlItemText(it));
       if (seen[key]) return;
       seen[key] = true;
       next.push(kept[key] || it);
@@ -541,7 +596,7 @@ function _rlDedupe(ctx, rerender) {
   var dseen = Object.create(null);
   var nextDisabled = [];
   ctx.disabled.forEach(function (it) {
-    var key = _rlNormText(it);
+    var key = _rlNormText(_rlItemText(it));
     if (dseen[key]) { removed++; return; }
     dseen[key] = true;
     nextDisabled.push(kept[key] || it);
@@ -556,15 +611,18 @@ function _rlDedupe(ctx, rerender) {
 }
 
 function _rlEditItem(item, ctx, rerender) {
-  promptModal('编辑字卡', '', item, function (val) {
-    if (!val || val === item) return;
-    var idx = ctx.pool.indexOf(item);
-    if (idx !== -1) ctx.pool[idx] = val;
+  var idx = ctx.pool.indexOf(item);
+  if (idx === -1) return;
+  var old = _rlItemText(item);
+  promptModal('编辑字卡', '', old, function (val) {
+    var v = String(val == null ? '' : val).trim();
+    if (!v || v === old) return;
+    ctx.pool[idx] = v;
     ctx.groups.forEach(function (g) {
-      if (g.items) g.items = g.items.map(function (t) { return t === item ? val : t; });
+      if (g.items) g.items = g.items.map(function (t) { return t === item ? v : t; });
     });
     var di = ctx.disabled.indexOf(item);
-    if (di !== -1) ctx.disabled[di] = val;
+    if (di !== -1) ctx.disabled[di] = v;
     saveData(); rerender();
   });
 }
@@ -757,7 +815,7 @@ function _rlAddMany(ctx, list) {
   var added = 0;
   var skipped = 0;
   (list || []).forEach(function (raw) {
-    var t = String(raw == null ? '' : raw).trim();
+    var t = _rlItemText(raw).trim();
     if (!t) return;
     var key = _rlNormText(t);
     if (seen[key]) { skipped++; return; }
@@ -776,7 +834,7 @@ function _rlImportJson(data, ctx) {
   var seen = Object.create(null);
   ctx.pool.forEach(function (t) { seen[_rlNormText(t)] = true; });
   var push = function (t) {
-    t = String(t).trim();
+    t = _rlItemText(t).trim();
     if (!t) return;
     var key = _rlNormText(t);
     if (seen[key]) { skipped++; return; }
@@ -962,10 +1020,9 @@ function _rlBindListEvents(body, rerender, ctx) {
           _rlBatchSelected = [];
           toast('已取消全选');
         } else {
-          var picked = Object.create(null);
-          _rlBatchSelected.forEach(function (t) { picked[t] = true; });
+          // 按下标/原始值记录，对象条目和损坏字符串也能正确选中
           visible.forEach(function (t) {
-            if (!picked[t]) { picked[t] = true; _rlBatchSelected.push(t); }
+            if (_rlBatchSelected.indexOf(t) === -1) _rlBatchSelected.push(t);
           });
           toast('已选中 ' + _rlBatchSelected.length + ' 条');
         }
@@ -1001,7 +1058,9 @@ function _rlBindListEvents(body, rerender, ctx) {
     list.addEventListener('click', function (e) {
       var card = e.target.closest('.rl-card');
       if (!card) return;
-      var item = card.dataset.item;
+      var idx = card.hasAttribute('data-idx') ? Number(card.getAttribute('data-idx')) : -1;
+      // 优先用 pool 下标取原始值：文本回读对 NUL / 落单代理项 / 对象条目不可靠
+      var item = (idx >= 0 && idx < ctx.pool.length) ? ctx.pool[idx] : card.dataset.item;
       if (_rlBatchMode) {
         var i = _rlBatchSelected.indexOf(item);
         if (i === -1) _rlBatchSelected.push(item); else _rlBatchSelected.splice(i, 1);
@@ -1012,7 +1071,11 @@ function _rlBindListEvents(body, rerender, ctx) {
       if (!btn) return;
       var action = btn.dataset.action;
       if (action === 'disable') _rlToggleDisable(item, ctx, rerender);
-      else if (action === 'delete') { _rlDeleteItem(item, ctx); saveData(); rerender(); }
+      else if (action === 'delete') {
+        if (idx >= 0 && idx < ctx.pool.length) _rlDeleteAt(ctx, idx);
+        else _rlDeleteItem(item, ctx);
+        saveData(); rerender();
+      }
       else if (action === 'edit') _rlEditItem(item, ctx, rerender);
       else if (action === 'tag') _rlOpenItemGroupPicker(item, ctx, rerender);
     });

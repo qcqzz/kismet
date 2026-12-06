@@ -373,11 +373,13 @@ function _tlEditItem(kind, contactId, side, idx, rerender) {
 
 function _tlDeleteItem(kind, contactId, side, idx, rerender) {
   var pool = _tlList(kind, contactId, side);
-  var gone = _tlItemText(pool[idx]);
-  if (!gone) return;
+  if (!(idx >= 0 && idx < pool.length)) return;
   var st = _tlState(kind, contactId, side);
-  var si = st.sel.indexOf(gone);
-  if (si !== -1) st.sel.splice(si, 1);
+  var gone = _tlItemText(pool[idx]);
+  if (gone) {
+    var si = st.sel.indexOf(gone);
+    if (si !== -1) st.sel.splice(si, 1);
+  }
   pool.splice(idx, 1);
   _tlCommit(kind);
   rerender();
@@ -618,7 +620,7 @@ function _tlBindSection(body, kind, contactId, side, rerender) {
           var kill = Object.create(null);
           st.sel.forEach(function (v) { kill[_tlNorm(v)] = true; });
           var next = _tlList(kind, contactId, side).filter(function (v) {
-            return !kill[_tlNorm(v)];
+            return !kill[_tlNorm(_tlItemText(v))];
           });
           _tlSetList(kind, contactId, side, next);
           st.sel = [];
@@ -636,13 +638,13 @@ function _tlBindSection(body, kind, contactId, side, rerender) {
         var keep = [];
         var moving = [];
         src.forEach(function (v) {
-          if (selected[_tlNorm(v)]) moving.push(v);
+          if (selected[_tlNorm(_tlItemText(v))]) moving.push(v);
           else keep.push(v);
         });
         var seen = Object.create(null);
-        dst.forEach(function (v) { seen[_tlNorm(v)] = true; });
+        dst.forEach(function (v) { seen[_tlNorm(_tlItemText(v))] = true; });
         moving.forEach(function (v) {
-          if (!seen[_tlNorm(v)]) { seen[_tlNorm(v)] = true; dst.push(v); }
+          if (!seen[_tlNorm(_tlItemText(v))]) { seen[_tlNorm(_tlItemText(v))] = true; dst.push(v); }
         });
         _tlSetList(kind, contactId, side, keep);
         var moved = moving.length;
@@ -662,7 +664,9 @@ function _tlBindSection(body, kind, contactId, side, rerender) {
       if (!card) return;
       var idx = Number(card.getAttribute('data-tl-idx'));
       if (st.batch) {
-        var v = card.getAttribute('data-tl-item');
+        var pool = _tlList(kind, contactId, side);
+        var raw = (idx >= 0 && idx < pool.length) ? pool[idx] : card.getAttribute('data-tl-item');
+        var v = _tlItemText(raw);
         var vi = st.sel.indexOf(v);
         if (vi === -1) st.sel.push(v); else st.sel.splice(vi, 1);
         rerender();
