@@ -2450,6 +2450,8 @@ async function buildBackupData() {
     // 上面已有的主键不再重复写一遍。
     var storage = _snapshotAllStorage();
     BACKUP_TOP_KEYS.forEach(function (k) { delete storage[k]; });
+    // 通话现场状态只属于当前设备/当前进程，不写进备份，避免恢复后凭空多出一通电话
+    delete storage.callLiveSession;
     data.storage = storage;
     data.companion = await _exportCompanionStore();
     data.audio = await _exportBlobStore('kismet_audio', 'tracks');
@@ -2532,6 +2534,8 @@ async function _restoreBackup(data) {
     BACKUP_TOP_KEYS.forEach(function (k) {
       if (Object.prototype.hasOwnProperty.call(data, k)) storage[k] = data[k];
     });
+    // 兼容旧备份：即使旧备份里带着通话现场，也不要恢复出一通电话
+    delete storage.callLiveSession;
     if (!Array.isArray(storage.contacts)) throw new Error('备份里没有梦角列表');
 
     // 先记下当前存档，写入中途配额不足时可以整体撤销，避免留下半套数据

@@ -5,6 +5,7 @@
 
 (function () {
   var KEY_POS = 'callWindowPos', KEY_SIZE = 'callWindowSize', KEY_PILL_POS = 'callPillPos';
+  var KEY_LIVE = 'callLiveSession';
 
   var S = {
     active: false, isPartnerCall: false, startTime: null, elapsed: 0,
@@ -27,6 +28,32 @@
     return h > 0
       ? h + ':' + String(m % 60).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
       : String(m).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  // ---------- 通话闪退恢复：live session ----------
+  // 接通后把开始时间、梦角、最小化/沉浸状态写进 Storage，并每 10 秒心跳一次。
+  // App 被系统杀掉或强制退出后，下次启动会按真实开始时间接续计时，而不是丢通话。
+  var _lastCallHeartbeat = 0;
+  function writeCallSession(force) {
+    if (!S.active || !S.startTime || !S.contactId) return;
+    var now = Date.now();
+    if (!force && now - _lastCallHeartbeat < 10000) return;
+    _lastCallHeartbeat = now;
+    try {
+      Storage.set(KEY_LIVE, {
+        v: 1,
+        contactId: S.contactId,
+        startTs: S.startTime,
+        heartbeatTs: now,
+        isPartnerCall: !!S.isPartnerCall,
+        minimized: !!S.minimized,
+        immersive: !!S.immersive
+      });
+    } catch (e) {}
+  }
+  function clearCallSession() {
+    _lastCallHeartbeat = 0;
+    try { Storage.remove(KEY_LIVE); } catch (e) {}
   }
 
   function theContact() { return memberById(S.contactId) || getActiveContact(); }
@@ -127,6 +154,10 @@
       var ov = document.getElementById('call-incoming-overlay');
       if (ov) ov.classList.remove('visible');
       if (S.incomingTimer) { clearTimeout(S.incomingTimer); S.incomingTimer = null; }
+      S.active = false;
+      S.startTime = null;
+      S.elapsed = 0;
+      clearCallSession();
       callEvent('fa-phone-slash', myName() + '拒绝了 ' + theName() + ' 的通话', null, 0, true);
     });
     document.getElementById('call-hangup-btn').addEventListener('click', endCall);
@@ -329,6 +360,7 @@
   function tick() {
     if (!S.active || !S.startTime) return;
     S.elapsed = Date.now() - S.startTime;
+    writeCallSession();
     var t = fmt(S.elapsed);
     var a = document.getElementById('call-timer-display');
     var b = document.getElementById('call-mini-timer');
@@ -351,8 +383,9 @@
     var bucket = dur < 3600000 ? 1 : (dur < 10800000 ? 2 : 3);
     var prob = bucket === 1 ? 0.15 : (bucket === 2 ? 0.35 : 0.45);
     if (Math.random() < prob) {
+      var elapsed = dur;
       if (!tearDown()) return;
-      callEvent('fa-phone-slash', theName() + ' 挂断了通话', fmt(S.elapsed || 0), Math.floor((S.elapsed || 0) / 1000), false);
+      callEvent('fa-phone-slash', theName() + ' 挂断了通话', fmt(elapsed), Math.floor(elapsed / 1000), false);
     }
   }
 
@@ -374,13 +407,15 @@
     S.immersive = false;
     var ib = document.getElementById('call-immersive-btn');
     if (ib) { ib.classList.remove('active'); ib.querySelector('i').className = 'fas fa-eye-slash'; }
+    clearCallSession();
     return true;
   }
 
   function endCall() {
+    if (!S.active) return;
+    // 用真实开始时间算时长，避免 requestAnimationFrame 被后台暂停时 S.elapsed 仍是旧值
+    var dur = S.startTime ? (Date.now() - S.startTime) : (S.elapsed || 0);
     if (!tearDown()) return;
-    var dur = S.elapsed;
-    if (dur < 2000) return;
     callEvent('fa-video', '视频通话已结束', fmt(dur), Math.floor(dur / 1000), false);
   }
 
@@ -431,6 +466,8 @@
         if (cn) cn.classList.remove('visible');
         var bd = document.getElementById('call-window-body');
         if (bd) bd.style.display = '';
+        S.startTime = null;
+        clearCallSession();
         var labels = [
           theName() + ' 未接听',
           theName() + ' 正在忙，无法接听',
@@ -445,6 +482,7 @@
         S.startTime = Date.now();
         if (conn) conn.classList.remove('visible');
         if (body) body.style.display = '';
+        writeCallSession(true);
         tick();
       }, 1400 + Math.random() * 1400);
     }
@@ -501,6 +539,7 @@
     if (w) w.classList.remove('visible');
     var p = document.getElementById('call-mini-pill');
     if (p) { p.classList.add('visible'); positionPill(); }
+    writeCallSession(true);
   }
   function restoreWindow() {
     S.minimized = false;
@@ -508,6 +547,75 @@
     if (p) p.classList.remove('visible');
     var w = document.getElementById('call-window');
     if (w) { positionWindow(); w.classList.add('visible'); }
+    writeCallSession(true);
+  }
+
+  // ---------- 启动时恢复未挂断的通话 ----------
+  function restoreCallSession() {
+    var session = Storage.get(KEY_LIVE);
+    if (!session || !session.contactId || !session.startTs) return false;
+    var c = (typeof memberById === 'function') ? memberById(session.contactId) : null;
+    if (!c || isGroupContact(c)) { clearCallSession(); return false; }
+    if (settings && settings.callFeatureEnabled === false) { clearCallSession(); return false; }
+    if (S.active) return false;
+
+    inject();
+    S.active = true;
+    S.contactId = c.id;
+    S.startTime = Math.min(Number(session.startTs) || Date.now(), Date.now());
+    S.elapsed = Math.max(0, Date.now() - S.startTime);
+    S.isPartnerCall = !!session.isPartnerCall;
+    S.partnerHangupScheduled = false;
+    S.minimized = !!session.minimized;
+    S.immersive = !!session.immersive;
+    S.connectingTimer = null;
+    S.incomingTimer = null;
+
+    var inc = document.getElementById('call-incoming-overlay');
+    if (inc) inc.classList.remove('visible');
+    var win = document.getElementById('call-window');
+    var conn = document.getElementById('call-connecting-state');
+    var body = document.getElementById('call-window-body');
+    var pill = document.getElementById('call-mini-pill');
+    if (conn) conn.classList.remove('visible');
+    if (body) body.style.display = '';
+    if (win) {
+      win.classList.toggle('immersive', S.immersive);
+      win.classList.add('visible');
+    }
+    var ib = document.getElementById('call-immersive-btn');
+    if (ib) {
+      ib.classList.toggle('active', S.immersive);
+      ib.querySelector('i').className = S.immersive ? 'fas fa-eye' : 'fas fa-eye-slash';
+    }
+    ['call-conn-avatar', 'call-win-avatar', 'call-mini-av'].forEach(fillAv);
+    ['call-conn-name', 'call-win-name', 'call-mini-name'].forEach(fillNm);
+    applyBg();
+    positionWindow();
+    if (S.minimized) {
+      if (win) win.classList.remove('visible');
+      if (pill) { pill.classList.add('visible'); positionPill(); }
+    } else if (pill) {
+      pill.classList.remove('visible');
+    }
+
+    tick();
+    writeCallSession(true);
+    return true;
+  }
+
+  function scheduleCallRestore() {
+    var tries = 0;
+    function attempt() {
+      var session = Storage.get(KEY_LIVE);
+      if (!session || !session.contactId || !session.startTs) return;
+      var c = (typeof memberById === 'function') ? memberById(session.contactId) : null;
+      // 等 loadAllData 把联系人读出来；联系人确实被删了则最多等 10 秒后清理
+      if (!c && tries < 20) { tries++; setTimeout(attempt, 500); return; }
+      if (!c) { clearCallSession(); return; }
+      if (restoreCallSession() && typeof toast === 'function') toast('通话已恢复，计时已接续');
+    }
+    setTimeout(attempt, 1500);
   }
   function toggleImmersive() {
     S.immersive = !S.immersive;
@@ -540,6 +648,22 @@
     startCall: startCall,
     end: endCall,
     restoreWindow: restoreWindow,
-    isActive: function () { return S.active; }
+    isActive: function () { return S.active; },
+    // 闪退恢复
+    restoreSession: restoreCallSession,
+    clearSession: clearCallSession
   };
+
+  // 退到后台 / 页面被关闭前再写一次心跳，尽量把最后状态留在本地
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') writeCallSession(true);
+  });
+  window.addEventListener('pagehide', function () { writeCallSession(true); });
+
+  // 等 loadAllData 读完联系人后再恢复（联系人被删时自动清理）
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scheduleCallRestore);
+  } else {
+    scheduleCallRestore();
+  }
 })();
