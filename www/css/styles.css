@@ -1358,7 +1358,8 @@ body.show-nav .empty-state { padding-bottom: 70px; }
   border-radius: 10px; padding: 0 11px;
 }
 .rl-search-ico { color: var(--text-secondary); font-size: 13px; }
-#rl-search-input {
+#rl-search-input,
+.rl-search-row input[data-tl-search] {
   flex: 1; min-width: 0; border: none; background: transparent; padding: 9px 0;
   font-size: 13px; color: var(--text-primary); outline: none; font-family: inherit;
 }

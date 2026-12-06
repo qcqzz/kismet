@@ -7,6 +7,8 @@
    语音条只做专属。状态卡只用于聊天标题栏，不进入聊天字卡池。                  */
 
 var _cardTab = '';   // 当前分页：main / sticker / poke / voice / status
+var _pokeSide = 'partner';              // 拍一拍当前看的分组：partner（TA的）/ mine（我的）
+var _tlStates = Object.create(null);    // 拍一拍 / 状态的搜索、批量选择状态
 
 // 各库的分页清单（专属库多一个语音条）
 function cardTabList(kind) {
@@ -128,135 +130,551 @@ function bindStickerTab(body, contactId, rerender) {
   });
 }
 
-/* ---------- 拍一拍（分 TA的 / 我的的） ---------- */
+/* ---------- 拍一拍 / 状态：字卡式管理（搜索 / 批量 / 导入导出 / 去重） ---------- */
+function _tlScopeKey(kind, contactId, side) {
+  return kind + '|' + (contactId || 'base') + '|' + (side || '');
+}
+
+function _tlState(kind, contactId, side) {
+  var key = _tlScopeKey(kind, contactId, side);
+  var st = _tlStates[key];
+  if (!st) st = _tlStates[key] = { q: '', batch: false, sel: [] };
+  if (!Array.isArray(st.sel)) st.sel = [];
+  return st;
+}
+
+function _tlNorm(s) {
+  return String(s == null ? '' : s).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function _tlItemText(raw) {
+  if (raw == null) return '';
+  if (typeof raw === 'string' || typeof raw === 'number') return String(raw).trim();
+  if (typeof raw === 'object') {
+    if (typeof raw.text === 'string') return raw.text.trim();
+    if (typeof raw.value === 'string') return raw.value.trim();
+    if (typeof raw.name === 'string') return raw.name.trim();
+  }
+  return '';
+}
+
 function pokePoolOf(contactId, side) {
+  return _tlList('poke', contactId, side);
+}
+
+function statusPoolOf(contactId) {
+  return _tlList('status', contactId, '');
+}
+
+function _tlList(kind, contactId, side) {
+  if (kind === 'status') {
+    if (!contactId) return statusLibrary;
+    if (!Array.isArray(contactStatusPools[contactId])) contactStatusPools[contactId] = [];
+    return contactStatusPools[contactId];
+  }
   if (!contactId) return side === 'mine' ? myPokes : partnerPokes;
   var rec = contactPokes[contactId] || (contactPokes[contactId] = { partner: [], mine: [] });
   if (!Array.isArray(rec[side])) rec[side] = [];
   return rec[side];
 }
 
-function pokeTabHtml(contactId) {
-  var sides = [
-    ['partner', 'TA的拍一拍', '梦角拍你'],
-    ['mine', '我的拍一拍', '你拍梦角']
-  ];
-  var html = '';
-  sides.forEach(function (s) {
-    var list = pokePoolOf(contactId, s[0]);
-    var items = list.length
-      ? list.map(function (p, i) {
-          return '<div class="kar-item"><span class="kar-text">' + escapeHtml(p) + '</span>' +
-            '<button class="kar-del" data-pkdel="' + s[0] + '" data-idx="' + i + '">' +
-              '<i class="fas fa-times"></i></button></div>';
-        }).join('')
-      : '<div class="empty-hint">还没有' + s[1] + '动作</div>';
-    html += sGroup(s[1] + ' · ' + s[2] + '（' + list.length + '）',
-      '<div class="kar-list" data-pklist="' + s[0] + '">' + items +
-        '<div class="kar-add-row">' +
-          '<input type="text" class="pk-input" data-pkinput="' + s[0] + '" placeholder="添加一个' + s[1] + '动作…">' +
-          '<button class="pk-add" data-pkadd="' + s[0] + '">添加</button>' +
-        '</div>' +
-      '</div>');
-  });
-  html += '<div class="stk-note">' +
-    (contactId ? '这里只对这位梦角生效。' : '这里对所有梦角生效。') +
-    '双击梦角消息旁的头像发起你的拍一拍。</div>';
-  return html;
+function _tlSetList(kind, contactId, side, list) {
+  if (kind === 'status') {
+    if (contactId) contactStatusPools[contactId] = list;
+    else statusLibrary = list;
+    return;
+  }
+  if (contactId) {
+    var rec = contactPokes[contactId] || (contactPokes[contactId] = { partner: [], mine: [] });
+    rec[side] = list;
+  } else if (side === 'mine') {
+    myPokes = list;
+  } else {
+    partnerPokes = list;
+  }
 }
 
-function bindPokeTab(body, contactId, rerender) {
-  body.querySelectorAll('[data-pkadd]').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var side = btn.getAttribute('data-pkadd');
-      var input = body.querySelector('[data-pkinput="' + side + '"]');
-      var v = (input.value || '').trim();
-      if (!v) { input.focus(); return; }
-      var list = pokePoolOf(contactId, side).slice();
-      if (list.indexOf(v) >= 0) { toast('已经有了'); return; }
-      list.push(v);
-      pokePoolOf(contactId, side).length = 0;
-      pokePoolOf(contactId, side).push.apply(pokePoolOf(contactId, side), list);
-      saveData();
-      rerender();
-    });
+function _tlSideLabel(side) {
+  return side === 'mine' ? '我的拍一拍' : 'TA的拍一拍';
+}
+
+function _tlCommit(kind) {
+  saveData();
+  if (kind === 'status' && typeof refreshActiveStatus === 'function') refreshActiveStatus();
+}
+
+function _tlFiltered(kind, contactId, side, st) {
+  var q = String(st.q || '').trim().toLowerCase();
+  var list = _tlList(kind, contactId, side);
+  var out = [];
+  list.forEach(function (raw, i) {
+    var v = _tlItemText(raw);
+    if (!v) return;
+    if (q && v.toLowerCase().indexOf(q) === -1) return;
+    out.push({ v: v, i: i });
   });
-  body.querySelectorAll('.pk-input').forEach(function (inp) {
-    inp.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') {
-        var btn = body.querySelector('[data-pkadd="' + inp.getAttribute('data-pkinput') + '"]');
-        if (btn) btn.click();
-      }
-    });
-  });
-  body.querySelectorAll('[data-pkdel]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var side = b.getAttribute('data-pkdel');
-      var i = Number(b.getAttribute('data-idx'));
-      pokePoolOf(contactId, side).splice(i, 1);
-      saveData();
-      rerender();
-    });
+  return out;
+}
+
+function _tlVisibleAllSelected(kind, contactId, side, st) {
+  var items = _tlFiltered(kind, contactId, side, st);
+  return items.length > 0 && items.every(function (row) {
+    return st.sel.indexOf(row.v) !== -1;
   });
 }
 
-/* ---------- 状态字卡（只用于聊天标题栏，不进入聊天） ---------- */
-function statusPoolOf(contactId) {
-  if (!contactId) return statusLibrary;
-  if (!Array.isArray(contactStatusPools[contactId])) contactStatusPools[contactId] = [];
-  return contactStatusPools[contactId];
-}
-
-function statusTabHtml(contactId) {
-  var list = statusPoolOf(contactId);
-  var head = contactId ? '专属状态字卡' : '基础状态字卡';
-  var items = list.length
-    ? list.map(function (s, i) {
-        return '<div class="kar-item"><span class="kar-text">' + escapeHtml(s) + '</span>' +
-          '<button class="kar-del" data-stdel="' + i + '"><i class="fas fa-times"></i></button></div>';
-      }).join('')
-    : '<div class="empty-hint">还没有状态字卡</div>';
-  return sGroup(head + '（' + list.length + ' 条）',
-    '<div class="kar-list" data-stlist="1">' + items +
-      '<div class="kar-add-row">' +
-        '<input type="text" class="pk-input" id="status-input" placeholder="添加一条状态文字…">' +
-        '<button class="pk-add" id="status-add">添加</button>' +
+function _tlToolbarHtml(kind, contactId, side, st) {
+  var batchBar = st.batch
+    ? '<div class="rl-batch-bar">' +
+        '<span class="rl-batch-count">已选 ' + st.sel.length + ' 条</span>' +
+        '<button class="rl-tool-btn" data-tl-batch="select-all"><i class="fas fa-check-double"></i> ' +
+          (_tlVisibleAllSelected(kind, contactId, side, st) ? '全不选' : '全选') + '</button>' +
+        (kind === 'poke'
+          ? '<button class="rl-tool-btn" data-tl-batch="move"><i class="fas fa-right-left"></i> 移到' +
+            (side === 'mine' ? 'TA的' : '我的') + '</button>'
+          : '') +
+        '<button class="rl-tool-btn danger" data-tl-batch="delete"><i class="fas fa-trash-alt"></i> 批量删除</button>' +
+        '<button class="rl-tool-btn" data-tl-batch="cancel">取消</button>' +
+      '</div>'
+    : '';
+  return '<div class="rl-toolbar">' +
+      '<div class="rl-search-row">' +
+        '<i class="fas fa-search rl-search-ico"></i>' +
+        '<input type="text" data-tl-search="1" placeholder="搜索' +
+          (kind === 'poke' ? '拍一拍' : '状态') + '…" value="' + escapeHtml(st.q || '') + '">' +
       '</div>' +
-    '</div>') +
-    '<div class="stk-note">' +
-      (contactId ? '这里的状态文字只对这位梦角生效。' : '这里的状态文字所有梦角都能用。') +
-      '聊天标题栏每 30~60 分钟从「基础 + 专属」状态卡里随机换一条，不会进入聊天。' +
+      '<div class="rl-btn-row">' +
+        '<button class="rl-tool-btn' + (st.batch ? ' active' : '') + '" data-tl-act="batch">' +
+          '<i class="fas fa-check-square"></i> ' + (st.batch ? '退出批量' : '批量管理') + '</button>' +
+        '<button class="rl-tool-btn" data-tl-act="multi-add"><i class="fas fa-layer-group"></i> 批量添加</button>' +
+        '<button class="rl-tool-btn" data-tl-act="import"><i class="fas fa-upload"></i> 导入文件</button>' +
+        '<button class="rl-tool-btn" data-tl-act="export"><i class="fas fa-download"></i> 导出</button>' +
+        '<button class="rl-tool-btn" data-tl-act="dedupe"><i class="fas fa-broom"></i> 一键去重</button>' +
+      '</div>' +
+      batchBar +
     '</div>';
 }
 
-function bindStatusTab(body, contactId, rerender) {
-  var add = body.querySelector('#status-add');
-  var input = body.querySelector('#status-input');
-  if (add && input) {
-    var doAdd = function () {
-      var v = (input.value || '').trim();
-      if (!v) { input.focus(); return; }
-      var list = statusPoolOf(contactId);
-      if (list.indexOf(v) >= 0) { toast('已经有了'); return; }
-      list.push(v);
-      saveData();
-      if (typeof refreshActiveStatus === 'function') refreshActiveStatus();
+function _tlListInnerHtml(kind, contactId, side, st) {
+  var rows = _tlFiltered(kind, contactId, side, st);
+  if (!rows.length) {
+    return '<div class="empty-hint">' +
+      (String(st.q || '').trim()
+        ? '没有匹配「' + escapeHtml(String(st.q).trim()) + '」的内容'
+        : '这里还没有' + (kind === 'poke' ? '拍一拍动作' : '状态字卡')) +
+      '</div>';
+  }
+  return rows.map(function (row) {
+    var selected = st.sel.indexOf(row.v) !== -1;
+    var check = st.batch
+      ? '<span class="rl-batch-check' + (selected ? ' checked' : '') + '">' +
+          (selected ? '<i class="fas fa-check"></i>' : '') + '</span>'
+      : '';
+    var actions = st.batch ? '' :
+      '<div class="rl-card-actions">' +
+        '<button class="rl-act-btn" data-tl-item-act="edit" title="编辑"><i class="fas fa-pen"></i></button>' +
+        '<button class="rl-act-btn danger" data-tl-item-act="delete" title="删除"><i class="fas fa-trash-alt"></i></button>' +
+      '</div>';
+    return '<div class="rl-card' + (selected ? ' rl-selected' : '') + '"' +
+        ' data-tl-idx="' + row.i + '" data-tl-item="' + escapeHtml(row.v) + '">' +
+        check +
+        '<div class="rl-text">' + escapeHtml(row.v) + '</div>' +
+        actions +
+      '</div>';
+  }).join('');
+}
+
+function _tlSectionHtml(kind, contactId, side, title, placeholder, note) {
+  var st = _tlState(kind, contactId, side);
+  var count = _tlList(kind, contactId, side).length;
+  return sGroup(title + '（' + count + ' 条）',
+      '<div class="kar-list" data-tl-section="1">' +
+        _tlToolbarHtml(kind, contactId, side, st) +
+        '<div class="rl-list" data-tl-list="1">' + _tlListInnerHtml(kind, contactId, side, st) + '</div>' +
+        '<div class="kar-add-row">' +
+          '<input type="text" data-tl-input="1" placeholder="' + escapeHtml(placeholder) + '">' +
+          '<button data-tl-add="1">添加</button>' +
+        '</div>' +
+      '</div>') +
+    '<div class="stk-note">' + note + '</div>';
+}
+
+function pokeTabHtml(contactId) {
+  var side = _pokeSide === 'mine' ? 'mine' : 'partner';
+  var pn = _tlList('poke', contactId, 'partner').length;
+  var mn = _tlList('poke', contactId, 'mine').length;
+  var seg = '<div class="seg" style="padding:10px 14px 0;">' +
+    '<button class="seg-btn' + (side === 'partner' ? ' active' : '') + '" data-tl-side="partner">TA的（' + pn + '）</button>' +
+    '<button class="seg-btn' + (side === 'mine' ? ' active' : '') + '" data-tl-side="mine">我的（' + mn + '）</button>' +
+  '</div>';
+  var title = (contactId ? '专属拍一拍' : '基础拍一拍') + ' · ' + _tlSideLabel(side);
+  var placeholder = side === 'mine' ? '添加一个你拍梦角的动作…' : '添加一个梦角拍你的动作…';
+  var note = (contactId ? '这里只对这位梦角生效。' : '这里对所有梦角生效。') +
+    '双击梦角消息旁的头像发起你的拍一拍。';
+  return seg + _tlSectionHtml('poke', contactId, side, title, placeholder, note);
+}
+
+function statusTabHtml(contactId) {
+  var title = contactId ? '专属状态字卡' : '基础状态字卡';
+  var note = (contactId ? '这里的状态文字只对这位梦角生效。' : '这里的状态文字所有梦角都能用。') +
+    '聊天标题栏每 30~60 分钟从「基础 + 专属」状态卡里随机换一条，不会进入聊天。';
+  return _tlSectionHtml('status', contactId, '', title, '添加一条状态文字…', note);
+}
+
+function bindPokeTab(body, contactId, rerender) {
+  body.querySelectorAll('[data-tl-side]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      _pokeSide = btn.getAttribute('data-tl-side') === 'mine' ? 'mine' : 'partner';
       rerender();
+    });
+  });
+  _tlBindSection(body, 'poke', contactId, _pokeSide === 'mine' ? 'mine' : 'partner', rerender);
+}
+
+function bindStatusTab(body, contactId, rerender) {
+  _tlBindSection(body, 'status', contactId, '', rerender);
+}
+
+function _tlAddMany(kind, contactId, side, list) {
+  var pool = _tlList(kind, contactId, side);
+  var seen = Object.create(null);
+  pool.forEach(function (t) { seen[_tlNorm(t)] = true; });
+  var added = 0, skipped = 0;
+  (list || []).forEach(function (raw) {
+    var t = _tlItemText(raw);
+    if (!t) return;
+    var key = _tlNorm(t);
+    if (seen[key]) { skipped++; return; }
+    seen[key] = true;
+    pool.push(t);
+    added++;
+  });
+  return { added: added, skipped: skipped };
+}
+
+function _tlEditItem(kind, contactId, side, idx, rerender) {
+  var pool = _tlList(kind, contactId, side);
+  var old = _tlItemText(pool[idx]);
+  if (!old) return;
+  promptModal('编辑' + (kind === 'poke' ? '拍一拍' : '状态'), '', old, function (val) {
+    var v = _tlItemText(val);
+    if (!v || v === old) return;
+    var dup = pool.some(function (t, i) { return i !== idx && _tlNorm(t) === _tlNorm(v); });
+    if (dup) { toast('已经有了'); return; }
+    var st = _tlState(kind, contactId, side);
+    var si = st.sel.indexOf(old);
+    if (si !== -1) st.sel.splice(si, 1);
+    pool[idx] = v;
+    _tlCommit(kind);
+    rerender();
+    toast('已修改');
+  });
+}
+
+function _tlDeleteItem(kind, contactId, side, idx, rerender) {
+  var pool = _tlList(kind, contactId, side);
+  var gone = _tlItemText(pool[idx]);
+  if (!gone) return;
+  var st = _tlState(kind, contactId, side);
+  var si = st.sel.indexOf(gone);
+  if (si !== -1) st.sel.splice(si, 1);
+  pool.splice(idx, 1);
+  _tlCommit(kind);
+  rerender();
+}
+
+function _tlDedupe(kind, contactId, side, rerender) {
+  var pool = _tlList(kind, contactId, side);
+  var seen = Object.create(null);
+  var next = [];
+  var removed = 0;
+  pool.forEach(function (raw) {
+    var v = _tlItemText(raw);
+    if (!v) { removed++; return; }
+    var key = _tlNorm(v);
+    if (seen[key]) { removed++; return; }
+    seen[key] = true;
+    next.push(v);
+  });
+  var changed = next.length !== pool.length || next.some(function (v, i) { return v !== pool[i]; });
+  if (!changed) { toast('没有重复内容'); return; }
+  _tlSetList(kind, contactId, side, next);
+  var st = _tlState(kind, contactId, side);
+  st.sel = [];
+  st.batch = false;
+  _tlCommit(kind);
+  rerender();
+  toast(removed ? ('已清理 ' + removed + ' 条重复内容') : '已整理空白字符');
+}
+
+function _tlExtractItems(data, kind) {
+  if (Array.isArray(data)) return data;
+  if (!data || typeof data !== 'object') return [];
+  var keys = kind === 'status'
+    ? ['items', 'statuses', 'status', 'replies', 'list']
+    : ['items', 'pokes', 'replies', 'list'];
+  for (var i = 0; i < keys.length; i++) {
+    if (Array.isArray(data[keys[i]])) return data[keys[i]];
+  }
+  return [];
+}
+
+function _tlImportJson(kind, contactId, side, data) {
+  var jobs = [];
+  if (kind === 'poke' && data && !Array.isArray(data) &&
+      (Array.isArray(data.partner) || Array.isArray(data.mine))) {
+    jobs.push({ side: 'partner', list: data.partner || [] });
+    jobs.push({ side: 'mine', list: data.mine || [] });
+  } else {
+    jobs.push({ side: side, list: _tlExtractItems(data, kind) });
+  }
+  var added = 0, skipped = 0;
+  jobs.forEach(function (job) {
+    var r = _tlAddMany(kind, contactId, job.side, job.list);
+    added += r.added;
+    skipped += r.skipped;
+  });
+  return { added: added, skipped: skipped };
+}
+
+function _tlImportFile(kind, contactId, side, rerender) {
+  var input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.txt,.json,text/plain,application/json';
+  input.onchange = function () {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var text = String(reader.result || '').replace(/^\uFEFF/, '');
+        var head = text.trim().charAt(0);
+        var isJson = /\.json$/i.test(file.name) || head === '{' || head === '[';
+        var result;
+        if (isJson) {
+          result = _tlImportJson(kind, contactId, side, JSON.parse(text));
+        } else {
+          result = _tlAddMany(kind, contactId, side, text.split(/\r?\n/));
+        }
+        _tlCommit(kind);
+        rerender();
+        if (!result.added) {
+          toast(result.skipped ? ('没有新内容，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的内容');
+          return;
+        }
+        toast('已导入 ' + result.added + ' 条' +
+          (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : ''));
+      } catch (e) {
+        toast('文件解析失败');
+      }
     };
-    add.addEventListener('click', doAdd);
+    reader.readAsText(file);
+  };
+  input.click();
+}
+
+function _tlExport(kind, contactId, side) {
+  var scopeName = '基础';
+  if (contactId) {
+    var c = memberById(contactId);
+    scopeName = c ? c.name : '梦角';
+  }
+  scopeName = String(scopeName || '梦角').replace(/[\\/:*?"<>|]/g, '_');
+  var d = new Date();
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var stamp = '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+  var data = {
+    app: 'zikka-chuanxun',
+    version: VERSION,
+    type: kind === 'poke' ? 'poke-library' : 'status-library',
+    scope: contactId ? 'pool' : 'base',
+    contact: contactId ? scopeName : '',
+    exportedAt: new Date().toISOString()
+  };
+  var count = 0;
+  var fname;
+  if (kind === 'poke') {
+    data.partner = _tlList('poke', contactId, 'partner').slice();
+    data.mine = _tlList('poke', contactId, 'mine').slice();
+    count = data.partner.length + data.mine.length;
+    fname = '拍一拍库-' + scopeName + '-' + stamp + '.json';
+  } else {
+    data.items = _tlList('status', contactId, '').slice();
+    count = data.items.length;
+    fname = '状态字卡库-' + scopeName + '-' + stamp + '.json';
+  }
+  var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  a.click();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  toast('已导出 ' + count + ' 条');
+}
+
+function _tlBatchAdd(kind, contactId, side, rerender) {
+  var title = kind === 'poke' ? ('批量添加 · ' + _tlSideLabel(side)) : '批量添加状态字卡';
+  var onOk = function (lines) {
+    var r = _tlAddMany(kind, contactId, side, lines);
+    if (!r.added) {
+      toast(r.skipped ? ('没有新内容，已跳过 ' + r.skipped + ' 条重复') : '没有可添加的内容');
+      return;
+    }
+    _tlCommit(kind);
+    rerender();
+    toast('已添加 ' + r.added + ' 条' + (r.skipped ? '，跳过 ' + r.skipped + ' 条重复' : ''));
+  };
+  if (typeof batchImportModal === 'function') {
+    batchImportModal(title, '', onOk);
+    return;
+  }
+  confirmModal(title, '每行一条', function (v) {
+    var lines = String(v || '').split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!lines.length) { toast('没有可添加的内容'); return; }
+    onOk(lines);
+  }, { textarea: '' });
+}
+
+function _tlBindSection(body, kind, contactId, side, rerender) {
+  var section = body.querySelector('[data-tl-section]');
+  if (!section) return;
+  var st = _tlState(kind, contactId, side);
+
+  var search = section.querySelector('[data-tl-search]');
+  if (search) {
+    search.addEventListener('input', function () {
+      st.q = search.value;
+      var listEl = section.querySelector('[data-tl-list]');
+      if (listEl) listEl.innerHTML = _tlListInnerHtml(kind, contactId, side, st);
+    });
+  }
+
+  var input = section.querySelector('[data-tl-input]');
+  var addBtn = section.querySelector('[data-tl-add]');
+  var doAdd = function () {
+    var v = input ? String(input.value || '').trim() : '';
+    if (!v) { if (input) input.focus(); return; }
+    var r = _tlAddMany(kind, contactId, side, [v]);
+    if (!r.added) { toast('已经有了'); return; }
+    if (input) input.value = '';
+    _tlCommit(kind);
+    rerender();
+  };
+  if (addBtn) addBtn.addEventListener('click', doAdd);
+  if (input) {
     input.addEventListener('keydown', function (e) {
       if (e.key === 'Enter') doAdd();
     });
   }
-  body.querySelectorAll('[data-stdel]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      var i = Number(b.getAttribute('data-stdel'));
-      statusPoolOf(contactId).splice(i, 1);
-      saveData();
-      if (typeof refreshActiveStatus === 'function') refreshActiveStatus();
-      rerender();
+
+  section.querySelectorAll('[data-tl-act]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var act = btn.getAttribute('data-tl-act');
+      if (act === 'batch') {
+        st.batch = !st.batch;
+        if (!st.batch) st.sel = [];
+        rerender();
+      } else if (act === 'multi-add') {
+        _tlBatchAdd(kind, contactId, side, rerender);
+      } else if (act === 'import') {
+        _tlImportFile(kind, contactId, side, rerender);
+      } else if (act === 'export') {
+        _tlExport(kind, contactId, side);
+      } else if (act === 'dedupe') {
+        _tlDedupe(kind, contactId, side, rerender);
+      }
     });
   });
+
+  section.querySelectorAll('[data-tl-batch]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var act = btn.getAttribute('data-tl-batch');
+      if (act === 'cancel') {
+        st.batch = false;
+        st.sel = [];
+        rerender();
+        return;
+      }
+      if (act === 'select-all') {
+        if (_tlVisibleAllSelected(kind, contactId, side, st)) {
+          st.sel = [];
+          toast('已取消全选');
+        } else {
+          var picked = Object.create(null);
+          st.sel.forEach(function (v) { picked[v] = true; });
+          _tlFiltered(kind, contactId, side, st).forEach(function (row) {
+            if (!picked[row.v]) { picked[row.v] = true; st.sel.push(row.v); }
+          });
+          toast('已选中 ' + st.sel.length + ' 条');
+        }
+        rerender();
+        return;
+      }
+      if (!st.sel.length) { toast('请先选择内容'); return; }
+      if (act === 'delete') {
+        var n = st.sel.length;
+        confirmModal('批量删除', '确定删除选中的 ' + n + ' 条' +
+          (kind === 'poke' ? '拍一拍' : '状态字卡') + '？', function () {
+          var kill = Object.create(null);
+          st.sel.forEach(function (v) { kill[_tlNorm(v)] = true; });
+          var next = _tlList(kind, contactId, side).filter(function (v) {
+            return !kill[_tlNorm(v)];
+          });
+          _tlSetList(kind, contactId, side, next);
+          st.sel = [];
+          st.batch = false;
+          _tlCommit(kind);
+          rerender();
+          toast('已删除 ' + n + ' 条');
+        }, { danger: true });
+      } else if (act === 'move' && kind === 'poke') {
+        var otherSide = side === 'mine' ? 'partner' : 'mine';
+        var selected = Object.create(null);
+        st.sel.forEach(function (v) { selected[_tlNorm(v)] = true; });
+        var src = _tlList(kind, contactId, side);
+        var dst = _tlList(kind, contactId, otherSide);
+        var keep = [];
+        var moving = [];
+        src.forEach(function (v) {
+          if (selected[_tlNorm(v)]) moving.push(v);
+          else keep.push(v);
+        });
+        var seen = Object.create(null);
+        dst.forEach(function (v) { seen[_tlNorm(v)] = true; });
+        moving.forEach(function (v) {
+          if (!seen[_tlNorm(v)]) { seen[_tlNorm(v)] = true; dst.push(v); }
+        });
+        _tlSetList(kind, contactId, side, keep);
+        var moved = moving.length;
+        st.sel = [];
+        st.batch = false;
+        _tlCommit(kind);
+        rerender();
+        toast('已移动 ' + moved + ' 条到' + _tlSideLabel(otherSide));
+      }
+    });
+  });
+
+  var listEl = section.querySelector('[data-tl-list]');
+  if (listEl) {
+    listEl.addEventListener('click', function (e) {
+      var card = e.target.closest('.rl-card');
+      if (!card) return;
+      var idx = Number(card.getAttribute('data-tl-idx'));
+      if (st.batch) {
+        var v = card.getAttribute('data-tl-item');
+        var vi = st.sel.indexOf(v);
+        if (vi === -1) st.sel.push(v); else st.sel.splice(vi, 1);
+        rerender();
+        return;
+      }
+      var actBtn = e.target.closest('[data-tl-item-act]');
+      if (!actBtn) return;
+      var act = actBtn.getAttribute('data-tl-item-act');
+      if (act === 'edit') _tlEditItem(kind, contactId, side, idx, rerender);
+      else if (act === 'delete') _tlDeleteItem(kind, contactId, side, idx, rerender);
+    });
+  }
 }
 
 /* ---------- 语音条（只做专属） ---------- */
