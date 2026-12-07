@@ -48,6 +48,13 @@
         }
         return (window.APP_PREFIX || '') + 'companionDiary';
     }
+    // 指定梦角的日记键：闪退补录 / 异步写入时不能依赖“当前梦角”，否则会写错人
+    function getKeyFor(cid) {
+        if (typeof window.getStorageKeyFor === 'function') {
+            return window.getStorageKeyFor('companionDiary', cid);
+        }
+        return (window.APP_PREFIX || '') + 'companionDiary__' + (cid || 'default');
+    }
     // 旧键名：Kismet 没有旧的全局日记，直接和当前梦角同一个键
     function _getOldKey() {
         return getKey();
@@ -79,11 +86,15 @@
             console.warn('[companion-diary] save failed:', e);
         }
     }
-    // 暴露给 companion.js 调用：添加一条新记录
-    window.addCompanionDiaryEntry = async function(entry) {
-        if (!entry || !entry.mode) return;
+    // 暴露给 companion.js 调用：往指定梦角的日记里添加一条记录。
+    // 读取 → 追加 → 写回全程只操作目标梦角的 key，避免：
+    //   1. SESSION_ID / 当前梦角切换时写错人；
+    //   2. 用内存里的空数组覆盖掉库里已有的历史记录；
+    //   3. 两条记录同时写入时互相覆盖（每次都从库里的最新列表合并）。
+    window.addCompanionDiaryEntryFor = async function(cid, entry) {
+        if (!entry || !entry.mode) return false;
         const rec = {
-            id: entry.id || Date.now(),
+            id: entry.id || (Date.now() + '_' + Math.random().toString(36).slice(2, 6)),
             ts: entry.ts || Date.now(),
             mode: entry.mode,
             duration: entry.duration || 0,
@@ -92,21 +103,38 @@
             partnerNote: entry.partnerNote || '',
             userNote: entry.userNote || ''
         };
-        // 关键修复：写入前先从 localforage 重新加载最新数据。
-        // 原因：init() 调用 loadDiary() 时 SESSION_ID 可能尚未就绪（异步初始化），
-        // 导致 getKey() 返回无 SESSION_ID 的旧 key，读到 null，_diaryEntries 为空。
-        // 陪伴结束时（SESSION_ID 已就绪），直接 unshift 空数组再 save 会用 [新记录]
-        // 覆盖掉 localforage 正确 key 里的所有历史记录。
-        // 重新 loadDiary() 此时 SESSION_ID 必然已就绪，可读到正确的历史数据。
-        await loadDiary();
-        // 防重复写入（理论上同一条记录不应被写两次）
-        if (_diaryEntries.some(function(e) { return String(e.id) === String(rec.id); })) {
-            console.warn('[companion-diary] 重复 entry，跳过：', rec.id);
-            return;
+        const key = getKeyFor(cid);
+        let list = [];
+        try {
+            const saved = await localforage.getItem(key);
+            if (Array.isArray(saved)) list = saved.slice();
+        } catch (e) {
+            console.warn('[companion-diary] 读取失败，放弃写入以免覆盖:', e);
+            return false;
         }
-        _diaryEntries.unshift(rec);
-        await saveDiary();
-        window._companionDiaryEntries = _diaryEntries;
+        // 防重复写入（同一条记录不应被写两次）
+        if (list.some(function(e) { return String(e.id) === String(rec.id); })) {
+            // 返回 'exists' 而不是 false：调用方（闪退补录）需要知道“已经记过了”，
+            // 从而可以安全地清掉 live session，而不是把它当成失败后永久保留重试。
+            return 'exists';
+        }
+        list.unshift(rec);
+        list.sort(function(a, b) { return (b.ts || 0) - (a.ts || 0); });
+        try {
+            await localforage.setItem(key, list);
+        } catch (e) {
+            console.warn('[companion-diary] 保存失败:', e);
+            return false;
+        }
+        // 如果正是当前打开的梦角，顺手刷新内存缓存
+        if ((window._companionCid || 'default') === (cid || 'default')) {
+            _diaryEntries = list;
+            window._companionDiaryEntries = list;
+        }
+        return true;
+    };
+    window.addCompanionDiaryEntry = async function(entry) {
+        return window.addCompanionDiaryEntryFor(window._companionCid, entry);
     };
 
     // 供导入逻辑调用：合并写入陪伴日记（以 id 去重，不覆盖已有条目）
@@ -127,7 +155,7 @@
     };
 
     // ─── 字卡随机抽取（梦角的备注） ──────────────────
-    // 抽 1~2 句，从启用的字卡库里随机；30% 概率返回空（梦角不记录）
+    // 抽 1~2 句，从启用的字卡库里随机；20% 概率返回空（梦角不记录）
     window.pickCompanionDiaryCards = function() {
         // 20% 概率不记录
         if (Math.random() < 0.2) return '';

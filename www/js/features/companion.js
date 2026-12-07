@@ -9,6 +9,9 @@
     // ─── 常量 ────────────────────────────────────────────────────────────────
 
     const STORAGE_KEY = 'companionData';
+    // 只过滤“点一下就退出”的误触；几秒钟的真实陪伴也应该记录。
+    // 之前是 30 秒，导致很多短时间陪陪同被直接丢弃。
+    const MIN_RECORD_SECONDS = 3;
 
     const MODES = {
         study:    {
@@ -177,6 +180,27 @@
         }
     }
 
+    // 深拷贝 + 过滤临时字段 / 失效 blob URL。保存在内存里的占位条目不会被改坏。
+    function _serializeCompanionData(data) {
+        const toSave = JSON.parse(JSON.stringify(data, function (k, v) {
+            // 过滤临时字段
+            if (k === '_uploading' || k === '_progress' || k === '_localOnly') return undefined;
+            // 过滤 blob URL（data 字段只允许 base64 或 oss://）
+            if (k === 'data' && typeof v === 'string' && v.startsWith('blob:')) return undefined;
+            return v;
+        }));
+        // 过滤掉 data 为空（被上面过滤掉 blob URL）的背景条目
+        const modes = ['study', 'work', 'exercise', 'sleep', 'eat', 'slack'];
+        modes.forEach(function (m) {
+            if (toSave.backgrounds && Array.isArray(toSave.backgrounds[m])) {
+                toSave.backgrounds[m] = toSave.backgrounds[m].filter(function (bg) {
+                    return bg && bg.data; // data 为空的条目（blob URL 被过滤）不保存
+                });
+            }
+        });
+        return toSave;
+    }
+
     async function saveCompanionData() {
         try {
             const key = typeof getStorageKey === 'function'
@@ -190,7 +214,7 @@
                 try { existing = await localforage.getItem(key); } catch (e) {}
                 if (existing && !_isCompanionDataEmpty(existing)) {
                     console.warn('[companion] 跳过保存：当前内存没有对应梦角的数据，避免覆盖存档', key);
-                    return;
+                    return false;
                 }
             }
             // 注意：不能再无条件拒绝“空数据”保存。
@@ -198,29 +222,37 @@
             // 只要这个 key 成功加载过（_companionLoadedKey === key），空数据就是用户的选择。
 
             // 保存前深拷贝并过滤掉：blob URL（刷新失效）、临时上传状态字段
-            const toSave = JSON.parse(JSON.stringify(companionData, function (k, v) {
-                // 过滤临时字段
-                if (k === '_uploading' || k === '_progress' || k === '_localOnly') return undefined;
-                // 过滤 blob URL（data 字段只允许 base64 或 oss://）
-                if (k === 'data' && typeof v === 'string' && v.startsWith('blob:')) return undefined;
-                return v;
-            }));
-            // 过滤掉 data 为空（被上面过滤掉 blob URL）的背景条目
-            const modes = ['study', 'work', 'exercise', 'sleep', 'eat', 'slack'];
-            modes.forEach(function (m) {
-                if (toSave.backgrounds && Array.isArray(toSave.backgrounds[m])) {
-                    toSave.backgrounds[m] = toSave.backgrounds[m].filter(function (bg) {
-                        return bg && bg.data; // data 为空的条目（blob URL 被过滤）不保存
-                    });
-                }
-            });
-
-            await localforage.setItem(key, toSave);
+            await localforage.setItem(key, _serializeCompanionData(companionData));
             _companionLoadedKey = key;
             _companionLoadFailed = false;
+            return true;
         } catch (e) {
             console.warn('[companion] 保存数据失败', e);
+            return false;
         }
+    }
+
+    // 把上传好的素材写回“发起上传时那位梦角”的 key。
+    // 上传是异步的，用户可能中途切到别的梦角；此时不能直接 push 进当前内存，
+    // 否则会写进别人的数据或被 saveCompanionData 的保护逻辑跳过，表现为“上传后消失”。
+    async function appendCompanionMediaForKey(cid, group, mode, items) {
+        const key = (typeof window.getStorageKeyFor === 'function')
+            ? window.getStorageKeyFor(STORAGE_KEY, cid)
+            : (window.APP_PREFIX || 'CHAT_APP_V3_') + STORAGE_KEY + '__' + (cid || 'default');
+        let data = null;
+        try { data = await localforage.getItem(key); } catch (e) { data = null; }
+        if (!data || typeof data !== 'object') data = _emptyData();
+        if (!data[group] || typeof data[group] !== 'object' || Array.isArray(data[group])) data[group] = {};
+        if (!Array.isArray(data[group][mode])) data[group][mode] = [];
+        (Array.isArray(items) ? items : [items]).forEach(function (it) {
+            if (it) data[group][mode].push(it);
+        });
+        await localforage.setItem(key, _serializeCompanionData(data));
+        // 如果当前还停在这位梦角，重新装载一次，让界面立刻看到新增素材
+        if ((window._companionCid || 'default') === (cid || 'default')) {
+            try { await loadCompanionData(); } catch (e) {}
+        }
+        return true;
     }
 
     // ─── 阶段三B：云端媒体缓存（session 内复用 blob URL，退出陪伴时清理）────
@@ -573,11 +605,14 @@
     let _sessionStartTime = null;   // 进陪伴页时记录
     let _originalSessionStartTime = null; // 最初的开始时间（不受延长影响）
     let _accumulatedExtendTime = 0; // 之前几段陪伴累计时长（继续陪伴时累加）
+    // 本次陪伴的唯一 id：正常结束写日记、闪退补录都复用它，避免同一次陪伴被记两遍
+    let _companionSessionId = null;
 
     function startSessionClock() {
         _sessionStartTime = Date.now();
         _originalSessionStartTime = Date.now();
         _accumulatedExtendTime = 0;
+        _companionSessionId = 'companion-session-' + _sessionStartTime;
     }
     function getElapsedSeconds() {
         if (!_sessionStartTime) return 0;
@@ -1895,12 +1930,11 @@
         // 阶段三B：清理媒体 blob URL 缓存
         try { _clearMediaCache(); } catch (e) {}
 
-        // 清除闪退恢复用的 live session（陪伴正常结束）
-        try { localforage.removeItem(getLiveSessionKey()).catch(() => {}); } catch (e) {}
-
         // 计算本次时长 + 写入陪伴日记（在状态被清空之前）
         const _diaryDurSec = getElapsedSeconds();
         const _diaryMode = currentMode;
+        const _diaryEndTs = Date.now();
+        const _diaryStartTs = _diaryEndTs - _diaryDurSec * 1000;
         const _diaryInitiator = window._companionSessionInitiator === 'partner' ? 'partner' : 'user';
 
         // 默认留痕，除非显式 skipLogEvent
@@ -1915,23 +1949,31 @@
             sendChatEvent(sceneIcon, label, elapsed);
         }
 
-        // 写入陪伴日记（只有真正陪伴过、且时长 ≥ 30 秒才记录，避免误触）
+        // 写入陪伴日记（只过滤点一下就退出的误触；几秒的陪伴也记录）
         try {
-            if (_diaryMode && _diaryDurSec >= 30 && typeof window.addCompanionDiaryEntry === 'function') {
+            if (_diaryMode && _diaryDurSec >= MIN_RECORD_SECONDS && typeof window.addCompanionDiaryEntry === 'function') {
                 const partnerNote = (typeof window.pickCompanionDiaryCards === 'function')
                     ? window.pickCompanionDiaryCards()
                     : '';
-                window.addCompanionDiaryEntry({
-                    ts: Date.now() - _diaryDurSec * 1000, // 用开始时间作为时间戳
+                const write = window.addCompanionDiaryEntry({
+                    id: _companionSessionId || ('companion-session-' + Math.round(_diaryStartTs)),
+                    ts: _diaryStartTs, // 用开始时间作为时间戳
                     mode: _diaryMode,
                     duration: _diaryDurSec,
                     initiator: _diaryInitiator,
                     partnerNote: partnerNote,
                     userNote: ''
                 });
+                // 等日记真正写进 IndexedDB 后再清 live session：
+                // 中途被杀的话，下次启动还能靠 live session 补录，不会两头落空。
+                Promise.resolve(write).then(clearLiveSession, clearLiveSession);
+            } else {
+                // 太短不记录，也要清掉现场，避免下次启动反复补录
+                clearLiveSession();
             }
         } catch (e) {
             console.warn('[companion] write diary error:', e);
+            clearLiveSession();
         }
 
         // 停止语音
@@ -1949,7 +1991,9 @@
 
         // 清空会话时钟
         _sessionStartTime = null;
+        _originalSessionStartTime = null;
         _accumulatedExtendTime = 0;
+        _companionSessionId = null;
         window._companionSessionInitiator = null;
 
         // 清空本次对话 + 气泡 + typing
@@ -2332,8 +2376,9 @@
         const newHandler = async (e) => {
             const files = Array.from(e.target.files);
             if (files.length === 0) return;
-            let addedCount = 0;
-            let firstAddedId = null;
+            let added = [];
+            const uploadCid = window._companionCid || 'default';
+            const mode = currentMode || 'study';
             await ensureDataLoaded();
             for (const file of files) {
                 const isAudio = file.type.startsWith('audio/') ||
@@ -2341,8 +2386,6 @@
                 if (!isAudio) continue;
                 if (file.size > 40 * 1024 * 1024) continue;
                 try {
-                    const id = generateId();
-                    if (!firstAddedId) firstAddedId = id;
                     let mediaData = null;
                     let cloudKey = null;
                     try {
@@ -2354,23 +2397,34 @@
                         console.warn('[companion] 白噪音云端上传失败，降级本地', e);
                         mediaData = await readFileAsBase64(file);
                     }
-                    companionData.noises[currentMode].push({
-                        id,
+                    added.push({
+                        id: generateId(),
                         data: mediaData,
                         cloudKey,
                         name: file.name.replace(/\.[^/.]+$/, ''),
                         addedAt: Date.now()
                     });
-                    addedCount++;
                 } catch (err) {
                     console.error('[companion] 白噪音读取失败', err);
                 }
             }
-            if (addedCount > 0) {
-                await saveCompanionData();
-                notify(`已添加 ${addedCount} 段音乐`, 'success');
-                // 刷新卡片显示
-                openNoiseListCard();
+            if (added.length > 0) {
+                const currentCid = window._companionCid || 'default';
+                let ok = true;
+                if (currentCid === uploadCid) {
+                    if (!companionData.noises[mode]) companionData.noises[mode] = [];
+                    companionData.noises[mode].push(...added);
+                    ok = await saveCompanionData();
+                } else {
+                    await appendCompanionMediaForKey(uploadCid, 'noises', mode, added);
+                }
+                if (!ok) {
+                    notify('保存失败，可能是存储空间不足；请重试或先清理旧素材', 'error', 4000);
+                } else {
+                    notify(`已添加 ${added.length} 段音乐`, 'success');
+                    // 刷新卡片显示
+                    openNoiseListCard();
+                }
             }
             e.target.value = '';
         };
@@ -2564,6 +2618,8 @@
                 ? _sessionStartTime - Math.floor((_accumulatedExtendTime || 0) * 1000)
                 : Date.now();
             const payload = {
+                contactId: window._companionCid || null,
+                sessionId: _companionSessionId || ('companion-session-' + virtualStartTs),
                 startTs: virtualStartTs,
                 heartbeatTs: Date.now(),
                 mode: currentMode,
@@ -2607,6 +2663,7 @@
             try {
                 currentMode = session.mode;
                 window._companionSessionInitiator = session.initiator || 'user';
+                _companionSessionId = session.sessionId || ('companion-session-' + session.startTs);
                 _accumulatedExtendTime = session.accumulatedExtendTime || 0;
                 // 用真实墙上时间算（不暂停）
                 const elapsedSinceStart = Math.floor((Date.now() - session.startTs) / 1000) + _accumulatedExtendTime;
@@ -2635,30 +2692,117 @@
                 return false;
             }
         },
-        // 把会话作为已完成日记保存
-        saveSessionAsDiary: async function(session) {
-            if (!session || !session.mode) return;
-            // 按真实墙上时间算
-            let duration = Math.max(0, Math.floor((Date.now() - session.startTs) / 1000) + (session.accumulatedExtendTime || 0));
+        // 把会话作为已完成日记保存（endTs 用于闪退补录：只算到最后一次心跳，不把重启等待时间算进去）
+        saveSessionAsDiary: async function(session, opts) {
+            opts = opts || {};
+            if (!session || !session.mode) return false;
+            const cid = opts.cid || session.contactId || window._companionCid;
+            const endTs = Math.min(Number(opts.endTs) || Date.now(), Date.now());
+            const startTs = Number(session.startTs) || endTs;
+            let duration = Math.max(0, Math.floor((endTs - startTs) / 1000) + (session.accumulatedExtendTime || 0));
             // 倒计时模式：时长不能超过总时长（时间到了就是到了）
             if (session.isCountdown && session.totalSeconds && duration > session.totalSeconds) {
                 duration = session.totalSeconds;
             }
-            if (duration < 30) return; // 太短，不记
-            // 走正常字卡逻辑（30% 不写、70% 抽 1-2 句）
+            if (duration < MIN_RECORD_SECONDS) return false; // 太短，按误触处理
+            // 走正常字卡逻辑（20% 不写、80% 抽 1-2 句）
             const partnerNote = (typeof window.pickCompanionDiaryCards === 'function')
                 ? window.pickCompanionDiaryCards()
                 : '';
-            if (typeof window.addCompanionDiaryEntry === 'function') {
-                await window.addCompanionDiaryEntry({
-                    ts: session.startTs,
-                    mode: session.mode,
-                    duration: duration,
-                    initiator: session.initiator || 'user',
-                    partnerNote: partnerNote,
-                    userNote: ''
-                });
+            const rec = {
+                // 用开始时间做 id：正常结束与闪退补录共用同一个 id，绝不会写重复
+                id: session.sessionId || ('companion-session-' + startTs),
+                ts: startTs,
+                mode: session.mode,
+                duration: duration,
+                initiator: session.initiator || 'user',
+                partnerNote: partnerNote,
+                userNote: ''
+            };
+            if (typeof window.addCompanionDiaryEntryFor === 'function') {
+                return await window.addCompanionDiaryEntryFor(cid, rec);
             }
+            if (typeof window.addCompanionDiaryEntry === 'function') {
+                await window.addCompanionDiaryEntry(rec);
+                return true;
+            }
+            return false;
+        },
+        // 启动时扫描未正常结束的陪伴会话，把中断的时长补录进日记。
+        // 之前只写了 live session，但启动时没人读，导致闪退/被杀后这次陪伴直接消失。
+        recoverInterruptedSessions: async function() {
+            if (!window.CompanionStore || typeof CompanionStore.keys !== 'function') return 0;
+            let keys = [];
+            try { keys = await CompanionStore.keys(); } catch (e) { return 0; }
+            const liveKeys = (keys || []).filter(function(k) {
+                return String(k).indexOf('companionLiveSession') === 0;
+            });
+            let recorded = 0;
+            for (let i = 0; i < liveKeys.length; i++) {
+                const key = liveKeys[i];
+                let session = null;
+                try { session = await CompanionStore.getItem(key); } catch (e) {}
+                const raw = String(key);
+                const cut = raw.lastIndexOf('__');
+                const cid = (session && session.contactId) || (cut >= 0 ? raw.slice(cut + 2) : null);
+                const c = (cid && typeof memberById === 'function') ? memberById(cid) : null;
+                const valid = !!(
+                    session && session.mode && MODES[session.mode] && c &&
+                    !(typeof isGroupContact === 'function' && isGroupContact(c))
+                );
+                if (!valid) {
+                    try { await CompanionStore.removeItem(key); } catch (e) {}
+                    continue;
+                }
+                const endTs = Math.min(Date.now(), Number(session.heartbeatTs) || Date.now());
+                let duration = Math.max(0, Math.floor((endTs - Number(session.startTs || endTs)) / 1000) + (session.accumulatedExtendTime || 0));
+                if (session.isCountdown && session.totalSeconds && duration > session.totalSeconds) {
+                    duration = session.totalSeconds;
+                }
+                if (duration < MIN_RECORD_SECONDS) {
+                    // 不足最小记录时长，直接清掉，避免每次启动都重复处理
+                    try { await CompanionStore.removeItem(key); } catch (e) {}
+                    continue;
+                }
+                const prevCid = window._companionCid;
+                let ok = false;
+                try {
+                    window._companionCid = cid;
+                    ok = await window._companionRecoverModule.saveSessionAsDiary(session, { cid: cid, endTs: endTs });
+                } finally {
+                    window._companionCid = prevCid;
+                }
+                if (ok) {
+                    // 'exists'：正常退出时已经记过，只清掉现场，不再重复写聊天事件
+                    if (ok !== 'exists') {
+                        recorded++;
+                        // 在主聊天里留一条记录，方便回看
+                        try {
+                            if (typeof addMessage === 'function') {
+                                addMessage({
+                                    id: (typeof newId === 'function' ? newId() : String(Date.now())),
+                                    contactId: cid,
+                                    sender: null,
+                                    text: '陪伴因应用关闭已结束',
+                                    image: null,
+                                    voice: null,
+                                    timestamp: endTs,
+                                    status: 'read',
+                                    favorited: false,
+                                    recalled: false,
+                                    replyTo: null,
+                                    type: 'call',
+                                    icon: (MODES[session.mode] && MODES[session.mode].icon) || 'fa-hand-holding-heart',
+                                    detail: formatElapsed(duration)
+                                }, { silent: true });
+                            }
+                        } catch (e) {}
+                    }
+                    // 补录成功（或本来就在）才清掉现场；真正失败则保留，下次启动继续尝试
+                    try { await CompanionStore.removeItem(key); } catch (e) {}
+                }
+            }
+            return recorded;
         }
     };
 
@@ -3592,7 +3736,7 @@
 
     async function recordHistory() {
         const elapsed = isCountdown ? (totalSeconds - timerSeconds) : timerSeconds;
-        if (elapsed < 5) return; // 不足5秒不记录
+        if (elapsed < MIN_RECORD_SECONDS) return; // 只过滤误触，短时间陪伴也记录
         companionData.history = companionData.history || [];
         companionData.history.unshift({
             mode: currentMode,
@@ -3798,6 +3942,9 @@
         }
         if (file.size > 100 * 1024 * 1024) notify('文件较大，上传可能需要一些时间', 'info', 3000);
 
+        // 记录发起上传时的梦角：上传是异步的，中途可能已经切到别的梦角，
+        // 完成后必须把素材写回原来那位，不能写进当前内存。
+        const uploadCid = window._companionCid || 'default';
         await ensureDataLoaded();
         const mode = _mgrState.bg;
         const id = generateId();
@@ -3876,19 +4023,42 @@
             placeholder._uploading = false;
             delete placeholder._progress;
             if (mediaData !== localUrl) URL.revokeObjectURL(localUrl);
-            await saveCompanionData();
-            renderCompanionBgManager(); // 上传完成后全量刷一次（去掉进度条，显示勾选）
-            notify('背景已添加', 'success');
+            const currentCid = window._companionCid || 'default';
+            const stillHere = currentCid === uploadCid &&
+                Array.isArray(companionData.backgrounds[mode]) &&
+                companionData.backgrounds[mode].indexOf(placeholder) !== -1;
+            if (stillHere) {
+                const ok = await saveCompanionData();
+                if (!ok) {
+                    notify('保存失败，可能是存储空间不足；请重试或先清理旧素材', 'error', 4000);
+                } else {
+                    notify('背景已添加', 'success');
+                }
+            } else {
+                // 已经切走：直接写回发起上传的那位梦角
+                await appendCompanionMediaForKey(uploadCid, 'backgrounds', mode, {
+                    id: id,
+                    type: isVideo ? 'video' : 'image',
+                    data: mediaData,
+                    cloudKey: cloudKey,
+                    name: file.name,
+                    addedAt: Date.now()
+                });
+                notify('背景已添加到原梦角', 'success');
+            }
+            if (currentCid === uploadCid) renderCompanionBgManager(); // 上传完成后全量刷一次（去掉进度条，显示勾选）
         } catch (err) {
             console.error('[companion] 背景上传失败', err);
             // 上传失败：不能把 blob URL 存进 localforage（刷新后会失效报错）
             // 直接从数组里移除这条记录，告知用户重试
-            const idx = companionData.backgrounds[mode].indexOf(placeholder);
-            if (idx !== -1) companionData.backgrounds[mode].splice(idx, 1);
+            if (Array.isArray(companionData.backgrounds[mode])) {
+                const idx = companionData.backgrounds[mode].indexOf(placeholder);
+                if (idx !== -1) companionData.backgrounds[mode].splice(idx, 1);
+            }
             URL.revokeObjectURL(localUrl);
             notify('添加失败，请重试（文件可能过大）', 'error', 3000);
             await saveCompanionData();
-            renderCompanionBgManager();
+            if ((window._companionCid || 'default') === uploadCid) renderCompanionBgManager();
         }
         e.target.value = '';
     }
@@ -3897,9 +4067,11 @@
     async function handleMgrVoiceUpload(e) {
         const files = Array.from(e.target.files);
         if (!files.length) return;
+        const uploadCid = window._companionCid || 'default';
         await ensureDataLoaded();
+        const mode = _mgrState.voice;
 
-        let addedCount = 0;
+        let added = [];
         let skippedCount = 0;
         for (const file of files) {
             const isAudio = file.type.startsWith('audio/') ||
@@ -3918,23 +4090,34 @@
                     const base64 = await readFileAsBase64(file);
                     mediaData = base64;
                 }
-                companionData.voices[_mgrState.voice].push({
+                added.push({
                     id: generateId(),
                     data: mediaData,
                     cloudKey,
                     name: file.name.replace(/\.[^/.]+$/, ''),
                     addedAt: Date.now()
                 });
-                addedCount++;
             } catch (err) {
                 console.error('[companion] 语音读取失败', err);
                 skippedCount++;
             }
         }
-        if (addedCount > 0) {
-            await saveCompanionData();
-            renderCompanionVoiceManager();
-            notify(`已添加 ${addedCount} 段语音${skippedCount ? `（${skippedCount} 个跳过）` : ''}`, 'success');
+        if (added.length > 0) {
+            const currentCid = window._companionCid || 'default';
+            let ok = true;
+            if (currentCid === uploadCid) {
+                if (!companionData.voices[mode]) companionData.voices[mode] = [];
+                companionData.voices[mode].push(...added);
+                ok = await saveCompanionData();
+                if (ok) renderCompanionVoiceManager();
+            } else {
+                await appendCompanionMediaForKey(uploadCid, 'voices', mode, added);
+            }
+            if (!ok) {
+                notify('保存失败，可能是存储空间不足；请重试或先清理旧素材', 'error', 4000);
+            } else {
+                notify(`已添加 ${added.length} 段语音${skippedCount ? `（${skippedCount} 个跳过）` : ''}`, 'success');
+            }
         } else if (skippedCount > 0) {
             notify('请选择音频文件（mp3/m4a/wav 等）', 'warning');
         }
@@ -4015,9 +4198,11 @@
     // ── 上传：白噪音 ──
     async function handleMgrNoiseUpload(e) {
         const files = Array.from(e.target.files);
-        let addedCount = 0;
+        let added = [];
         let skippedCount = 0;
+        const uploadCid = window._companionCid || 'default';
         await ensureDataLoaded();
+        const mode = _mgrState.noise;
         for (const file of files) {
             const isAudio = file.type.startsWith('audio/') ||
                 /\.(mp3|m4a|aac|wav|ogg|flac|amr|opus)$/i.test(file.name);
@@ -4034,23 +4219,34 @@
                     const base64 = await readFileAsBase64(file);
                     mediaData = base64;
                 }
-                companionData.noises[_mgrState.noise].push({
+                added.push({
                     id: generateId(),
                     data: mediaData,
                     cloudKey,
                     name: file.name.replace(/\.[^/.]+$/, ''),
                     addedAt: Date.now()
                 });
-                addedCount++;
             } catch (err) {
                 console.error('[companion] 白噪音读取失败', err);
                 skippedCount++;
             }
         }
-        if (addedCount > 0) {
-            await saveCompanionData();
-            renderCompanionNoiseManager();
-            notify(`已添加 ${addedCount} 段音乐${skippedCount ? `（${skippedCount} 个跳过）` : ''}`, 'success');
+        if (added.length > 0) {
+            const currentCid = window._companionCid || 'default';
+            let ok = true;
+            if (currentCid === uploadCid) {
+                if (!companionData.noises[mode]) companionData.noises[mode] = [];
+                companionData.noises[mode].push(...added);
+                ok = await saveCompanionData();
+                if (ok) renderCompanionNoiseManager();
+            } else {
+                await appendCompanionMediaForKey(uploadCid, 'noises', mode, added);
+            }
+            if (!ok) {
+                notify('保存失败，可能是存储空间不足；请重试或先清理旧素材', 'error', 4000);
+            } else {
+                notify(`已添加 ${added.length} 段音乐${skippedCount ? `（${skippedCount} 个跳过）` : ''}`, 'success');
+            }
         } else if (skippedCount > 0) {
             notify('请选择音频文件（mp3/m4a/wav 等）', 'warning');
         }
@@ -4493,6 +4689,25 @@
         openCompanionModal();
     }
 
+    // 启动时补录闪退/被杀掉的中断陪伴。等联系人加载完再跑，避免把有效会话误判成已删除梦角。
+    function scheduleCompanionRecovery(tries) {
+        tries = tries || 0;
+        const hasContacts = (typeof contacts !== 'undefined' && Array.isArray(contacts) && contacts.length > 0);
+        if (!hasContacts && tries < 20) {
+            setTimeout(function () { scheduleCompanionRecovery(tries + 1); }, 500);
+            return;
+        }
+        try {
+            Promise.resolve(window._companionRecoverModule.recoverInterruptedSessions())
+                .then(function (n) {
+                    if (n > 0 && typeof toast === 'function') {
+                        toast('已补录 ' + n + ' 条中断的陪伴记录');
+                    }
+                })
+                .catch(function (e) { console.warn('[companion] 补录中断陪伴失败', e); });
+        } catch (e) { console.warn('[companion] 补录中断陪伴失败', e); }
+    }
+
     async function init() {
         try {
             // 先绑定事件，这样按钮立刻可用
@@ -4503,6 +4718,9 @@
 
             // 启动梦角主动邀请的随机定时器（15~60 分钟随机检查，25% 概率触发）
             scheduleRandomInvite();
+
+            // 闪退/被杀后遗留的陪伴现场：启动时补录进日记并清理，不能再让整次陪伴凭空消失
+            setTimeout(function () { scheduleCompanionRecovery(0); }, 2000);
         } catch (e) {
             console.error('[companion] 初始化失败，已跳过陪伴模块以保护主功能', e);
         }
@@ -4539,8 +4757,19 @@
 
     // 切后台 / 关页面前把陪伴数据落盘（IndexedDB 事务提交后才算写完）
     document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'hidden' && dataLoaded) {
-            try { saveCompanionData(); } catch (e) {}
+        if (document.visibilityState === 'hidden') {
+            if (dataLoaded) {
+                try { saveCompanionData(); } catch (e) {}
+            }
+            // 尽量把最后一次心跳写新：被系统杀掉后补录的时长才不会偏差太多
+            if (timerInterval && _sessionStartTime) {
+                try { writeLiveSession(); } catch (e) {}
+            }
+        }
+    });
+    window.addEventListener('pagehide', function () {
+        if (timerInterval && _sessionStartTime) {
+            try { writeLiveSession(); } catch (e) {}
         }
     });
 

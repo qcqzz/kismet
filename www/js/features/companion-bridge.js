@@ -81,8 +81,12 @@
   // ---------- 当前正在陪伴的梦角 ----------
   window._companionCid = null;
 
+  // 指定梦角的键（异步上传/补录时当前梦角可能已经切走，需要写回原来那位）
+  window.getStorageKeyFor = function (base, cid) {
+    return String(base) + '__' + (cid || 'default');
+  };
   window.getStorageKey = function (base) {
-    return String(base) + '__' + (window._companionCid || 'default');
+    return window.getStorageKeyFor(base, window._companionCid);
   };
 
   // 陪伴模块沿用的通知函数名

@@ -335,6 +335,92 @@
     return text;
   }
 
+  // ---------- 娱乐聊天节奏（与主聊天设置对齐） ----------
+  // 音乐厅 / 影院的聊天不再写死 1.2~2.8 秒，而是读取主聊天的
+  // 回复延迟区间、已读不回概率、正在输入、多回复数量，节奏保持同一套。
+  var _entReplyQueue = [];
+  var _entReplying = false;
+
+  function _entSettings() {
+    return (typeof settings !== 'undefined' && settings) ? settings : {};
+  }
+  function _entRand(a, b) {
+    if (typeof randomBetween === 'function') return randomBetween(a, b);
+    return a + Math.random() * (b - a);
+  }
+  function _entReplyDelay() {
+    var s = _entSettings();
+    var mn = Number(s.replyDelayMin);
+    var mx = Number(s.replyDelayMax);
+    if (!isFinite(mn) || mn < 0) mn = 3000;
+    if (!isFinite(mx) || mx < mn) mx = mn;
+    return Math.round(_entRand(mn, mx));
+  }
+  function _entTypingEl(kind) {
+    return document.getElementById('ent-chat-typing-' + kind);
+  }
+  function _entShowTyping(kind, c) {
+    var list = document.getElementById('ent-chat-list-' + kind);
+    if (!list || _entTypingEl(kind)) return;
+    var el = document.createElement('div');
+    el.className = 'ent-msg-sys';
+    el.id = 'ent-chat-typing-' + kind;
+    el.textContent = ((c && c.name) ? c.name : '对方') + '正在输入…';
+    list.appendChild(el);
+    scrollChat(kind);
+  }
+  function _entHideTyping(kind) {
+    var el = _entTypingEl(kind);
+    if (el) el.remove();
+  }
+  function _entDrainReplyQueue() {
+    if (!_entReplyQueue.length) { _entReplying = false; return; }
+    _entReplying = true;
+    var fn = _entReplyQueue.shift();
+    fn();
+  }
+  // 与 core.js 的 triggerDelayedReply/simulateReply 同一套节奏：
+  // 已读不回 → 一次触发 1/2/3 条 → 每条按延迟区间投递 → 首条前显示正在输入。
+  function _entQueueReply(cid, kind) {
+    var s = _entSettings();
+    if (s.replyEnabled === false) return;
+    _entReplyQueue.push(function () {
+      if (Math.random() < (Number(s.readNoReplyChance) || 0)) {
+        _entDrainReplyQueue();
+        return;
+      }
+      var replyCount = Math.random() < 0.75 ? 1 : (Math.random() < 0.95 ? 2 : 3);
+      var totalDelay = 0;
+      for (var i = 0; i < replyCount; i++) {
+        totalDelay += _entReplyDelay();
+        (function (index, delay) {
+          setTimeout(function () {
+            var typing = index === 0 && s.typingIndicatorEnabled !== false;
+            if (typing) {
+              _entShowTyping(kind, (typeof memberById === 'function') ? memberById(cid) : null);
+            }
+            setTimeout(function () {
+              if (typing) _entHideTyping(kind);
+              var st2 = stateFor(cid);
+              var box2 = kind === 'music' ? st2.music.messages : st2.cinema.messages;
+              var reply = partnerReply(cid);
+              pushMsg(box2, 'partner', reply);
+              save();
+              addMainMsg(cid, 'partner', reply);
+              // 只有聊天面板还开着才重绘，避免把用户已经切走的界面拉回来
+              if (document.getElementById('ent-chat-list-' + kind)) {
+                renderChat(kind);
+                scrollChat(kind);
+              }
+              if (index === replyCount - 1) _entDrainReplyQueue();
+            }, Math.round(_entRand(900, 2200)));
+          }, delay);
+        })(i, totalDelay);
+      }
+    });
+    if (!_entReplying) _entDrainReplyQueue();
+  }
+
   function sendEntChat(cid, kind, text) {
     var st = stateFor(cid);
     var box = kind === 'music' ? st.music.messages : st.cinema.messages;
@@ -346,17 +432,7 @@
     renderChat(kind);
     scrollChat(kind);
 
-    if (typeof settings !== 'undefined' && settings.replyEnabled === false) return;
-    setTimeout(function () {
-      var st2 = stateFor(cid);
-      var box2 = kind === 'music' ? st2.music.messages : st2.cinema.messages;
-      var reply = partnerReply(cid);
-      pushMsg(box2, 'partner', reply);
-      save();
-      addMainMsg(cid, 'partner', reply);
-      renderChat(kind);
-      scrollChat(kind);
-    }, 1200 + Math.random() * 1600);
+    _entQueueReply(cid, kind);
   }
 
   // ---------- 弹层 ----------
