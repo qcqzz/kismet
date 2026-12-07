@@ -483,20 +483,32 @@ function _scCheckAutoBackup() {
 }
 
 function _scCheckPersist() {
+  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+  var guarded = !!(window.AutoBackup && typeof AutoBackup.supported === 'function' && AutoBackup.supported());
+  if (native) {
+    // Android WebView 基本不授予 navigator.storage.persist()，这和系统“存储权限”是两件事。
+    // 应用数据在应用私有目录 + 每日自动备份，因此原生端按实际保护能力判定。
+    if (!navigator.storage || !navigator.storage.persisted) {
+      return guarded
+        ? { status: 'pass', detail: 'Android 应用私有目录 + 每日自动备份（WebView 无持久化接口，不影响）' }
+        : { status: 'info', detail: 'Android 应用私有目录可用；请到 设置 → 数据与存储 开启自动备份' };
+    }
+    return navigator.storage.persisted().then(function (ok) {
+      if (ok) return { status: 'pass', detail: '已获得持久化存储，系统不会随意清理本地数据' };
+      return guarded
+        ? { status: 'pass', detail: 'Android 应用私有目录 + 每日自动备份，无需系统存储权限或 WebView 持久化标记' }
+        : { status: 'info', detail: 'Android 应用私有目录可用；请到 设置 → 数据与存储 开启自动备份' };
+    }).catch(function () {
+      return guarded
+        ? { status: 'pass', detail: 'Android 应用私有目录 + 每日自动备份，无需系统存储权限或 WebView 持久化标记' }
+        : { status: 'info', detail: '无法查询持久化状态；请确认 设置 → 数据与存储 的自动备份可用' };
+    });
+  }
   if (!navigator.storage || !navigator.storage.persisted) {
     return { status: 'info', detail: '当前环境不支持查询持久化存储状态' };
   }
-  var native = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
   return navigator.storage.persisted().then(function (ok) {
     if (ok) return { status: 'pass', detail: '已获得持久化存储，系统不会随意清理本地数据' };
-    if (native) {
-      // Android WebView 基本不会授予持久化标记；数据实际在应用私有目录，
-      // 而且每天有自动备份兜底，这里不再当成异常项反复提醒。
-      var guarded = !!(window.AutoBackup && typeof AutoBackup.supported === 'function' && AutoBackup.supported());
-      return guarded
-        ? { status: 'pass', detail: 'Android 应用私有目录 + 每日自动备份，WebView 未授予持久化标记不影响' }
-        : { status: 'info', detail: 'Android WebView 未授予持久化存储；请在 设置 → 数据与存储 里开启自动备份' };
-    }
     return {
       status: 'warn',
       detail: '尚未获得持久化存储，空间不足时系统可能清理数据，建议定期导出备份'

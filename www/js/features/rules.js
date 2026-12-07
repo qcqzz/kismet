@@ -1916,6 +1916,7 @@ function renderDataPanel() {
   var body = DOMElements.settingsBody;
   if (!body) return;
   setSettingsHeader('数据与存储');
+  var nativeApp = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
 
   body.innerHTML =
     '<div class="sub-back" id="dm-back">‹ 返回设置</div>' +
@@ -1936,7 +1937,7 @@ function renderDataPanel() {
     '<div class="dm-actions">' +
       '<button class="sc-btn" id="dm-export"><i class="fas fa-upload"></i> 导出备份</button>' +
       '<button class="sc-btn" id="dm-import"><i class="fas fa-download"></i> 导入备份</button>' +
-      '<button class="sc-btn" id="dm-persist-btn">申请持久化存储</button>' +
+      '<button class="sc-btn" id="dm-persist-btn">' + (nativeApp ? '检查存储保护' : '申请持久化存储') + '</button>' +
     '</div>' +
     '<div class="dm-auto" id="dm-auto">' +
       '<div class="dm-auto-head">' +
@@ -1953,7 +1954,11 @@ function renderDataPanel() {
     '<div class="set-note">数据保存在本机：卸载 App 或清除应用数据会一起删除，建议定期导出备份。' +
     'Android App 会每天自动把完整备份（含图片、语音）写到应用私有目录，只保留最近 3 份，' +
     '清除 WebView 数据后仍可从「自动备份」恢复。' +
-    '图片与语音存放在 IndexedDB，localStorage 只保留引用和最近 300 条聊天作为兜底。</div>';
+    '图片与语音存放在 IndexedDB，localStorage 只保留引用和最近 300 条聊天作为兜底。' +
+    (nativeApp
+      ? '<br>Android 的「存储权限」只用于导出到公共下载目录；应用内数据保存在应用私有目录，不依赖该权限。'
+      : '') +
+    '</div>';
 
   var on = function (id, fn) {
     var el = document.getElementById(id);
@@ -1996,6 +2001,32 @@ function renderDataPanel() {
   on('dm-import', function () { importData(); });
   on('dm-persist-btn', function () {
     var btn = document.getElementById('dm-persist-btn');
+    var nativeApp = !!(window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform());
+    if (nativeApp) {
+      // Android WebView 不会授予 navigator.storage.persist()（和系统存储权限是两件事）。
+      // 应用内数据本来就在应用私有目录，真正兜底的是自动备份，这里改成检查/更新备份。
+      if (btn) btn.disabled = true;
+      var ab = window.AutoBackup;
+      if (ab && typeof ab.supported === 'function' && ab.supported()) {
+        var job = (typeof ab.backupNow === 'function')
+          ? ab.backupNow({ silent: true })
+          : Promise.resolve(null);
+        Promise.resolve(job).then(function (v) {
+          if (btn) btn.disabled = false;
+          toast(v ? '存储保护正常：已更新应用私有目录备份' : '存储保护正常：应用私有目录可用');
+          _dmRefresh();
+        }).catch(function (e) {
+          if (btn) btn.disabled = false;
+          toast('应用私有目录可用，但自动备份失败：' + ((e && e.message) || e));
+          _dmRefresh();
+        });
+      } else {
+        if (btn) btn.disabled = false;
+        toast('应用私有目录可用；当前安装包未启用自动备份');
+        _dmRefresh();
+      }
+      return;
+    }
     if (btn) btn.disabled = true;
     ensurePersistentStorage().then(function (ok) {
       if (btn) btn.disabled = false;
@@ -2144,11 +2175,17 @@ function _dmRefresh(showToast) {
       if (persisted === true) {
         persistEl.classList.add('ok');
         persistEl.textContent = '已获得持久化存储，系统不会随意清理本地数据';
+      } else if (native) {
+        // WebView 的持久化标记在 Android 上基本拿不到，且与系统“存储权限”无关。
+        // 数据在应用私有目录，系统不会自动清理；自动备份才是真正的兜底。
+        var guarded = !!(window.AutoBackup && typeof AutoBackup.supported === 'function' && AutoBackup.supported());
+        persistEl.classList.add(guarded ? 'ok' : 'warn');
+        persistEl.textContent = guarded
+          ? '数据保存在应用私有目录，系统不会自动清理；每天自动备份兜底（无需持久化授权）'
+          : '应用私有目录可用，但自动备份未启用；建议点下方「检查存储保护」更新备份';
       } else if (persisted === false) {
         persistEl.classList.add('warn');
-        persistEl.textContent = native
-          ? '系统未授予持久化存储，WebView 数据仍可能被清理；已每天自动备份到应用私有目录'
-          : '尚未获得持久化存储，空间紧张时系统可能清理数据';
+        persistEl.textContent = '尚未获得持久化存储，空间紧张时系统可能清理数据';
       } else {
         persistEl.textContent = '当前环境不支持查询持久化存储状态';
       }
