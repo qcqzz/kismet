@@ -538,7 +538,7 @@ function recordCall(contactId, kind, opts) {
   callLogs[contactId].unshift({
     id: newId(),
     kind: kind || 'video',
-    ts: Date.now(),
+    ts: Number(opts.ts) || Date.now(),
     duration: Number(opts.duration) || 0,
     missed: !!opts.missed
   });

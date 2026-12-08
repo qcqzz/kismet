@@ -62,6 +62,13 @@ public class KeepAliveReceiver extends BroadcastReceiver {
             } catch (Exception e) {
                 Log.e(TAG, "续调闹钟失败: " + e.getMessage());
             }
+
+            // 周期任务也一起注册/刷新：即使之后闹钟被厂商清掉，JobScheduler 还会兜底。
+            try {
+                KeepAliveJobService.schedule(context);
+            } catch (Exception e) {
+                Log.w(TAG, "注册周期保活任务失败: " + e.getMessage());
+            }
         } finally {
             if (wl != null && wl.isHeld()) {
                 try { wl.release(); } catch (Exception e) {}

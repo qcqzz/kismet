@@ -390,15 +390,17 @@ function _naNative() {
   return !!(window.PushBridge && typeof PushBridge.isNative === 'function' && PushBridge.isNative());
 }
 
-// 后台原生通知用的单条事件（一次性）：到点弹一条通知，并把状态记进待投递
-function _naOneShot(key, cid, kind, at, texts, payload) {
-  var c = _nbContact(cid);
-  if (!c || !at || at <= Date.now()) return null;
+// 后台原生通知用的单条事件（一次性）：到点弹一条通知，并把状态记进待投递。
+// cid 可以为空（日程/经期提醒没有指定梦角），这时用 title 作为通知标题。
+function _naOneShot(key, cid, kind, at, texts, payload, title) {
+  if (!at || at <= Date.now()) return null;
+  var c = cid ? _nbContact(cid) : null;
+  if (cid && !c) return null;
   return {
     key: key,
-    cid: cid,
-    name: _nbTitle(c),
-    avatar: _nbAvatar(c),
+    cid: cid || '',
+    name: title || _nbTitle(c),
+    avatar: c ? _nbAvatar(c) : '',
     kind: kind,
     once: true,
     atMs: at,
@@ -414,7 +416,24 @@ function _naActivitySpec(key) {
   if (key === 'invite-music') return { kind: 'invite', text: '想和你一起听歌', payload: { inviteKind: 'music' } };
   if (key === 'invite-game') return { kind: 'invite', text: '想约你一起玩游戏', payload: { inviteKind: 'game' } };
   if (key === 'write-letter') return { kind: 'letter', text: '给你写了一封信，快去信箱看看吧', payload: { activity: true } };
+  if (key === 'incoming-call') return { kind: 'call', text: '想和你视频通话', payload: {} };
+  if (key === 'redpacket') return { kind: 'redpacket', text: '给你发了一个红包', payload: {} };
   return null;
+}
+
+// 原生通知替某次伙伴活动弹过之后，把该活动推进到下一轮；
+// 否则回到前台时 partnerActivityTick 会看到旧时间已过，再触发一次（重复邀约/来信/来电）。
+function _naAdvanceActivity(cid, key) {
+  try {
+    if (typeof partnerActivities === 'undefined' || !partnerActivities[cid]) return;
+    var spec = null;
+    if (typeof _partnerActivities !== 'undefined') {
+      _partnerActivities.forEach(function (a) { if (a && a.key === key) spec = a; });
+    }
+    if (!spec || typeof spec.nextAt !== 'function') return;
+    partnerActivities[cid][key] = spec.nextAt();
+    if (typeof saveData === 'function') saveData();
+  } catch (e) {}
 }
 
 // 组装排期：按「主动发消息」的间隔往后铺几格，每格轮换一位梦角。
@@ -488,7 +507,7 @@ function buildNativeAlarmItems() {
     }
   } catch (e) {}
 
-  // ---------- 4) 梦角主动活动：邀约 / 主动来信 ----------
+  // ---------- 4) 梦角主动活动：邀约 / 主动来信 / 来电 / 红包 ----------
   try {
     if (typeof _partnerActivities !== 'undefined' && typeof partnerActivities !== 'undefined') {
       singles.forEach(function (c) {
@@ -504,13 +523,37 @@ function buildNativeAlarmItems() {
           }
           var at = Number(st[a.key]) || 0;
           if (!at || at <= now) return;
-          // 概率类活动（来信 40%）每次同步重新掷一次；后台冻结时以最后一次为准
+          // 概率类活动（来信 40% / 红包 8% / 来电 25%）每次同步重新掷一次；
+          // 后台冻结时以最后一次为准。
           var ch = typeof a.chance === 'function' ? Number(a.chance(c)) : 100;
           if (!(ch >= 100) && !(Math.random() * 100 < ch)) return;
           var it = _naOneShot('act:' + a.key + ':' + c.id, c.id, spec.kind, at,
             [spec.text], spec.payload);
           if (it) extras.push(it);
         });
+      });
+    }
+  } catch (e) {}
+
+  // ---------- 4.5) 日程 / 经期提醒（可指定梦角，也可以不指定） ----------
+  try {
+    if (window.ScheduleApp && typeof ScheduleApp.listPendingReminders === 'function' && _nbKindOn('schedule')) {
+      ScheduleApp.listPendingReminders().forEach(function (r) {
+        // 已经到点但还在 90 秒补弹窗口内的，也交给原生立刻弹，避免刚好切后台漏掉
+        var at = Math.max(r.at, Date.now() + 1500);
+        var it = _naOneShot('sch:' + r.key, r.cid, 'schedule', at,
+          [r.text], { key: r.key }, '日程提醒');
+        if (it) extras.push(it);
+      });
+    }
+  } catch (e) {}
+  try {
+    if (window.PeriodApp && typeof PeriodApp.listPendingReminders === 'function' && _nbKindOn('period')) {
+      PeriodApp.listPendingReminders().forEach(function (r) {
+        var at = Math.max(r.at, Date.now() + 1500);
+        var it = _naOneShot('per:' + r.at, r.cid, 'period', at,
+          [r.text], { at: r.at }, '经期提醒');
+        if (it) extras.push(it);
       });
     }
   } catch (e) {}
@@ -592,12 +635,32 @@ function notifyDrainNativeAlarms() {
       var seen = {};
       var momentApply = false, momentForceAt = 0, momentForceCid = '', letterApply = false;
       items.forEach(function (it) {
-        if (!it || !it.cid) return;
-        var c = _nbContact(it.cid);
-        if (!c) return;
-        var at = Number(it.ts) || 0;
+        if (!it) return;
         var kind = it.kind || 'chat';
         var payload = it.payload || {};
+        var at = Number(it.ts) || 0;
+
+        // ---------- 日程 / 经期：只把这一刻标记为已提醒 ----------
+        if (kind === 'schedule') {
+          try {
+            if (window.ScheduleApp && typeof ScheduleApp.markReminderFired === 'function') {
+              ScheduleApp.markReminderFired(payload.key);
+            }
+          } catch (e) {}
+          return;
+        }
+        if (kind === 'period') {
+          try {
+            if (window.PeriodApp && typeof PeriodApp.markReminderFired === 'function') {
+              PeriodApp.markReminderFired(Number(payload.at) || at);
+            }
+          } catch (e) {}
+          return;
+        }
+
+        if (!it.cid) return;
+        var c = _nbContact(it.cid);
+        if (!c) return;
 
         // ---------- 非聊天事件：通知已经在后台弹过，这里只补状态 ----------
         if (kind !== 'chat') {
@@ -607,12 +670,14 @@ function notifyDrainNativeAlarms() {
                 InviteCenter.partnerInvite(payload.inviteKind || 'cinema', it.cid);
               }
             } catch (e) {}
+            _naAdvanceActivity(it.cid, 'invite-' + (payload.inviteKind || 'cinema'));
             return;
           }
           if (kind === 'letter') {
             if (payload.activity && typeof receivePartnerLetter === 'function') {
               // 主动来信：按通知弹出的时间补一封，内容现场生成
               try { receivePartnerLetter(it.cid, at || Date.now(), true); } catch (e) {}
+              _naAdvanceActivity(it.cid, 'write-letter');
             } else {
               letterApply = true;      // 已寄出信件的回信：交给 checkEnvelopeStatus 补上
             }
@@ -625,6 +690,33 @@ function notifyDrainNativeAlarms() {
                 InviteCenter.dropReminder(it.cid, payload.reminderId);
               }
             } catch (e) {}
+            return;
+          }
+          if (kind === 'call') {
+            // 通知刚弹过不久 → 直接把来电界面接上；已经错过 → 补一条未接来电记录
+            var recentCall = at && (Date.now() - at <= 5 * 60000);
+            try {
+              var callActive = false;
+              if (window.CallFeature && typeof CallFeature.isActive === 'function') {
+                callActive = !!CallFeature.isActive();
+              }
+              if (recentCall && !callActive && window.CallFeature
+                  && typeof CallFeature.showIncomingCall === 'function') {
+                CallFeature.showIncomingCall(it.cid);
+              } else if (window.CallFeature && typeof CallFeature.recordMissedIncoming === 'function') {
+                CallFeature.recordMissedIncoming(it.cid, at);
+              }
+            } catch (e) {}
+            _naAdvanceActivity(it.cid, 'incoming-call');
+            return;
+          }
+          if (kind === 'redpacket') {
+            try {
+              if (typeof receivePartnerRedPacket === 'function') {
+                receivePartnerRedPacket(it.cid, at);
+              }
+            } catch (e) {}
+            _naAdvanceActivity(it.cid, 'redpacket');
             return;
           }
           if (kind === 'momentPost') {

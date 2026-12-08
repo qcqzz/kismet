@@ -108,6 +108,8 @@ public class ForegroundService extends Service {
         if (wakeLock == null || !wakeLock.isHeld()) {
             acquireWakeLock();
         }
+        // 前台服务被重新拉起时，确保周期兜底任务也在。
+        try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
 
         if (intent != null && "UPDATE_NOTIFICATION".equals(intent.getAction())) {
             String name = intent.getStringExtra("label");
@@ -138,6 +140,11 @@ public class ForegroundService extends Service {
         } catch (Throwable t) {
             Log.w("ForegroundService", "提升前台失败(忽略，交由闹钟兜底): " + t.getMessage());
         }
+
+        // 服务每次起来都把两条保活链补齐：JobScheduler 周期任务 + 已持久化的消息排期。
+        // 放在 startForeground 之后，避免在 5 秒前台窗口里做重活。
+        try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
+        try { MessageAlarmReceiver.rearm(this); } catch (Exception e) {}
         return START_STICKY;
     }
 
@@ -256,6 +263,7 @@ public class ForegroundService extends Service {
         if (!isUserStopped(this)) {
             try {
                 KeepAliveReceiver.scheduleNext(this);
+                KeepAliveJobService.schedule(this);
                 Log.i("ForegroundService", "服务销毁，已重排定时唤醒");
             } catch (Exception e) {
                 Log.w("ForegroundService", "重排唤醒失败: " + e.getMessage());

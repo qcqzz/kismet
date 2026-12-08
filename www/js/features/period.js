@@ -738,19 +738,24 @@
     if (keys.length > 500) o = {};
     Storage.set(KEY_FIRED, o);
   }
+  function reminderQuotes(r) {
+    var quotes = [];
+    (Array.isArray(r && r.quotes) ? r.quotes : []).forEach(function (q) {
+      var txt = (q && typeof q === 'object') ? String(q.text || '') : String(q || '');
+      var on = (q && typeof q === 'object') ? (q.enabled !== false) : true;
+      if (txt && on) quotes.push(txt);
+    });
+    if (!quotes.length) quotes = ['经期时间到啦，注意休息哦'];
+    return quotes;
+  }
+
   function checkReminders() {
     var s = getSettings();
     var r = getReminder();
     if (!s || !s.lastStart || !r || r.enabled === false) return;
     var now = Date.now();
     var moments = reminderMoments(s, r, new Date(now), 90);
-    var quotes = [];
-    (Array.isArray(r.quotes) ? r.quotes : []).forEach(function (q) {
-      var txt = (q && typeof q === 'object') ? String(q.text || '') : String(q || '');
-      var on = (q && typeof q === 'object') ? (q.enabled !== false) : true;
-      if (txt && on) quotes.push(txt);
-    });
-    if (!quotes.length) quotes = ['经期时间到啦，注意休息哦'];
+    var quotes = reminderQuotes(r);
     var fired = getFired();
     var changed = false;
     moments.forEach(function (ts) {
@@ -763,6 +768,38 @@
     });
     if (changed) saveFired(fired);
   }
+
+  // 未来已确定时间的经期提醒，供原生后台闹钟排期。
+  function listPendingReminders() {
+    var s = getSettings();
+    var r = getReminder();
+    if (!s || !s.lastStart || !r || r.enabled === false) return [];
+    var now = Date.now();
+    var moments = reminderMoments(s, r, new Date(now), 45);
+    var quotes = reminderQuotes(r);
+    var fired = getFired();
+    var out = [];
+    moments.forEach(function (ts) {
+      if (!ts || ts <= now || ts - now > 45 * 86400000) return;
+      if (fired[ts]) return;
+      out.push({
+        at: ts,
+        cid: r.contactId || '',
+        text: quotes[0]
+      });
+    });
+    return out.slice(0, 12);
+  }
+
+  // 原生通知已经弹过，回到前台时把这一刻标记为已提醒，避免 JS 定时器再弹一次。
+  function markReminderFired(at) {
+    at = Number(at) || 0;
+    if (!at) return;
+    var fired = getFired();
+    fired[at] = 1;
+    saveFired(fired);
+  }
+
   function startReminderTimer() {
     checkReminders();
     if (_remTimer) return;
@@ -824,7 +861,9 @@
     computeStatus: computeStatus,
     startPeriod: startPeriod,
     endPeriod: endPeriod,
-    checkReminders: checkReminders
+    checkReminders: checkReminders,
+    listPendingReminders: listPendingReminders,
+    markReminderFired: markReminderFired
   };
 
   if (!_curYear) initDateState();

@@ -384,20 +384,63 @@
     if (changed) saveFired(fired);
   }
 
+  function reminderBody(t, occ, remindAt) {
+    if (t.remind === 'advance') {
+      var mins = Math.max(1, Math.round((occ.getTime() - remindAt) / 60000));
+      return '还有 ' + mins + ' 分钟：' + t.text;
+    }
+    return '待办：' + t.text;
+  }
+
   function fireReminder(t, occ, remindAt) {
     var cid = t.contactId || '';
     var c = cid ? memberById(cid) : null;
     var name = (c && c.name) ? c.name : '日程提醒';
-    var body;
-    if (t.remind === 'advance') {
-      var mins = Math.max(1, Math.round((occ.getTime() - remindAt) / 60000));
-      body = '还有 ' + mins + ' 分钟：' + t.text;
-    } else {
-      body = '待办：' + t.text;
-    }
+    var body = reminderBody(t, occ, remindAt);
     try {
       if (typeof notifyDeliver === 'function') notifyDeliver(cid, name, body, 'schedule');
     } catch (e) { console.warn('[Schedule] 提醒失败:', e); }
+  }
+
+  // 未来已确定时间的日程提醒，供原生后台闹钟排期。
+  // 一次扫 30 天，周重复的日程会排进接下来几次；上限 20 条，避免挤占聊天排期。
+  function listPendingReminders() {
+    var now = new Date();
+    var nowTs = now.getTime();
+    var horizon = nowTs + 30 * 86400000;
+    var base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    var fired = getFired();
+    var out = [];
+    getTodos().forEach(function (t) {
+      if (!t || t.remind === 'none') return;
+      var perTodo = 0;
+      for (var i = 0; i <= 30 && perTodo < 3; i++) {
+        var d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + i);
+        var occ = occurrenceOn(t, d);
+        if (!occ) continue;
+        var remindAt = occ.getTime() - (t.remind === 'advance' ? Math.max(1, Number(t.advanceMinutes) || 10) * 60000 : 0);
+        if (remindAt <= nowTs || remindAt > horizon) continue;
+        var key = t.id + '#' + occ.getTime();
+        if (fired[key]) continue;
+        out.push({
+          at: remindAt,
+          cid: t.contactId || '',
+          text: reminderBody(t, occ, remindAt),
+          key: key
+        });
+        perTodo++;
+      }
+    });
+    out.sort(function (a, b) { return a.at - b.at; });
+    return out.slice(0, 20);
+  }
+
+  // 原生通知已经弹过，回到前台时把这一刻标记为已提醒，避免 JS 定时器再弹一次。
+  function markReminderFired(key) {
+    if (!key) return;
+    var fired = getFired();
+    fired[key] = 1;
+    saveFired(fired);
   }
 
   function startTimer() {
@@ -452,7 +495,9 @@
     },
     render: render,
     checkReminders: checkReminders,
-    openAdd: openAddSheet
+    openAdd: openAddSheet,
+    listPendingReminders: listPendingReminders,
+    markReminderFired: markReminderFired
   };
 
   if (!_curYear) initDateState();

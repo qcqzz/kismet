@@ -1094,6 +1094,23 @@ function _rpRandomAmount() {
   return Math.round(amt * 100) / 100;
 }
 
+// 后台通知补投递：通知里已经说"发了红包"，回到前台必须真的落一条红包消息。
+// 这里不复用活动 run()（它还会检查今日上限并延迟 900ms），直接按当时的时间补上。
+function receivePartnerRedPacket(contactId, at) {
+  if (!contactId || !contactAlive(contactId)) return null;
+  _rpBumpToday(contactId);
+  var amt = _rpRandomAmount();
+  var msg = {
+    id: newId(), contactId: contactId, sender: 'partner', senderId: null,
+    text: '恭喜发财，大吉大利', image: null, voice: null,
+    timestamp: Number(at) || Date.now(), status: 'read', favorited: false,
+    recalled: false, replyTo: null, type: 'redpacket', amount: amt
+  };
+  addMessage(msg, { fromOffline: true });
+  return msg;
+}
+window.receivePartnerRedPacket = receivePartnerRedPacket;
+
 registerPartnerActivity({
   key: 'redpacket',
   nextAt: function () { return Date.now() + (20 + Math.random() * 30) * 60000; },  // 20~50 分钟

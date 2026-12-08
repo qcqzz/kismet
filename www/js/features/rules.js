@@ -1402,9 +1402,10 @@ function fillKeepAliveStatus() {
     box.innerHTML = sGroup('状态', [
       _kvRow('fa-mobile-screen', '厂商', brand),
       _kvRow('fa-calendar-check', '后台消息排期',
-        settings.autoSendEnabled
-          ? ('已排 ' + NATIVE_ALARM_SLOTS + ' 格 · 断网/被冻结也会到点提醒')
-          : '未开启 · 需先打开「主动发消息给我」'),
+        settings.notifyEnabled === false
+          ? '通知总开关已关闭'
+          : '聊天 / 邀约 / 信件 / 朋友圈 / 日程 / 经期 均已接入原生提醒'),
+      _kvRow('fa-rotate', '周期兜底', '每 15 分钟自检并续上保活链'),
       _kvRow('fa-battery-half', '电池优化', s.batteryIgnored ? '已豁免' : '未豁免，Doze 会限制后台', s.batteryIgnored ? null : 'ka-battery', '去豁免'),
       _kvRow('fa-clock', '精确闹钟', s.exactAlarm ? '已允许' : '未允许，提醒可能延迟', s.exactAlarm ? null : 'ka-exact', '去允许'),
       _kvRow('fa-window-restore', '悬浮窗', s.overlay ? '已允许' : '未允许，影响被清理后自动拉起', s.overlay ? null : 'ka-overlay', '去允许'),

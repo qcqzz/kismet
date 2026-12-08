@@ -18,11 +18,21 @@ public class BootReceiver extends BroadcastReceiver {
         // 正常开机 / 厂商快速开机 / App 升级完成后，都恢复前台服务与定时唤醒
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
                 && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                && !Intent.ACTION_TIME_CHANGED.equals(action)
+                && !Intent.ACTION_TIMEZONE_CHANGED.equals(action)
+                && !Intent.ACTION_USER_PRESENT.equals(action)
                 && !"com.htc.intent.action.QUICKBOOT_POWERON".equals(action)
                 && !"android.intent.action.QUICKBOOT_POWERON".equals(action)) {
             return;
         }
         Log.i(TAG, "收到恢复事件(" + action + ")，恢复前台服务和定时唤醒");
+
+        // 周期任务（JobScheduler）与闹钟互相兜底：任一被厂商清掉，另一条会把它续上。
+        try {
+            KeepAliveJobService.schedule(context);
+        } catch (Exception e) {
+            Log.w(TAG, "注册周期保活任务失败: " + e.getMessage());
+        }
 
         if (!ForegroundService.isUserStopped(context)) {
             try {

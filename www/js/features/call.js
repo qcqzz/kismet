@@ -533,6 +533,24 @@
     }
   }
 
+  // 后台通知补投递：通知里已经提示"来电"，回到前台时如果已经错过，
+  // 就补一条未接来电记录，保证通知和聊天/通话记录对得上。
+  function recordMissedIncoming(contactId, at) {
+    var c = contactId ? memberById(contactId) : null;
+    if (!c || isGroupContact(c)) return;
+    var ts = Number(at) || Date.now();
+    if (typeof recordCall === 'function') {
+      recordCall(contactId, 'video', { duration: 0, missed: true, ts: ts });
+    }
+    addMessage({
+      id: newId(), contactId: contactId, sender: null,
+      text: '错过了 ' + (c.name || '对方') + ' 的来电',
+      image: null, voice: null, timestamp: ts, status: 'read',
+      favorited: false, recalled: false, replyTo: null, type: 'call',
+      icon: 'fa-phone-slash', detail: null
+    }, { silent: true });
+  }
+
   function minimizeWindow() {
     S.minimized = true;
     var w = document.getElementById('call-window');
@@ -645,6 +663,7 @@
   window.CallFeature = {
     start: function () { startCall(false); },
     showIncomingCall: showIncomingCall,
+    recordMissedIncoming: recordMissedIncoming,
     startCall: startCall,
     end: endCall,
     restoreWindow: restoreWindow,

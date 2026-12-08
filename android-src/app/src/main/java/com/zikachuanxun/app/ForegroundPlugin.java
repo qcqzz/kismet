@@ -48,6 +48,13 @@ public class ForegroundPlugin extends Plugin {
             android.util.Log.w("ForegroundPlugin", "调度定时唤醒失败: " + t.getMessage());
         }
 
+        // 第二条独立兜底：JobScheduler 周期任务（persisted，重启后自动恢复）。
+        try {
+            KeepAliveJobService.schedule(getContext());
+        } catch (Throwable t) {
+            android.util.Log.w("ForegroundPlugin", "注册周期保活任务失败: " + t.getMessage());
+        }
+
         call.resolve();
     }
 
@@ -59,6 +66,7 @@ public class ForegroundPlugin extends Plugin {
         Intent serviceIntent = new Intent(getContext(), ForegroundService.class);
         getContext().stopService(serviceIntent);
         KeepAliveReceiver.cancel(getContext());
+        KeepAliveJobService.cancel(getContext());
         call.resolve();
     }
 

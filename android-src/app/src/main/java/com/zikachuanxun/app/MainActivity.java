@@ -32,6 +32,12 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MediaFilesPlugin.class);
         super.onCreate(savedInstanceState);
 
+        // 冷启动时把两条独立自愈链补齐：JobScheduler 周期任务 + AlarmManager 定时唤醒；
+        // 并按持久化排期重建消息通知（进程被杀/重启后即使 JS 还没加载，闹钟也已就位）。
+        try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
+        try { KeepAliveReceiver.scheduleNext(this); } catch (Exception e) {}
+        try { MessageAlarmReceiver.rearm(this); } catch (Exception e) {}
+
         // 覆盖 WebChromeClient，自己处理 WebView 的麦克风权限请求。
         //
         // Capacitor 默认会同时申请 MODIFY_AUDIO_SETTINGS 和 RECORD_AUDIO，

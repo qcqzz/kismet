@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.os.Build;
+import android.os.PowerManager;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
@@ -43,7 +44,8 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
     private static final String KEY_ITEMS = "items";
     private static final String KEY_PENDING = "pending";
     private static final String KEY_AVATAR_PREFIX = "avatar_";
-    private static final int PENDING_MAX = 30;
+    // 应用长期不打开时，待投递会持续累积；上限给足，避免只补回最近几条。
+    private static final int PENDING_MAX = 300;
 
     private static final int REQUEST_CODE_BASE = 900100;
     private static final int NOTIF_ID_BASE = 600000000;
@@ -103,10 +105,16 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                 long at = it.optLong("atMs", 0L);
                 boolean once = it.optBoolean("once", false);
                 if (at <= now) {
-                    if (once) continue;      // 一次性事件（来信/邀约/提醒）过期就作废
-                    // 重复事件（聊天）关机期间已过期的，顺延一个间隔，避免开机后一次也不弹
-                    long iv = it.optLong("intervalMs", 30 * 60 * 1000L);
-                    it.put("atMs", now + iv);
+                    if (once) {
+                        // 一次性事件在关机 / Doze 期间错过了：6 小时内视为还该补弹，
+                        // 1 分钟后触发；超过 6 小时再作废，避免开机后突然刷一堆旧消息。
+                        if (now - at > 6 * 60 * 60 * 1000L) continue;
+                        it.put("atMs", now + 60 * 1000L);
+                    } else {
+                        // 重复事件（聊天）关机期间已过期的，顺延一个间隔，避免开机后一次也不弹
+                        long iv = it.optLong("intervalMs", 30 * 60 * 1000L);
+                        it.put("atMs", now + iv);
+                    }
                 }
                 keep.put(it);
                 arm(context, it, it.optInt("next", 0));
@@ -214,6 +222,19 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        // 闹钟回调通常只有几秒；先拿一小段 WakeLock，保证弹通知、写待投递、
+        // 续下一格这些动作不会做到一半被 CPU 休眠打断。
+        PowerManager.WakeLock wl = null;
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kismet::message_alarm");
+                wl.acquire(30 * 1000L);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "获取 WakeLock 失败(忽略): " + e.getMessage());
+        }
+
         try {
             String raw = intent != null ? intent.getStringExtra("item") : null;
             int index = intent != null ? intent.getIntExtra("index", 0) : 0;
@@ -242,15 +263,16 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                 }
             }
 
-            // 一次性事件（来信 / 邀约 / 朋友圈 / 到点提醒）弹过就结束
+            // 一次性事件（来信 / 邀约 / 来电 / 红包 / 朋友圈 / 日程 / 经期提醒）弹过就结束
             if (item.optBoolean("once", false)) {
                 removeItem(context, keyOf(item));
                 return;
             }
 
             // 自己往后顺延下一格：即使 App 再也不打开，下一条也会照常到点。
-            // 文案按下标取模循环使用，所以不存在"话说完就停"——只有超过 24 小时
-            // 的兜底窗口（horizon）才停，避免 App 长期不打开时无限刷通知。
+            // 文案按下标取模循环使用，所以不存在"话说完就停"。
+            // 注意这里不再设 24 小时上限——用户可能几天不打开 App，
+            // 保活的意义就是这段时间里聊天也继续到点弹。
             long at = item.optLong("atMs", 0L);
             long interval = item.optLong("intervalMs", 30 * 60 * 1000L);
             if (interval < 5 * 60 * 1000L) interval = 5 * 60 * 1000L;   // 最少 5 分钟，避免刷屏
@@ -258,18 +280,37 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
             long now = System.currentTimeMillis();
             long nextAt = Math.max(at + interval, now + interval);
 
-            long horizon = now + 24 * 60 * 60 * 1000L;
-            if (nextAt <= horizon) {
-                item.put("atMs", nextAt);
-                item.put("next", nextIndex);
-                arm(context, item, nextIndex);
-                // 把新时刻写回持久化排期
-                persistItem(context, item);
-            } else {
-                removeItem(context, keyOf(item));
-            }
+            item.put("atMs", nextAt);
+            item.put("next", nextIndex);
+            arm(context, item, nextIndex);
+            // 把新时刻写回持久化排期
+            persistItem(context, item);
         } catch (Exception e) {
             Log.e(TAG, "处理闹钟失败: " + e.getMessage());
+        } finally {
+            if (wl != null && wl.isHeld()) {
+                try { wl.release(); } catch (Exception e) {}
+            }
+            // 闹钟触发说明保活链可能已经被系统/厂商清掉：顺手把服务、保活闹钟和
+            // 周期任务都续上，避免"弹过这一次之后又静默"。
+            ensureKeepAlive(context);
+        }
+    }
+
+    /** 闹钟触发后顺手续上保活链（服务 + 定时唤醒 + JobScheduler 周期任务）。 */
+    private void ensureKeepAlive(Context context) {
+        try { KeepAliveReceiver.scheduleNext(context); } catch (Exception e) {}
+        try { KeepAliveJobService.schedule(context); } catch (Exception e) {}
+        if (ForegroundService.isUserStopped(context)) return;
+        try {
+            Intent svc = new Intent(context, ForegroundService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(svc);
+            } else {
+                context.startService(svc);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "续前台服务受限(忽略): " + e.getMessage());
         }
     }
 
@@ -355,7 +396,9 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
         }
 
         String category = NotificationCompat.CATEGORY_MESSAGE;
-        if ("reminder".equals(kind)) category = NotificationCompat.CATEGORY_REMINDER;
+        if ("call".equals(kind)) category = NotificationCompat.CATEGORY_CALL;
+        else if ("reminder".equals(kind) || "schedule".equals(kind) || "period".equals(kind))
+            category = NotificationCompat.CATEGORY_REMINDER;
         else if ("letter".equals(kind)) category = NotificationCompat.CATEGORY_EMAIL;
         else if (kind != null && kind.startsWith("moment")) category = NotificationCompat.CATEGORY_SOCIAL;
         else if ("invite".equals(kind)) category = NotificationCompat.CATEGORY_EVENT;
@@ -377,6 +420,11 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                 .setShowWhen(true)
                 .setOnlyAlertOnce(false);
         if (contentIntent != null) builder.setContentIntent(contentIntent);
+        // 来电：屏幕熄灭 / 锁屏时也尽量直接亮起（Android 14+ 若用户未授予
+        // 全屏通知权限，系统会自动降级成高优先级横幅，不会崩溃）。
+        if ("call".equals(kind) && contentIntent != null) {
+            try { builder.setFullScreenIntent(contentIntent, true); } catch (Exception e) {}
+        }
 
         // 大图标 = 该梦角头像（图库为空时前端会传空串，这里回退到 App 图标）
         Bitmap icon = null;
