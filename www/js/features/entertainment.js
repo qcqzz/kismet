@@ -1941,7 +1941,8 @@
       (ci.watchlist || []).forEach(function (w) { if (w && w.title) pool.push(w.title); });
       (ci.history || []).forEach(function (h) { if (h && h.title) pool.push(h.title); });
       if (!pool.length) {
-        pool = ['爱在黎明破晓前', '千与千寻', '爱乐之城', '你的名字', '星际穿越', '海蒂和爷爷', '魔女宅急便'];
+        pool = ['千与千寻', '爱乐之城', '你的名字', '星际穿越',
+          '怦然心动', '时空恋旅人', '情书', '疯狂动物城', '罗马假日', '寻梦环游记', '罗小黑战记', '头脑特工队'];
       }
       return pool[Math.floor(Math.random() * pool.length)];
     }
