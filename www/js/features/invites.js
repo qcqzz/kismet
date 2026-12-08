@@ -720,6 +720,36 @@
       KINDS.forEach(function (k) { out[k] = nego(cid, k); });
       return out;
     },
+    // 已达成约定后的"到点提醒"列表（原生后台通知排期用）
+    listReminders: function () {
+      var out = [];
+      Object.keys(_data).forEach(function (cid) {
+        var st = _data[cid];
+        if (!st || !Array.isArray(st.reminders)) return;
+        st.reminders.forEach(function (r) {
+          if (!r || !r.at) return;
+          out.push({
+            cid: cid, id: r.id, kind: r.kind, subject: r.subject || '',
+            game: r.game || '', ts: r.ts || 0, at: r.at
+          });
+        });
+      });
+      return out;
+    },
+    // 原生已经替它弹过通知了，回到前台时只清掉，不再重复提醒
+    dropReminder: function (cid, id) {
+      var st = _data[cid];
+      if (!st || !Array.isArray(st.reminders)) return;
+      var before = st.reminders.length;
+      st.reminders = st.reminders.filter(function (r) { return !r || r.id !== id; });
+      if (st.reminders.length !== before) save();
+    },
+    reminderText: function (r) {
+      r = r || {};
+      if (r.kind === 'cinema') return '《' + (r.subject || '电影') + '》还有 2 分钟就开场啦';
+      if (r.kind === 'game') return (GAME_NAMES[r.game] || '游戏') + '之约还有 2 分钟开始';
+      return '一起听歌的时间到啦';
+    },
     isActive: function (cid, kind) { return !!nego(cid, kind); },
     partnerInvite: partnerInvite,
     gameName: function (id) { return GAME_NAMES[id] || '游戏'; },

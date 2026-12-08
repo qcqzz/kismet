@@ -105,8 +105,8 @@ function _mCmtContent(contactId) {
 }
 
 // ---------- 生成 / 触发 ----------
-function generatePartnerMoment() {
-  var contactId = _mContactId();
+function generatePartnerMoment(contactId) {
+  contactId = contactId || _mContactId();
   var c = _mPostContent(contactId);
   if (!c) return;
   var now = Date.now();
@@ -191,11 +191,48 @@ function checkMomentsStatus() {
 // 自动发动态闸门：冷却到期 → 重掷 24~72h → 70% 概率生成一条梦角动态
 function _checkAction() {
   var now = Date.now();
+  // 后台原生通知已经替这次"发动态"弹过通知时，回到前台必须真的补一条，
+  // 否则会出现「通知说发了新动态、朋友圈里却没有」。
+  var forced = Number(Storage.get('momentsForceDue')) || 0;
+  if (forced && now >= forced) {
+    var forcedCid = Storage.get('momentsForceDueCid') || '';
+    Storage.set('momentsForceDue', 0);
+    Storage.set('momentsForceDueCid', '');
+    momentsData.partnerNext = now + _M_CD_MIN + Math.random() * (_M_CD_MAX - _M_CD_MIN);
+    saveData();
+    generatePartnerMoment(forcedCid);
+    return;
+  }
   if (momentsData.partnerNext && now < momentsData.partnerNext) return;
   momentsData.partnerNext = now + _M_CD_MIN + Math.random() * (_M_CD_MAX - _M_CD_MIN);
   saveData();
   if (Math.random() < 0.70) generatePartnerMoment();
 }
+
+// 未来已确定时间的朋友圈互动（点赞 / 评论 / 回复），供原生后台通知排期
+function listPendingMoments() {
+  var out = [];
+  var now = Date.now();
+  (momentsData.posts || []).forEach(function (p) {
+    if (!p || !p.id) return;
+    if (p.pendingLikeTime && !p.partnerLiked && Number(p.pendingLikeTime) > now) {
+      // 只有"梦角给用户动态点赞"才提醒，梦角给自己动态点赞是静默的
+      if (p.type === 'user') {
+        out.push({ cid: p.contactId, postId: p.id, at: Number(p.pendingLikeTime), kind: 'like', text: '' });
+      }
+    }
+    var ppc = p.pendingPartnerComment;
+    if (ppc && ppc.time && Number(ppc.time) > now) {
+      out.push({
+        cid: p.contactId, postId: p.id, at: Number(ppc.time),
+        kind: ppc.replyTo ? 'reply' : (ppc.isSelfComment ? 'self' : 'comment'),
+        text: String(ppc.text || '')
+      });
+    }
+  });
+  return out;
+}
+window.listPendingMoments = listPendingMoments;
 
 // ---------- 渲染 ----------
 // filter：undefined=沿用当前 / null=清除 / {contactId, onlyPartner}=按条件过滤

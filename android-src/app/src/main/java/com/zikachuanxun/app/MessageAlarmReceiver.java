@@ -95,18 +95,24 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                     .getString(KEY_ITEMS, null);
             if (json == null) return;
             JSONArray items = new JSONArray(json);
+            JSONArray keep = new JSONArray();
             long now = System.currentTimeMillis();
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it == null) continue;
                 long at = it.optLong("atMs", 0L);
+                boolean once = it.optBoolean("once", false);
                 if (at <= now) {
-                    // 关机期间已过期的，顺延一个间隔，避免开机后一次也不弹
+                    if (once) continue;      // 一次性事件（来信/邀约/提醒）过期就作废
+                    // 重复事件（聊天）关机期间已过期的，顺延一个间隔，避免开机后一次也不弹
                     long iv = it.optLong("intervalMs", 30 * 60 * 1000L);
                     it.put("atMs", now + iv);
                 }
+                keep.put(it);
                 arm(context, it, it.optInt("next", 0));
             }
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_ITEMS, keep.toString()).apply();
             Log.i(TAG, "已按持久化排期重建 " + items.length() + " 条");
         } catch (Exception e) {
             Log.e(TAG, "重建排期失败: " + e.getMessage());
@@ -216,6 +222,8 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
 
             String cid = item.optString("cid", "");
             String name = item.optString("name", "对方");
+            String kind = item.optString("kind", "chat");
+            JSONObject payload = item.optJSONObject("payload");
             JSONArray texts = item.optJSONArray("texts");
             String text = (texts != null && texts.length() > 0)
                     ? texts.optString(index % texts.length(), "")
@@ -229,9 +237,15 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                 if (appInForeground()) {
                     Log.i(TAG, "应用在前台，跳过后台通知，交给页面投递: " + name);
                 } else {
-                    postNotification(context, cid, name, text);
-                    pushPending(context, cid, name, text);
+                    postNotification(context, cid, name, text, kind);
+                    pushPending(context, cid, name, text, kind, payload);
                 }
+            }
+
+            // 一次性事件（来信 / 邀约 / 朋友圈 / 到点提醒）弹过就结束
+            if (item.optBoolean("once", false)) {
+                removeItem(context, keyOf(item));
+                return;
             }
 
             // 自己往后顺延下一格：即使 App 再也不打开，下一条也会照常到点。
@@ -293,7 +307,8 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
         }
     }
 
-    private void pushPending(Context context, String cid, String name, String text) {
+    private void pushPending(Context context, String cid, String name, String text,
+                             String kind, JSONObject payload) {
         try {
             SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             JSONArray arr = new JSONArray(prefs.getString(KEY_PENDING, "[]"));
@@ -301,6 +316,8 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
             o.put("cid", cid);
             o.put("name", name);
             o.put("text", text);
+            o.put("kind", kind == null || kind.isEmpty() ? "chat" : kind);
+            if (payload != null) o.put("payload", payload);
             o.put("ts", System.currentTimeMillis());
             arr.put(o);
             while (arr.length() > PENDING_MAX) arr.remove(0);
@@ -324,7 +341,7 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
 
     // ---------------- 通知 ----------------
 
-    private void postNotification(Context context, String cid, String name, String text) {
+    private void postNotification(Context context, String cid, String name, String text, String kind) {
         String channelId = "partner-messages";
         NotificationPlugin.ensureChannel(context, channelId);
 
@@ -337,13 +354,19 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         }
 
+        String category = NotificationCompat.CATEGORY_MESSAGE;
+        if ("reminder".equals(kind)) category = NotificationCompat.CATEGORY_REMINDER;
+        else if ("letter".equals(kind)) category = NotificationCompat.CATEGORY_EMAIL;
+        else if (kind != null && kind.startsWith("moment")) category = NotificationCompat.CATEGORY_SOCIAL;
+        else if ("invite".equals(kind)) category = NotificationCompat.CATEGORY_EVENT;
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_notification)
                 .setContentTitle(name)
                 .setContentText(text)
                 .setSubText(name)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setCategory(category)
                 .setAutoCancel(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)

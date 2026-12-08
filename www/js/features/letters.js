@@ -115,9 +115,12 @@ function checkEnvelopeStatus() {
 
   if (changed) {
     saveEnvelopeData();
+    var silent = !!window.__kisSilentNotify;
     fresh.forEach(function (f) {
-      playSound('message');
-      showEnvelopePopup(f.contactId, f.letter, false);
+      if (!silent) {
+        playSound('message');
+        showEnvelopePopup(f.contactId, f.letter, false);
+      }
       if (typeof notifyLetter === 'function') {
         notifyLetter(f.contactId, true, String(f.letter.content || '').replace(/\s+/g, ' ').slice(0, 24));
       }
@@ -130,30 +133,63 @@ window.checkEnvelopeStatus = checkEnvelopeStatus;
 
 // ---------- 梦角主动来信 ----------
 // 走现有的概率活动登记表：每位梦角自己一份排期，到点按概率写信
-function partnerWriteLetter(contactId) {
+// at：来信时间（后台通知补投递时用通知实际弹出的时间）；silent：后台补录时不弹窗
+function receivePartnerLetter(contactId, at, silent) {
   var d = envelopeOf(contactId);
-  if (!d) return;
+  if (!d) return null;
+  at = Number(at) || Date.now();
+  // 去重：启动时概率活动与后台补录可能都走到这里，同一刻附近只留一封
+  for (var i = 0; i < d.inbox.length; i++) {
+    var old = d.inbox[i];
+    if (old && old.fromPartner && Math.abs((Number(old.receivedTime) || 0) - at) < 15 * 60000) return null;
+  }
   var content = generateEnvelopeText(contactId);
-  if (!content) return;                   // 字卡池为空就不写
+  if (!content) return null;                   // 字卡池为空就不写
   var letter = {
     id: _envUid('partner'),
     refId: null,
     originalContent: null,
     content: content,
-    receivedTime: Date.now(),
+    receivedTime: at,
     isNew: true,
     fromPartner: true
   };
   d.inbox.push(letter);
   saveEnvelopeData();
-  playSound('message');
-  showEnvelopePopup(contactId, letter, true);
+  if (!silent) {
+    playSound('message');
+    showEnvelopePopup(contactId, letter, true);
+  }
   renderLetters();
   updateNavBadge();
-  if (typeof notifyLetter === 'function') {
+  if (!silent && typeof notifyLetter === 'function') {
     notifyLetter(contactId, false, String(content || '').replace(/\s+/g, ' ').slice(0, 24));
   }
+  return letter;
 }
+window.receivePartnerLetter = receivePartnerLetter;
+
+function partnerWriteLetter(contactId) {
+  return receivePartnerLetter(contactId, Date.now(), false);
+}
+window.partnerWriteLetter = partnerWriteLetter;
+
+// 已寄出、还没回信的信：回信时间已知，可交给原生后台通知
+function listPendingReplies() {
+  var out = [];
+  var now = Date.now();
+  Object.keys(envelopeData).forEach(function (cid) {
+    var d = envelopeData[cid];
+    if (!d || !Array.isArray(d.outbox)) return;
+    d.outbox.forEach(function (l) {
+      if (!l || !l.willReply || !l.replyTime || l.status === 'replied') return;
+      if (Number(l.replyTime) <= now) return;
+      out.push({ cid: cid, id: l.id, at: Number(l.replyTime) });
+    });
+  });
+  return out;
+}
+window.listPendingReplies = listPendingReplies;
 
 registerPartnerActivity({
   key: 'write-letter',

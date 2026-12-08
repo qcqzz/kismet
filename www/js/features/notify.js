@@ -178,6 +178,8 @@ document.addEventListener('click', function (e) {
 function notifyDeliver(cid, title, body, kind) {
   body = String(body || '').trim();
   if (!body) return;
+  // 后台原生通知已经弹过、回到前台补状态时，用这个开关避免再弹一次
+  if (window.__kisSilentNotify) return;
   if (!_nbKindOn(kind)) return;
 
   var c = _nbContact(cid);
@@ -388,6 +390,33 @@ function _naNative() {
   return !!(window.PushBridge && typeof PushBridge.isNative === 'function' && PushBridge.isNative());
 }
 
+// 后台原生通知用的单条事件（一次性）：到点弹一条通知，并把状态记进待投递
+function _naOneShot(key, cid, kind, at, texts, payload) {
+  var c = _nbContact(cid);
+  if (!c || !at || at <= Date.now()) return null;
+  return {
+    key: key,
+    cid: cid,
+    name: _nbTitle(c),
+    avatar: _nbAvatar(c),
+    kind: kind,
+    once: true,
+    atMs: at,
+    texts: texts || [],
+    payload: payload || {}
+  };
+}
+
+// 伙伴活动 → 通知文案。只挑"到达时会真的产生一个事件"的活动，
+// 头像/自动换图这类没有通知意义的跳过。
+function _naActivitySpec(key) {
+  if (key === 'invite-cinema') return { kind: 'invite', text: '想约你一起看电影', payload: { inviteKind: 'cinema' } };
+  if (key === 'invite-music') return { kind: 'invite', text: '想和你一起听歌', payload: { inviteKind: 'music' } };
+  if (key === 'invite-game') return { kind: 'invite', text: '想约你一起玩游戏', payload: { inviteKind: 'game' } };
+  if (key === 'write-letter') return { kind: 'letter', text: '给你写了一封信，快去信箱看看吧', payload: { activity: true } };
+  return null;
+}
+
 // 组装排期：按「主动发消息」的间隔往后铺几格，每格轮换一位梦角。
 //
 // 注意节奏：几格不是"每个间隔同时各发一条"，而是把同一个间隔切成 N 份，
@@ -396,41 +425,130 @@ function _naNative() {
 // 后台每 5 分钟收到 3 条，反而像刷屏。
 function buildNativeAlarmItems() {
   var items = [];
-  if (!settings || settings.autoSendEnabled !== true) return items;
-  if (settings.replyEnabled === false) return items;   // 自动回复关掉时不会有主动消息
-  if (!_nbKindOn('chat')) return items;   // 通知总开关 / 聊天通知关掉时不排期
+  if (!settings) return items;
+  if (settings.notifyEnabled === false) return items;   // 通知总开关
 
-  var minutes = Math.max(1, Math.min(180, Number(settings.autoSendInterval) || 5));
-  var intervalMs = Math.round(minutes * 60000);
-
+  var now = Date.now();
   var singles = [];
   try {
     singles = contacts.filter(function (c) { return !isGroupContact(c); });
   } catch (e) { singles = []; }
-  if (!singles.length) return items;
-  singles = _naShuffle(singles);       // 打散，让各格分给不同梦角
 
-  var slots = Math.min(NATIVE_ALARM_SLOTS, singles.length);
-  var stride = singles.length;         // 轮完所有梦角所需的格数
-  var now = Date.now();
-  for (var i = 0; i < slots; i++) {
-    var c = singles[i];
-    items.push({
-      // key 必须每一格唯一：原生侧用它区分 PendingIntent，
-      // 否则同一梦角的多格会互相覆盖，只剩最后一格生效。
-      key: c.id + '#' + i,
-      cid: c.id,
-      name: c.name || '对方',
-      // 大图标 = 该梦角头像。原生侧会把它从 Intent 里摘出来单独存，
-      // 避免 Base64 头像撑爆 Binder 的 1MB 事务上限。
-      avatar: _nbAvatar(c),
-      // 第一轮按间隔逐格排开；之后每格以 stride 倍间隔自我续期，
-      // 于是 N 位梦角刚好拼成"每个 interval 一条"的节奏。
-      atMs: now + intervalMs * (i + 1),
-      intervalMs: intervalMs * stride,
-      texts: _naPickTexts(c.id, NATIVE_ALARM_TEXTS)
-    });
+  // ---------- 1) 聊天主动消息（可循环续期） ----------
+  if (settings.autoSendEnabled === true && settings.replyEnabled !== false
+      && _nbKindOn('chat') && singles.length) {
+    var minutes = Math.max(1, Math.min(180, Number(settings.autoSendInterval) || 5));
+    var intervalMs = Math.round(minutes * 60000);
+    var chatSingles = _naShuffle(singles);       // 打散，让各格分给不同梦角
+    var slots = Math.min(NATIVE_ALARM_SLOTS, chatSingles.length);
+    var stride = chatSingles.length;         // 轮完所有梦角所需的格数
+    for (var i = 0; i < slots; i++) {
+      var c = chatSingles[i];
+      items.push({
+        // key 必须每一格唯一：原生侧用它区分 PendingIntent，
+        // 否则同一梦角的多格会互相覆盖，只剩最后一格生效。
+        key: c.id + '#' + i,
+        cid: c.id,
+        name: c.name || '对方',
+        // 大图标 = 该梦角头像。原生侧会把它从 Intent 里摘出来单独存，
+        // 避免 Base64 头像撑爆 Binder 的 1MB 事务上限。
+        avatar: _nbAvatar(c),
+        kind: 'chat',
+        // 第一轮按间隔逐格排开；之后每格以 stride 倍间隔自我续期，
+        // 于是 N 位梦角刚好拼成"每个 interval 一条"的节奏。
+        atMs: now + intervalMs * (i + 1),
+        intervalMs: intervalMs * stride,
+        texts: _naPickTexts(c.id, NATIVE_ALARM_TEXTS)
+      });
+    }
   }
+
+  // ---------- 2) 已约好的活动：开场前 2 分钟 ----------
+  var extras = [];
+  try {
+    if (window.InviteCenter && typeof InviteCenter.listReminders === 'function' && _nbKindOn('chat')) {
+      InviteCenter.listReminders().forEach(function (r) {
+        var it = _naOneShot('rem:' + r.cid + ':' + r.id, r.cid, 'reminder', r.at,
+          [InviteCenter.reminderText(r)], { reminderId: r.id, inviteKind: r.kind });
+        if (it) extras.push(it);
+      });
+    }
+  } catch (e) {}
+
+  // ---------- 3) 信件：已寄出信件的回信时间 ----------
+  try {
+    if (typeof listPendingReplies === 'function' && _nbKindOn('letter')) {
+      listPendingReplies().forEach(function (r) {
+        // 字卡池为空时回信会被跳过，别弹一条"回信了"却什么也没有
+        try { if (!poolFor(r.cid) || !poolFor(r.cid).length) return; } catch (e) { return; }
+        var it = _naOneShot('ltr:' + r.cid + ':' + r.id, r.cid, 'letter', r.at,
+          ['回信了，快去信箱看看吧'], { letterId: r.id });
+        if (it) extras.push(it);
+      });
+    }
+  } catch (e) {}
+
+  // ---------- 4) 梦角主动活动：邀约 / 主动来信 ----------
+  try {
+    if (typeof _partnerActivities !== 'undefined' && typeof partnerActivities !== 'undefined') {
+      singles.forEach(function (c) {
+        var st = partnerActivities[c.id] || {};
+        _partnerActivities.forEach(function (a) {
+          if (!a || !a.key) return;
+          var spec = _naActivitySpec(a.key);
+          if (!spec) return;
+          if (a.enabled && !a.enabled(c)) return;
+          // 主动来信需要字卡池，否则到点也写不出信
+          if (a.key === 'write-letter') {
+            try { if (!poolFor(c.id) || !poolFor(c.id).length) return; } catch (e) { return; }
+          }
+          var at = Number(st[a.key]) || 0;
+          if (!at || at <= now) return;
+          // 概率类活动（来信 40%）每次同步重新掷一次；后台冻结时以最后一次为准
+          var ch = typeof a.chance === 'function' ? Number(a.chance(c)) : 100;
+          if (!(ch >= 100) && !(Math.random() * 100 < ch)) return;
+          var it = _naOneShot('act:' + a.key + ':' + c.id, c.id, spec.kind, at,
+            [spec.text], spec.payload);
+          if (it) extras.push(it);
+        });
+      });
+    }
+  } catch (e) {}
+
+  // ---------- 5) 朋友圈：赞 / 评论 / 回复 + 梦角主动发动态 ----------
+  try {
+    if (typeof listPendingMoments === 'function' && _nbKindOn('moment')) {
+      listPendingMoments().forEach(function (m) {
+        if (!m || !m.at) return;
+        var body = '';
+        var kind = 'moment' + m.kind.charAt(0).toUpperCase() + m.kind.slice(1);
+        if (m.kind === 'like') body = '赞了你的动态';
+        else if (m.kind === 'comment') body = m.text ? ('评论了你的动态：' + m.text) : '评论了你的动态';
+        else if (m.kind === 'reply') body = m.text ? ('回复了你的评论：' + m.text) : '回复了你的评论';
+        else return;                     // 自己给自己动态评论是静默的
+        var it = _naOneShot('mom:' + m.kind + ':' + m.postId + ':' + m.at, m.cid, kind, m.at,
+          [body], { postId: m.postId });
+        if (it) extras.push(it);
+      });
+    }
+    var mnext = Number(typeof momentsData !== 'undefined' && momentsData && momentsData.partnerNext) || 0;
+    if (mnext > now && mnext - now < 4 * 24 * 3600 * 1000 && _nbKindOn('moment')) {
+      var mc = typeof _mContactId === 'function' ? _mContactId() : (singles[0] && singles[0].id);
+      var canPost = false;
+      try {
+        canPost = !!((poolFor(mc) || []).length
+          || (typeof myStickerLibrary !== 'undefined' && myStickerLibrary && myStickerLibrary.length));
+      } catch (e) { canPost = false; }
+      if (mc && canPost && Math.random() < 0.70) {
+        var mit = _naOneShot('momp:' + mnext, mc, 'momentPost', mnext, ['发了新动态'], {});
+        if (mit) extras.push(mit);
+      }
+    }
+  } catch (e) {}
+
+  extras.sort(function (a, b) { return a.atMs - b.atMs; });
+  for (var x = 0; x < extras.length && x < 36; x++) items.push(extras[x]);
+
   return items;
 }
 
@@ -472,11 +590,57 @@ function notifyDrainNativeAlarms() {
       });
 
       var seen = {};
+      var momentApply = false, momentForceAt = 0, momentForceCid = '', letterApply = false;
       items.forEach(function (it) {
-        if (!it || !it.cid || !it.text) return;
+        if (!it || !it.cid) return;
         var c = _nbContact(it.cid);
         if (!c) return;
         var at = Number(it.ts) || 0;
+        var kind = it.kind || 'chat';
+        var payload = it.payload || {};
+
+        // ---------- 非聊天事件：通知已经在后台弹过，这里只补状态 ----------
+        if (kind !== 'chat') {
+          if (kind === 'invite') {
+            try {
+              if (window.InviteCenter && typeof InviteCenter.partnerInvite === 'function') {
+                InviteCenter.partnerInvite(payload.inviteKind || 'cinema', it.cid);
+              }
+            } catch (e) {}
+            return;
+          }
+          if (kind === 'letter') {
+            if (payload.activity && typeof receivePartnerLetter === 'function') {
+              // 主动来信：按通知弹出的时间补一封，内容现场生成
+              try { receivePartnerLetter(it.cid, at || Date.now(), true); } catch (e) {}
+            } else {
+              letterApply = true;      // 已寄出信件的回信：交给 checkEnvelopeStatus 补上
+            }
+            return;
+          }
+          if (kind === 'reminder') {
+            // 通知已经弹过，把这条到点提醒清掉，避免 JS 定时器再弹一次
+            try {
+              if (window.InviteCenter && typeof InviteCenter.dropReminder === 'function') {
+                InviteCenter.dropReminder(it.cid, payload.reminderId);
+              }
+            } catch (e) {}
+            return;
+          }
+          if (kind === 'momentPost') {
+            momentApply = true;
+            if (!momentForceAt || at < momentForceAt) {
+              momentForceAt = at || Date.now();
+              momentForceCid = it.cid;
+            }
+            return;
+          }
+          if (kind.indexOf('moment') === 0) { momentApply = true; return; }
+          return;
+        }
+
+        // ---------- 聊天消息 ----------
+        if (!it.text) return;
 
         // 十分钟内该会话已经有梦角消息 → 页面当时自己投递过，不再补
         var list = snapshot[it.cid] || [];
@@ -511,6 +675,24 @@ function notifyDrainNativeAlarms() {
           type: 'normal'
         }, { fromOffline: true });
       });
+
+      // 信件回信：静默推进状态（不弹窗、不再发通知）
+      if (letterApply && typeof checkEnvelopeStatus === 'function') {
+        window.__kisSilentNotify = true;
+        try { checkEnvelopeStatus(); } catch (e) {} finally { window.__kisSilentNotify = false; }
+      }
+
+      // 朋友圈：静默补上到点的赞 / 评论 / 主动动态
+      if (momentApply) {
+        window.__kisSilentNotify = true;
+        try {
+          if (momentForceAt && typeof Storage !== 'undefined') {
+            Storage.set('momentsForceDue', momentForceAt);
+            Storage.set('momentsForceDueCid', momentForceCid || '');
+          }
+          if (typeof checkMomentsStatus === 'function') checkMomentsStatus();
+        } catch (e) {} finally { window.__kisSilentNotify = false; }
+      }
       // 网页端的离线队列一起清
       if (window.OfflineReminder && typeof OfflineReminder.drain === 'function') {
         try { OfflineReminder.drain(); } catch (e) {}
