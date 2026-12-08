@@ -20,6 +20,7 @@
   var _entryTab = null;   // 从主页入口进入时要强制打开的标签
   var _bound = false;
   var _videoUrl = null;
+  var _importingVideo = false;
   var _audioUrl = null;
   var _audio = null;
   var _audioSongId = null;
@@ -454,6 +455,94 @@
   function toastMsg(t) { if (typeof toast === 'function') toast(t); }
   function toastMsgLong(t) { if (typeof toast === 'function') toast(t, 3400); else toastMsg(t); }
 
+  // ---------- 影院大文件（原生私有目录） ----------
+  // 手机上的电影动辄几 GB，塞进 IndexedDB 既写不进去，也会把每日备份 JSON 撑爆。
+  // 原生端 MediaFiles 插件负责「系统选片 → 流式复制到 getExternalFilesDir/media」，
+  // 这里只保存路径，播放时用 convertFileSrc 让 WebView 走本地文件流。
+  function mediaFilesPlugin() {
+    try {
+      return (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.MediaFiles) || null;
+    } catch (e) { return null; }
+  }
+  function nativeMediaSrc(path) {
+    if (!path) return '';
+    try {
+      if (window.Capacitor && typeof window.Capacitor.convertFileSrc === 'function') {
+        return window.Capacitor.convertFileSrc(path);
+      }
+    } catch (e) {}
+    return path;
+  }
+  function entertainmentVisible() {
+    var view = document.getElementById('view-entertainment');
+    return !!(view && view.classList.contains('active'));
+  }
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n >= 1024 * 1024 * 1024) {
+      return (n / 1024 / 1024 / 1024).toFixed(2).replace(/\.?0+$/, '') + 'GB';
+    }
+    if (n >= 1024 * 1024) return Math.round(n / 1024 / 1024) + 'MB';
+    return Math.max(1, Math.round(n / 1024)) + 'KB';
+  }
+  function deleteNativeMedia(path) {
+    if (!path) return;
+    var p = mediaFilesPlugin();
+    if (!p || typeof p.deleteFile !== 'function') return;
+    try {
+      var r = p.deleteFile({ path: path });
+      if (r && typeof r.catch === 'function') r.catch(function () {});
+    } catch (e) {}
+  }
+  function collectNativeMedia() {
+    var keep = [];
+    Object.keys(_ents).forEach(function (cid) {
+      var st = _ents[cid];
+      if (st && st.cinema && st.cinema.appt && st.cinema.appt.mediaPath) keep.push(st.cinema.appt.mediaPath);
+    });
+    return keep;
+  }
+  function _importProgressToast() {
+    var el = document.getElementById('cinema-import-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'cinema-import-toast';
+      el.className = 'toast';
+      el.textContent = '正在打开文件选择器…';
+      document.body.appendChild(el);
+    }
+    return {
+      update: function (ev) {
+        var total = Number(ev && ev.total) || 0;
+        var loaded = Number(ev && ev.loaded) || 0;
+        if (total > 0) {
+          el.textContent = '正在导入影片 ' + Math.min(99, Math.floor(loaded / total * 100)) + '%（请保持在前台）';
+        } else {
+          el.textContent = '正在导入影片 ' + fmtSize(loaded) + '（请保持在前台）';
+        }
+      },
+      done: function () { if (el && el.parentNode) el.parentNode.removeChild(el); }
+    };
+  }
+  function _stopImportListener(handle, pending) {
+    function release(h) {
+      try { if (h && typeof h.remove === 'function') h.remove(); } catch (e) {}
+    }
+    if (handle) release(handle);
+    else if (pending && typeof pending.then === 'function') {
+      pending.then(release).catch(function () {});
+    }
+  }
+  // 回收没被任何观影约定引用的影片（取消约定 / 闪退留下的孤儿文件）
+  setTimeout(function () {
+    var p = mediaFilesPlugin();
+    if (!p || typeof p.cleanup !== 'function') return;
+    try {
+      var r = p.cleanup({ keep: collectNativeMedia() });
+      if (r && typeof r.catch === 'function') r.catch(function () {});
+    } catch (e) {}
+  }, 4000);
+
   function invNego(kind, cid) {
     try {
       return (window.InviteCenter && InviteCenter.nego) ? InviteCenter.nego(cid, kind) : null;
@@ -582,6 +671,7 @@
       '</div>';
       html += '<div class="ent-toolbar">' +
         '<button class="app-btn" data-act="endWatch"><i class="fas fa-stop"></i> 结束观影</button>' +
+        '<button class="app-btn" data-act="pickVideo"><i class="fas fa-rotate"></i> 换片</button>' +
         '<button class="app-btn" data-act="archive" data-tab="watchlist"><i class="fas fa-bookmark"></i> 心愿单</button>' +
         '<button class="app-btn" data-act="archive" data-tab="history"><i class="fas fa-pen-nib"></i> 影评</button>' +
       '</div>';
@@ -622,10 +712,48 @@
     return '距离观影还有 ' + h + ' 小时' + (m ? ' ' + m + ' 分钟' : '');
   }
 
+  // 记录播放进度：每 8 秒落盘一次，切页 / 重开 App 能接着看
+  function trackCinemaProgress(v, appt) {
+    v.addEventListener('timeupdate', function () {
+      appt.position = v.currentTime;
+      var now = Date.now();
+      if (now - _lastPosSave > 8000) { _lastPosSave = now; save(); }
+    });
+  }
+
   function mountCinemaVideo(c, ci) {
     var v = document.getElementById('cinema-video');
-    if (!v || !ci.appt || !ci.appt.mediaId) return;
+    if (!v || !ci.appt) return;
     var appt = ci.appt;
+
+    // 原生大文件：不走 IndexedDB，由原生本地 HTTP 服务提供支持 long Range 的播放地址
+    if (appt.mediaPath) {
+      if (_videoUrl) { URL.revokeObjectURL(_videoUrl); _videoUrl = null; }
+      var startVideo = function (src) {
+        if (!src || !v.isConnected) return;
+        v.src = src;
+        try { v.currentTime = Number(appt.position) || 0; } catch (e) {}
+        v.play().catch(function () {});
+        trackCinemaProgress(v, appt);
+        v.addEventListener('error', function () {
+          if (!v.error) return;
+          toastMsgLong('影片读取失败：文件可能已被移动或删除，请重新选片');
+        });
+      };
+      var p = mediaFilesPlugin();
+      if (p && typeof p.serveVideo === 'function') {
+        p.serveVideo({ path: appt.mediaPath }).then(function (res) {
+          startVideo((res && res.url) || nativeMediaSrc(appt.mediaPath));
+        }).catch(function () {
+          startVideo(nativeMediaSrc(appt.mediaPath));
+        });
+      } else {
+        startVideo(nativeMediaSrc(appt.mediaPath));
+      }
+      return;
+    }
+
+    if (!appt.mediaId) return;
     MediaStore.get(appt.mediaId).then(function (blob) {
       if (!blob) { toastMsg('影片文件丢失，请重新选片'); return; }
       if (_videoUrl) { URL.revokeObjectURL(_videoUrl); _videoUrl = null; }
@@ -633,11 +761,7 @@
       v.src = _videoUrl;
       v.currentTime = Number(appt.position) || 0;
       v.play().catch(function () {});
-      v.addEventListener('timeupdate', function () {
-        appt.position = v.currentTime;
-        var now = Date.now();
-        if (now - _lastPosSave > 8000) { _lastPosSave = now; save(); }
-      });
+      trackCinemaProgress(v, appt);
     }).catch(function () { toastMsg('读取影片失败'); });
   }
 
@@ -1206,6 +1330,72 @@
   function pickVideo() {
     var c = currentContact();
     if (!c) return;
+    var plugin = mediaFilesPlugin();
+    if (plugin && typeof plugin.pickVideo === 'function') {
+      pickVideoNative(c, plugin);
+      return;
+    }
+    pickVideoLegacy(c);
+  }
+
+  // Android：系统文件选择器 + 原生流式复制，文件多大都行（受剩余空间限制）
+  function pickVideoNative(c, plugin) {
+    if (_importingVideo) { toastMsg('影片正在导入，请稍候'); return; }
+    var st = stateFor(c.id);
+    if (!st.cinema.appt) { toastMsg('先约好一场电影，再选片'); return; }
+    _importingVideo = true;
+    var cid = c.id;
+    var bar = _importProgressToast();
+    var listener = null;
+    var pending = null;
+    try {
+      pending = plugin.addListener('importProgress', function (ev) {
+        if (ev && ev.cid && ev.cid !== cid) return;
+        bar.update(ev);
+      });
+      if (pending && typeof pending.then === 'function') {
+        pending.then(function (h) { listener = h; }).catch(function () {});
+      } else {
+        listener = pending;
+      }
+    } catch (e) {}
+
+    plugin.pickVideo({ cid: cid }).then(function (res) {
+      _stopImportListener(listener, pending);
+      bar.done();
+      _importingVideo = false;
+      if (!res || !res.path) throw new Error('没有取到影片文件');
+      var st2 = stateFor(cid);
+      if (!st2.cinema.appt) {
+        // 选片期间取消了约定，刚复制进来的影片直接删掉
+        deleteNativeMedia(res.path);
+        return;
+      }
+      var ap = st2.cinema.appt;
+      if (ap.mediaPath && ap.mediaPath !== res.path) deleteNativeMedia(ap.mediaPath);
+      ap.mediaPath = res.path;
+      ap.mediaName = res.name || '';
+      ap.mediaSize = Number(res.size) || 0;
+      ap.mediaId = '';
+      ap.state = 'watching';
+      ap.startedAt = Date.now();
+      ap.position = 0;
+      pushMsg(st2.cinema.messages, 'system', '观影开始：《' + (ap.title || '电影') + '》');
+      save();
+      if (_cid === cid && entertainmentVisible()) renderAll();
+      toastMsg('已载入影片' + (ap.mediaSize ? '（' + fmtSize(ap.mediaSize) + '）' : ''));
+    }).catch(function (e) {
+      _stopImportListener(listener, pending);
+      bar.done();
+      _importingVideo = false;
+      var msg = (e && (e.message || e.errorMessage)) || '选片失败';
+      if (/cancel/i.test(String(msg))) return;
+      toastMsg(msg);
+    });
+  }
+
+  // 浏览器 / 旧版 App：仍然存 IndexedDB，保留单文件上限
+  function pickVideoLegacy(c) {
     var input = document.createElement('input');
     input.type = 'file';
     input.accept = 'video/*';
@@ -1216,11 +1406,14 @@
       MediaStore.put(id, file).then(function () {
         var st = stateFor(c.id);
         if (!st.cinema.appt) return;
-        st.cinema.appt.mediaId = id;
-        st.cinema.appt.state = 'watching';
-        st.cinema.appt.startedAt = Date.now();
-        st.cinema.appt.position = 0;
-        pushMsg(st.cinema.messages, 'system', '观影开始：《' + (st.cinema.appt.title || '电影') + '》');
+        var ap = st.cinema.appt;
+        if (ap.mediaPath) deleteNativeMedia(ap.mediaPath);
+        ap.mediaPath = '';
+        ap.mediaId = id;
+        ap.state = 'watching';
+        ap.startedAt = Date.now();
+        ap.position = 0;
+        pushMsg(st.cinema.messages, 'system', '观影开始：《' + (ap.title || '电影') + '》');
         save();
         renderAll();
       }).catch(function (e) { toastMsg('影片保存失败：' + ((e && e.message) || '请重试')); });
@@ -1247,6 +1440,7 @@
         ts: Date.now()
       });
       st.cinema.history = st.cinema.history.slice(0, 30);
+      if (appt.mediaPath) deleteNativeMedia(appt.mediaPath);
       st.cinema.appt = null;
       pushMsg(st.cinema.messages, 'system', '结束了《' + (appt.title || '电影') + '》的观影');
       save();
@@ -1783,6 +1977,8 @@
         if (!c1) return;
         confirmModal('取消约定', '确定取消这次观影约定吗？', function () {
           var st = stateFor(c1.id);
+          var oldAppt = st.cinema.appt;
+          if (oldAppt && oldAppt.mediaPath) deleteNativeMedia(oldAppt.mediaPath);
           st.cinema.appt = null;
           if (window.InviteCenter && InviteCenter.cancelAppt) InviteCenter.cancelAppt(c1.id, 'cinema');
           save();
@@ -1898,6 +2094,7 @@
       var c = (typeof memberById === 'function') ? memberById(cid) : null;
       var name = (c && c.name) ? c.name : '梦角';
       if (kind === 'cinema') {
+        if (st.cinema.appt && st.cinema.appt.mediaPath) deleteNativeMedia(st.cinema.appt.mediaPath);
         st.cinema.appt = {
           title: n.subject || '电影',
           date: n.date || '',
@@ -1905,7 +2102,10 @@
           ts: n.ts || 0,
           state: 'waiting',
           position: 0,
-          mediaId: ''
+          mediaId: '',
+          mediaPath: '',
+          mediaName: '',
+          mediaSize: 0
         };
         if (Array.isArray(st.cinema.messages)) {
           pushMsg(st.cinema.messages, 'system', '和 ' + name + ' 约好一起看《' + (n.subject || '电影') + '》' + (n.date ? ' ' + n.date + ' ' + (n.time || '') : ''));
@@ -1929,6 +2129,21 @@
         }
       }
       if (_cid === cid) renderAll();
+    },
+    // 删除梦角时调用：回收该梦角的本地影片和歌曲，再清掉娱乐数据
+    purgeContact: function (cid) {
+      if (!cid || !_ents[cid]) return;
+      var st = _ents[cid];
+      if (st.cinema && st.cinema.appt && st.cinema.appt.mediaPath) deleteNativeMedia(st.cinema.appt.mediaPath);
+      ((st.music && st.music.songs) || []).forEach(function (s) {
+        if (s && s.audioId) { try { MediaStore.del(s.audioId); } catch (e) {} }
+      });
+      delete _ents[cid];
+      save();
+      if (_cid === cid) {
+        _cid = '';
+        try { Storage.set(KEY_CID, ''); } catch (e) {}
+      }
     },
     hasCinemaAppt: function (cid) { return !!stateFor(cid).cinema.appt; },
     hasMusicTogether: function (cid) { return !!stateFor(cid).music.invite.active; },

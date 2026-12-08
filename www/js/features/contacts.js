@@ -320,6 +320,10 @@ function purgeContactData(contactId) {
   delete contactStatusPools[contactId];
   delete contactStatus[contactId];
   delete envelopeData[contactId];   // 信箱也是按梦角存的
+  // 影院 / 音乐厅数据也按梦角存；删梦角时顺手把本地大影片一起回收
+  if (window.EntertainmentApp && typeof EntertainmentApp.purgeContact === 'function') {
+    try { EntertainmentApp.purgeContact(contactId); } catch (e) {}
+  }
   delete autoSwapNext[contactId];
   delete partnerActivities[contactId];
   delete momentsCovers[contactId];
