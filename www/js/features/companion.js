@@ -4716,8 +4716,9 @@
             bindMgrEvents();
             console.log('[companion] 模块加载完成（数据将在首次使用时加载）');
 
-            // 启动梦角主动邀请的随机定时器（15~60 分钟随机检查，25% 概率触发）
-            scheduleRandomInvite();
+            // 梦角主动邀请已并入伙伴活动排期（companion-invite）：
+            // 前台由维护 tick 触发，后台由原生闹钟通知，进程被杀也能到点提醒。
+            // 不再启动旧的页面级 setTimeout，避免和伙伴活动重复触发。
 
             // 闪退/被杀后遗留的陪伴现场：启动时补录进日记并清理，不能再让整次陪伴凭空消失
             setTimeout(function () { scheduleCompanionRecovery(0); }, 2000);
@@ -4731,6 +4732,36 @@
         document.addEventListener('DOMContentLoaded', init);
     } else {
         setTimeout(init, 0);
+    }
+
+    // ─── 陪伴邀请纳入伙伴活动排期 ─────────────────────────────────────────
+    // 和来电 / 邀约 / 来信一样：每位梦角独立排期，前台由活动 tick 触发，
+    // 切后台 / 进程被杀时由原生闹钟按最后一次排期弹通知，回前台补开邀请界面。
+    if (typeof registerPartnerActivity === 'function') {
+        registerPartnerActivity({
+            key: 'companion-invite',
+            nextAt: function () { return Date.now() + (15 + Math.random() * 45) * 60000; },
+            chance: function () { return 25; },
+            enabled: function () {
+                try {
+                    var page = document.getElementById('companion-page');
+                    if (page && page.classList.contains('active')) return false;
+                    var callActive = document.getElementById('call-window')?.classList.contains('visible')
+                        || document.getElementById('call-incoming-overlay')?.classList.contains('visible')
+                        || document.getElementById('call-mini-pill')?.classList.contains('visible');
+                    if (callActive) return false;
+                    if (typeof window._cinemaShouldBlockInterruptions === 'function' && window._cinemaShouldBlockInterruptions()) return false;
+                } catch (e) {}
+                return true;
+            },
+            run: function (c) {
+                if (window.CompanionEntry && typeof window.CompanionEntry.inviteFor === 'function') {
+                    window.CompanionEntry.inviteFor(c.id);
+                } else {
+                    triggerRandomInteraction();
+                }
+            }
+        });
     }
 
     // ─── 给 Kismet 桥接层用的接口 ─────────────────────────────────────────

@@ -162,7 +162,12 @@ function notifyBannerJump(cid, kind) {
     return;
   }
   if (kind === 'companion') {
-    if (typeof openCompanionFor === 'function') openCompanionFor(cid);
+    // 陪伴邀请：回到前台直接补开邀请界面；旧的「陪伴中」通知仍退回陪伴入口
+    if (window.CompanionEntry && typeof CompanionEntry.inviteFor === 'function') {
+      CompanionEntry.inviteFor(cid);
+    } else if (typeof openCompanionFor === 'function') {
+      openCompanionFor(cid);
+    }
     return;
   }
   if (cid && typeof openChat === 'function') openChat(cid);
@@ -419,6 +424,7 @@ function _naActivitySpec(key) {
   if (key === 'write-letter') return { kind: 'letter', text: '给你写了一封信，快去信箱看看吧', payload: { activity: true } };
   if (key === 'incoming-call') return { kind: 'call', text: '想和你视频通话', payload: {} };
   if (key === 'redpacket') return { kind: 'redpacket', text: '给你发了一个红包', payload: {} };
+  if (key === 'companion-invite') return { kind: 'companion', text: '想和你一起待一会儿', payload: { companionInvite: true } };
   return null;
 }
 
@@ -733,6 +739,22 @@ function notifyDrainNativeAlarms() {
               }
             } catch (e) {}
             _naAdvanceActivity(it.cid, 'redpacket');
+            return;
+          }
+          if (kind === 'companion') {
+            // 后台已经弹过「想和你一起待一会儿」：十分钟内回到前台才把邀请界面补上；
+            // 更早的邀请已经过时，只推进排期，避免一打开 App 就弹出几小时前的邀请。
+            var recentInvite = at && (Date.now() - at <= 10 * 60000);
+            if (recentInvite) {
+              try {
+                if (window.CompanionEntry && typeof CompanionEntry.inviteFor === 'function') {
+                  CompanionEntry.inviteFor(it.cid);
+                } else if (window.CompanionFeature && typeof CompanionFeature.openIncoming === 'function') {
+                  CompanionFeature.openIncoming();
+                }
+              } catch (e) {}
+            }
+            _naAdvanceActivity(it.cid, 'companion-invite');
             return;
           }
           if (kind === 'momentPost') {

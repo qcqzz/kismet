@@ -336,33 +336,52 @@
 
   // ---------- 随机主动邀请（由 companion.js 调用） ----------
   var _randomBusy = false;
-  window.CompanionEntry = {
-    randomInvite: async function () {
-      if (_randomBusy) return;
-      var list = dreamContacts();
-      if (!list.length) return;
-      if (document.getElementById('companion-page') &&
-          document.getElementById('companion-page').classList.contains('active')) return;
-      if (window.CompanionNav && (
-          window.CompanionNav.isOpen('companion-pick-screen') ||
-          window.CompanionNav.isOpen('companion-home-screen') ||
-          window.CompanionNav.isOpen('companion-scene-screen') ||
-          window.CompanionNav.isOpen('companion-time-screen')
-      )) return;
-      if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, #companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic, .companion-transition')) return;
-      _randomBusy = true;
-      try {
-        var c = list[Math.floor(Math.random() * list.length)];
-        await loadFor(c.id);
-        if (window.CompanionFeature && typeof window.CompanionFeature.openIncoming === 'function') {
-          window.CompanionFeature.openIncoming();
-        }
-      } catch (e) {
-        console.warn('[companion] 随机邀请失败', e);
-      } finally {
-        _randomBusy = false;
-      }
+  function companionInviteBlocked() {
+    if (document.getElementById('companion-page') &&
+        document.getElementById('companion-page').classList.contains('active')) return true;
+    if (window.CompanionNav && (
+        window.CompanionNav.isOpen('companion-pick-screen') ||
+        window.CompanionNav.isOpen('companion-home-screen') ||
+        window.CompanionNav.isOpen('companion-scene-screen') ||
+        window.CompanionNav.isOpen('companion-time-screen')
+    )) return true;
+    if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, #companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic, .companion-transition')) return true;
+    // 通话 / 观影中不弹陪伴邀请
+    var callActive = document.getElementById('call-window')?.classList.contains('visible')
+      || document.getElementById('call-incoming-overlay')?.classList.contains('visible')
+      || document.getElementById('call-mini-pill')?.classList.contains('visible');
+    if (callActive) return true;
+    if (typeof window._cinemaShouldBlockInterruptions === 'function' && window._cinemaShouldBlockInterruptions()) return true;
+    return false;
+  }
+
+  // cid 为空时随机挑一位；有 cid 就邀请指定梦角（后台原生闹钟用这一条）。
+  async function inviteFor(cid, mode) {
+    if (_randomBusy) return;
+    var list = dreamContacts();
+    if (!list.length) return;
+    if (companionInviteBlocked()) return;
+    var c = null;
+    if (cid) {
+      for (var i = 0; i < list.length; i++) if (list[i].id === cid) { c = list[i]; break; }
     }
+    if (!c) c = list[Math.floor(Math.random() * list.length)];
+    _randomBusy = true;
+    try {
+      await loadFor(c.id);
+      if (window.CompanionFeature && typeof window.CompanionFeature.openIncoming === 'function') {
+        window.CompanionFeature.openIncoming(mode);
+      }
+    } catch (e) {
+      console.warn('[companion] 随机邀请失败', e);
+    } finally {
+      _randomBusy = false;
+    }
+  }
+
+  window.CompanionEntry = {
+    randomInvite: function () { return inviteFor(null); },
+    inviteFor: inviteFor
   };
 
   // ---------- 素材管理界面 ----------
