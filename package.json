@@ -1,6 +1,6 @@
 {
   "name": "zikachuanxun",
-  "version": "0.3",
+  "version": "0.4",
   "private": true,
   "description": "𝓚𝓲𝓼𝓶𝓮𝓽 — 纯本地梦角聊天 Web App（含 Android 通知与保活）",
   "scripts": {
