@@ -197,6 +197,30 @@
 
     // 默认进主页
     showView('home');
+
+    // 上次导入备份时部分媒体没能恢复：主数据已就绪，这里补一句提示（只提示一次）
+    try {
+      var mediaWarn = Storage.get('lastImportMediaWarning');
+      if (mediaWarn) {
+        Storage.remove('lastImportMediaWarning');
+        setTimeout(function () {
+          if (typeof toast === 'function') toast('部分' + mediaWarn + '未能从备份恢复，其余数据已导入');
+        }, 1200);
+      }
+    } catch (e) {}
+
+    // 点击通知冷启动：原生暂存了目标会话，等页面脚本就绪后主动取走并跳转。
+    setTimeout(function () {
+      try {
+        var NP = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.NotificationPlugin;
+        if (!NP || typeof NP.consumeLaunchTarget !== 'function') return;
+        NP.consumeLaunchTarget().then(function (res) {
+          if (res && (res.cid || res.kind) && typeof window.__kismetOpenFromNotification === 'function') {
+            window.__kismetOpenFromNotification(res.cid || '', res.kind || '');
+          }
+        }).catch(function () {});
+      } catch (e) {}
+    }, 400);
   });
 
   // ---------- 四格导航 ----------

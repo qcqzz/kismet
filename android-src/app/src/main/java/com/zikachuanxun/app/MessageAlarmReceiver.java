@@ -503,7 +503,10 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
         Intent appIntent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         PendingIntent contentIntent = null;
         if (appIntent != null) {
-            appIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            appIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            if (cid != null && !cid.isEmpty()) appIntent.putExtra(NotificationPlugin.EXTRA_CID, cid);
+            if (kind != null && !kind.isEmpty()) appIntent.putExtra(NotificationPlugin.EXTRA_KIND, kind);
             contentIntent = PendingIntent.getActivity(
                     context, notifIdFor(cid), appIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

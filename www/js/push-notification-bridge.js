@@ -118,6 +118,10 @@
         // 按梦角分组：同一位梦角的多条消息在通知栏叠在一起，不同梦角各自一组
         if (options.group) payload.group = options.group;
         if (options.urgent) payload.urgent = true;
+        // 点击通知直达对应会话 / 页面：原生把这些字段放进启动 Intent，
+        // MainActivity 再回传给 window.__kismetOpenFromNotification。
+        if (options.contactId) payload.contactId = options.contactId;
+        if (options.kind) payload.kind = options.kind;
 
         return _notifPlugin.send(payload).then(function (result) {
             console.log('[PushBridge] 原生通知已发送 #' + id + ':', title, body);

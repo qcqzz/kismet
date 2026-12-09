@@ -51,6 +51,11 @@ public class NotificationPlugin extends Plugin {
     private static final String CHANNEL_DESC = "梦角发来消息、互动、来信时的系统通知";
     private static final String TAG = "NotificationPlugin";
 
+    // 点击通知直达会话：把会话 id / 通知类型放进启动 Intent，
+    // MainActivity 收到后转给页面里的 window.__kismetOpenFromNotification。
+    public static final String EXTRA_CID = "kismet_notify_cid";
+    public static final String EXTRA_KIND = "kismet_notify_kind";
+
     private static final String DEFAULT_GROUP = "kismet-partner";
     // 分组汇总通知的 id 区间，与普通消息 id（1e8+）和后台闹钟 id（8823481）完全错开
     private static final int SUMMARY_ID_BASE = 400000000;
@@ -90,13 +95,16 @@ public class NotificationPlugin extends Plugin {
         ensureChannel(getContext(), CHANNEL_ID);
     }
 
-    /** 点击通知打开 App。 */
-    private PendingIntent contentIntent(Context context, int id) {
+    /** 点击通知打开 App，并带上会话 id / 类型用于直达。 */
+    private PendingIntent contentIntent(Context context, int id, String cid, String kind) {
         Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (intent == null) {
             intent = new Intent(context, MainActivity.class);
         }
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if (cid != null && !cid.isEmpty()) intent.putExtra(EXTRA_CID, cid);
+        if (kind != null && !kind.isEmpty()) intent.putExtra(EXTRA_KIND, kind);
         return PendingIntent.getActivity(
             context, id, intent,
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -207,7 +215,7 @@ public class NotificationPlugin extends Plugin {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
-                .setContentIntent(contentIntent(context, summaryId))
+                .setContentIntent(contentIntent(context, summaryId, null, null))
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup(group)
                 .setGroupSummary(true)
@@ -253,6 +261,8 @@ public class NotificationPlugin extends Plugin {
         String sender = call.getString("sender", null);
         String avatar = call.getString("avatar", null);
         String group = call.getString("group", DEFAULT_GROUP);
+        String contactId = call.getString("contactId", null);
+        String kind = call.getString("kind", null);
         if (group == null || group.isEmpty()) group = DEFAULT_GROUP;
 
         createChannel();
@@ -268,7 +278,7 @@ public class NotificationPlugin extends Plugin {
         }
 
         Context context = getContext();
-        PendingIntent pendingIntent = contentIntent(context, id);
+        PendingIntent pendingIntent = contentIntent(context, id, contactId, kind);
         Bitmap icon = loadAvatar(avatar);
 
         // 先发一版（头像异步加载前），保证横幅第一时间弹出，绝不因加载头像而延迟
@@ -320,6 +330,18 @@ public class NotificationPlugin extends Plugin {
                 == PackageManager.PERMISSION_GRANTED;
         Log.i(TAG, "通知权限回调 granted=" + granted);
         call.resolve(new JSObject().put("granted", granted));
+    }
+
+    /** 页面启动后取走"点击通知冷启动"的目标（只返回一次）。 */
+    @PluginMethod
+    public void consumeLaunchTarget(PluginCall call) {
+        String[] t = MainActivity.consumeLaunchTarget();
+        JSObject res = new JSObject();
+        if (t != null) {
+            res.put("cid", t[0]);
+            res.put("kind", t[1]);
+        }
+        call.resolve(res);
     }
 
     @PluginMethod

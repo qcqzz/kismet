@@ -200,7 +200,8 @@ function notifyDeliver(cid, title, body, kind) {
         avatar: _nbAvatar(c),
         tag: 'kismet-' + (cid || 'app'),
         group: 'kismet-' + (cid || 'app'),
-        contactId: cid
+        contactId: cid,
+        kind: kind
       });
     }
   } catch (e) { console.warn('[Notify] 系统通知失败:', e); }
@@ -809,4 +810,10 @@ function notifyDrainNativeAlarms() {
 
 window.notifySyncNativeAlarms = notifySyncNativeAlarms;
 window.notifyDrainNativeAlarms = notifyDrainNativeAlarms;
+
+// 点击系统通知冷启动 / 回到 App 时，原生把通知对应的会话与类型传进来，
+// 直接跳到聊天或对应页面，而不是只停在主页。
+window.__kismetOpenFromNotification = function (cid, kind) {
+  try { notifyBannerJump(cid || '', kind || ''); } catch (e) { console.warn('[Notify] 通知跳转失败:', e); }
+};
 

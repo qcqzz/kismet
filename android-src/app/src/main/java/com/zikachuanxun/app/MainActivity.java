@@ -14,6 +14,8 @@ import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 
+import org.json.JSONObject;
+
 import java.util.Arrays;
 import java.util.List;
 
@@ -21,6 +23,11 @@ public class MainActivity extends BridgeActivity {
 
     private static final int REQ_RECORD_AUDIO = 9001;
     private PermissionRequest pendingAudioPermissionRequest;
+
+    // 点击系统通知带来的跳转目标（会话 id / 通知类型），等页面脚本就绪后转交。
+    // 用 static 保存：冷启动时页面还没加载完，JS 起来后通过插件方法主动取走。
+    private static volatile String launchNotifyCid;
+    private static volatile String launchNotifyKind;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -118,6 +125,75 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception e) {
             android.util.Log.w("MainActivity", "启动前台服务受限: " + e.getMessage());
         }
+
+        // 冷启动来自通知点击：等页面脚本加载完再跳到对应会话。
+        handleNotifyIntent(getIntent());
+        clearLaunchTargetLater();
+    }
+
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNotifyIntent(intent);
+        clearLaunchTargetLater();
+    }
+
+    /** 读取通知点击带的会话 id / 类型，暂存后转交给页面。 */
+    private void handleNotifyIntent(Intent intent) {
+        if (intent == null) return;
+        String cid = intent.getStringExtra(NotificationPlugin.EXTRA_CID);
+        String kind = intent.getStringExtra(NotificationPlugin.EXTRA_KIND);
+        boolean hasCid = cid != null && !cid.isEmpty();
+        boolean hasKind = kind != null && !kind.isEmpty();
+        if (!hasCid && !hasKind) return;
+        // 用掉就清掉，避免 Activity 重建 / 再次 resume 时重复跳转
+        intent.removeExtra(NotificationPlugin.EXTRA_CID);
+        intent.removeExtra(NotificationPlugin.EXTRA_KIND);
+        launchNotifyCid = hasCid ? cid : "";
+        launchNotifyKind = hasKind ? kind : "";
+        pushNotifyDeepLink();
+    }
+
+    /** 页面加载完后主动取走冷启动的通知跳转目标（取一次即清空）。 */
+    static String[] consumeLaunchTarget() {
+        if (launchNotifyCid == null && launchNotifyKind == null) return null;
+        String cid = launchNotifyCid == null ? "" : launchNotifyCid;
+        String kind = launchNotifyKind == null ? "" : launchNotifyKind;
+        launchNotifyCid = null;
+        launchNotifyKind = null;
+        return new String[]{cid, kind};
+    }
+
+    /** 把跳转目标推给页面；页面还没加载好时自动重试，最多约 8 秒。 */
+    private void pushNotifyDeepLink() {
+        if (launchNotifyCid == null && launchNotifyKind == null) return;
+        Bridge bridge = getBridge();
+        if (bridge == null || bridge.getWebView() == null) return;
+        String cid = launchNotifyCid == null ? "" : launchNotifyCid;
+        String kind = launchNotifyKind == null ? "" : launchNotifyKind;
+        try {
+            String js = "(function(){var cid=" + JSONObject.quote(cid) + ",kind=" + JSONObject.quote(kind) + ";"
+                    + "var tries=0;function go(){try{"
+                    + "if(typeof window.__kismetOpenFromNotification==='function'){"
+                    + "window.__kismetOpenFromNotification(cid,kind);return;}}catch(e){}"
+                    + "if(++tries<25)setTimeout(go,300);}go();})();";
+            bridge.getWebView().evaluateJavascript(js, null);
+        } catch (Exception e) {
+            android.util.Log.w("MainActivity", "通知跳转失败: " + e.getMessage());
+        }
+    }
+
+    /** 目标已被页面取走 / 已执行后，清掉静态暂存，避免 Activity 重建时重复跳转。 */
+    private void clearLaunchTargetLater() {
+        try {
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override public void run() {
+                    launchNotifyCid = null;
+                    launchNotifyKind = null;
+                }
+            }, 15000L);
+        } catch (Exception ignored) {}
     }
 
     @Override

@@ -2700,9 +2700,27 @@ async function _restoreBackup(data) {
       }
     }
 
-    if (data.companion) await _importCompanionStore(data.companion);
-    if (data.audio) await _importBlobStore('kismet_audio', 'tracks', data.audio);
-    if (data.entMedia) await _importBlobStore('kismet_ent_media', 'files', data.entMedia);
+    // localStorage（会话、设置、字卡等主数据）已确认写入成功，媒体库只能尽力恢复：
+    // 单张图片 / 一段音频写失败时不能让它把整次恢复判成失败——否则页面不重启，
+    // 内存里还是旧数据，下一次自动保存又会把刚导入的 localStorage 覆盖回去。
+    var mediaFailed = [];
+    if (data.companion) {
+      try { await _importCompanionStore(data.companion); }
+      catch (e) { mediaFailed.push('陪伴素材'); console.warn('[import] 陪伴素材恢复失败:', e); }
+    }
+    if (data.audio) {
+      try { await _importBlobStore('kismet_audio', 'tracks', data.audio); }
+      catch (e) { mediaFailed.push('语音'); console.warn('[import] 语音库恢复失败:', e); }
+    }
+    if (data.entMedia) {
+      try { await _importBlobStore('kismet_ent_media', 'files', data.entMedia); }
+      catch (e) { mediaFailed.push('影院素材'); console.warn('[import] 影院素材恢复失败:', e); }
+    }
+    if (mediaFailed.length) {
+      // 留给重启后的提示：主数据已经恢复，只是部分媒体需要重新导入
+      try { Storage.set('lastImportMediaWarning', mediaFailed.join('、')); } catch (e) {}
+      console.warn('[import] 部分媒体恢复失败，其余数据已就绪:', mediaFailed.join('、'));
+    }
     // 成功后保持暂停保存，等 location.reload() 让新数据重新加载
   } catch (e) {
     // 失败就恢复正常保存，避免用户继续用的时候所有改动都不落盘
