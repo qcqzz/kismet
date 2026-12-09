@@ -64,7 +64,9 @@ public class KeepAliveJobService extends JobService {
         }
         // 消息排期只在服务冷启动（ForegroundService.onCreate）和开机/升级时重建，
         // 这里不重复 rearm：周期任务若恰好和某条闹钟同时触发，重建可能把刚弹出的
-        // 一次性事件又排一遍，造成重复通知。
+        // 一次性事件又排一遍，造成重复通知。只把"最近一条"重新挂回 AlarmManager
+        // （幂等，不改变时刻），防止厂商清理闹钟后整条链断掉。
+        try { MessageAlarmReceiver.armNext(this); } catch (Exception e) {}
         if (!ForegroundService.isUserStopped(this)) {
             try {
                 Intent svc = new Intent(this, ForegroundService.class);

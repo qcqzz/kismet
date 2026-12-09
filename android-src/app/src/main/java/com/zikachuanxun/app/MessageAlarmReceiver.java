@@ -78,27 +78,45 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
             }
             ed.putString(KEY_ITEMS, items.toString());
             ed.apply();
-            int armed = 0;
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject it = items.optJSONObject(i);
-                if (it == null) continue;
-                if (arm(context, it, 0)) armed++;
-            }
-            Log.i(TAG, "排期同步完成，已预定 " + armed + " 条 / 共 " + items.length() + " 条");
+            // 只预定最近的一条。一次挂多个精确闹钟时，Doze / 厂商省电会把它们
+            // 合并到同一个唤醒窗口，解锁瞬间一起弹出（消息挤压）；只保留一条链，
+            // 每次到点后再续下一条，才能保证一条一条准时到。
+            armNext(context, items);
+            Log.i(TAG, "排期同步完成，共 " + items.length() + " 条，已预定最近一条");
         } catch (Exception e) {
             Log.e(TAG, "同步排期失败: " + e.getMessage());
         }
     }
 
-    /** 按持久化的排期重建所有闹钟（开机 / 升级 / 服务重启后调用）。 */
+    /** 按持久化的排期重建闹钟（开机 / 升级 / 进程冷启动后调用）。 */
     public static void rearm(Context context) {
         try {
-            String json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getString(KEY_ITEMS, null);
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String json = prefs.getString(KEY_ITEMS, null);
             if (json == null) return;
+            // 先撤掉旧闹钟再重排，避免旧时刻和新时刻同时存在。
+            cancelArmed(context);
+
             JSONArray items = new JSONArray(json);
             JSONArray keep = new JSONArray();
             long now = System.currentTimeMillis();
+
+            // 聊天项在关机 / Doze 期间一起过期时，如果都顺延到"同一时刻"，
+            // 解锁后会一口气弹好几条——这里按原来的间隔重新错开。
+            int chatCount = 0;
+            long chatPeriod = 0L;
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null || it.optBoolean("once", false)) continue;
+                chatCount++;
+                if (chatPeriod <= 0) chatPeriod = it.optLong("intervalMs", 0L);
+            }
+            long chatGap = 5 * 60 * 1000L;
+            if (chatCount > 0 && chatPeriod > 0) {
+                chatGap = Math.max(60 * 1000L, chatPeriod / chatCount);
+            }
+
+            int chatIdx = 0;
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it == null) continue;
@@ -107,21 +125,23 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                 if (at <= now) {
                     if (once) {
                         // 一次性事件在关机 / Doze 期间错过了：6 小时内视为还该补弹，
-                        // 1 分钟后触发；超过 6 小时再作废，避免开机后突然刷一堆旧消息。
+                        // 超过 6 小时再作废，避免开机后突然刷一堆旧消息。
                         if (now - at > 6 * 60 * 60 * 1000L) continue;
+                        // 先都排到 1 分钟后；armNext 每次只会挂最近的一条，
+                        // 后续过期的会被自动推后 3 分钟，自然错开、不会一起响。
                         it.put("atMs", now + 60 * 1000L);
                     } else {
-                        // 重复事件（聊天）关机期间已过期的，顺延一个间隔，避免开机后一次也不弹
-                        long iv = it.optLong("intervalMs", 30 * 60 * 1000L);
-                        it.put("atMs", now + iv);
+                        // 过期的聊天项按"一排格子的原节奏"重新铺开：
+                        // 第一条 1 个间隔后，第二条 2 个间隔后……
+                        it.put("atMs", now + chatGap * (chatIdx + 1));
                     }
                 }
+                if (!once) chatIdx++;
                 keep.put(it);
-                arm(context, it, it.optInt("next", 0));
             }
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_ITEMS, keep.toString()).apply();
-            Log.i(TAG, "已按持久化排期重建 " + items.length() + " 条");
+            prefs.edit().putString(KEY_ITEMS, keep.toString()).apply();
+            armNext(context, keep);
+            Log.i(TAG, "已按持久化排期重建 " + keep.length() + " 条，已预定最近一条");
         } catch (Exception e) {
             Log.e(TAG, "重建排期失败: " + e.getMessage());
         }
@@ -129,25 +149,102 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
 
     /** 取消全部排期（含持久化配置）。 */
     public static void cancelAll(Context context) {
+        cancelArmed(context);
         try {
-            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            if (am != null) {
-                String json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                        .getString(KEY_ITEMS, null);
-                if (json != null) {
-                    JSONArray items = new JSONArray(json);
-                    for (int i = 0; i < items.length(); i++) {
-                        JSONObject it = items.optJSONObject(i);
-                        if (it == null) continue;
-                        try { am.cancel(pendingIntent(context, it, 0)); }
-                        catch (Exception ignored) {}
-                    }
-                }
-            }
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     .edit().remove(KEY_ITEMS).apply();
         } catch (Exception e) {
-            Log.e(TAG, "取消排期失败: " + e.getMessage());
+            Log.e(TAG, "清空排期失败: " + e.getMessage());
+        }
+    }
+
+    /** 只取消已预定的闹钟，保留持久化排期（重排前用）。 */
+    private static void cancelArmed(Context context) {
+        try {
+            AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+            if (am == null) return;
+            String json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_ITEMS, null);
+            if (json == null) return;
+            JSONArray items = new JSONArray(json);
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject it = items.optJSONObject(i);
+                if (it == null) continue;
+                try { am.cancel(pendingIntent(context, it, 0)); }
+                catch (Exception ignored) {}
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "取消闹钟失败: " + e.getMessage());
+        }
+    }
+
+    /** 从持久化排期里挑出最近的一条预定。幂等：重复调用只是重设同一个 PendingIntent。 */
+    public static void armNext(Context context) {
+        try {
+            String json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_ITEMS, "[]");
+            armNext(context, new JSONArray(json == null ? "[]" : json));
+        } catch (Exception e) {
+            Log.w(TAG, "续排闹钟失败: " + e.getMessage());
+        }
+    }
+
+    private static void armNext(Context context, JSONArray items) {
+        JSONObject best = null;
+        long bestAt = Long.MAX_VALUE;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            long at = it.optLong("atMs", 0L);
+            if (at <= 0) continue;
+            if (at < bestAt) {
+                bestAt = at;
+                best = it;
+            }
+        }
+        if (best == null) return;
+        // 系统刚从 Doze / 关机里醒来时，可能有好几条都已经过期。只把最近一条
+        // 立刻挂上，剩下的推后 1 分钟再排——否则它们会趁同一分钟连续弹出。
+        long now = System.currentTimeMillis();
+        if (bestAt <= now) {
+            // 一次性事件过期太久（>6 小时，通常是厂商清掉了闹钟）：直接作废，
+            // 免得几天后突然弹出一条早已过时的邀约/提醒。
+            if (best.optBoolean("once", false) && now - bestAt > 6 * 60 * 60 * 1000L) {
+                String key = keyOf(best);
+                JSONArray keep = new JSONArray();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject it = items.optJSONObject(i);
+                    if (it == null || key.equals(keyOf(it))) continue;
+                    keep.put(it);
+                }
+                persistAll(context, keep);
+                armNext(context, keep);
+                return;
+            }
+            long defer = best.optBoolean("once", false)
+                    ? 3 * 60 * 1000L
+                    : Math.max(60 * 1000L, best.optLong("intervalMs", 5 * 60 * 1000L));
+            try {
+                best.put("atMs", now + defer);
+            } catch (Exception e) {
+                return;
+            }
+            persistAll(context, items);
+            // 推后这一条后要重新挑最早的一条：可能还有比它更早、但尚未到点的
+            // 其它事件（例如 5 分钟后的聊天），直接挂推后的这条会让那条被跳过。
+            armNext(context, items);
+            return;
+        }
+        arm(context, best, best.optInt("next", 0));
+    }
+
+    /** 把整份排期写回（仅在 armNext 调整了过期事件时用）。 */
+    private static void persistAll(Context context, JSONArray items) {
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(KEY_ITEMS, items.toString()).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "写回排期失败: " + e.getMessage());
         }
     }
 
@@ -266,6 +363,8 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
             // 一次性事件（来信 / 邀约 / 来电 / 红包 / 朋友圈 / 日程 / 经期提醒）弹过就结束
             if (item.optBoolean("once", false)) {
                 removeItem(context, keyOf(item));
+                // 续下一条最近的事件，而不是把剩下所有闹钟一次性都挂上去
+                armNext(context);
                 return;
             }
 
@@ -278,13 +377,16 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
             if (interval < 5 * 60 * 1000L) interval = 5 * 60 * 1000L;   // 最少 5 分钟，避免刷屏
             int nextIndex = index + 1;
             long now = System.currentTimeMillis();
+            // 以"实际触发时间"为基准往后排，而不是死守原时刻：被 Doze 推迟后
+            // 不会为了补课连发几条，彻底杜绝消息挤压。
             long nextAt = Math.max(at + interval, now + interval);
 
             item.put("atMs", nextAt);
             item.put("next", nextIndex);
-            arm(context, item, nextIndex);
-            // 把新时刻写回持久化排期
+            // 把新时刻写回持久化排期，再预定"当前最近的一条"（通常就是它自己，
+            // 但如果中途有更早的邀约/提醒，会优先让那条先弹）。
             persistItem(context, item);
+            armNext(context);
         } catch (Exception e) {
             Log.e(TAG, "处理闹钟失败: " + e.getMessage());
         } finally {
@@ -299,6 +401,7 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
 
     /** 闹钟触发后顺手续上保活链（服务 + 定时唤醒 + JobScheduler 周期任务）。 */
     private void ensureKeepAlive(Context context) {
+        try { armNext(context); } catch (Exception e) {}
         try { KeepAliveReceiver.scheduleNext(context); } catch (Exception e) {}
         try { KeepAliveJobService.schedule(context); } catch (Exception e) {}
         if (ForegroundService.isUserStopped(context)) return;
@@ -353,13 +456,24 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
         try {
             SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             JSONArray arr = new JSONArray(prefs.getString(KEY_PENDING, "[]"));
+            long now = System.currentTimeMillis();
+            // 同一条事件可能因为闹钟重排/服务重建被投递两次；一分钟内同人同文只记一次，
+            // 避免回到前台补出两条一模一样的消息。
+            for (int i = arr.length() - 1; i >= 0 && i >= arr.length() - 20; i--) {
+                JSONObject old = arr.optJSONObject(i);
+                if (old == null) continue;
+                if (!old.optString("cid").equals(cid == null ? "" : cid)) continue;
+                if (!old.optString("kind").equals(kind == null ? "" : kind)) continue;
+                if (!old.optString("text").equals(text == null ? "" : text)) continue;
+                if (Math.abs(old.optLong("ts", 0L) - now) < 60 * 1000L) return;
+            }
             JSONObject o = new JSONObject();
             o.put("cid", cid);
             o.put("name", name);
             o.put("text", text);
             o.put("kind", kind == null || kind.isEmpty() ? "chat" : kind);
             if (payload != null) o.put("payload", payload);
-            o.put("ts", System.currentTimeMillis());
+            o.put("ts", now);
             arr.put(o);
             while (arr.length() > PENDING_MAX) arr.remove(0);
             prefs.edit().putString(KEY_PENDING, arr.toString()).apply();

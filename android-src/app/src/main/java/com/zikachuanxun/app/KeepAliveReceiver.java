@@ -69,6 +69,14 @@ public class KeepAliveReceiver extends BroadcastReceiver {
             } catch (Exception e) {
                 Log.w(TAG, "注册周期保活任务失败: " + e.getMessage());
             }
+
+            // 消息闹钟链只保留一条，被系统清掉后没有人续就会整条断掉；
+            // 每次保活唤醒都把它重新挂回最近的一条。
+            try {
+                MessageAlarmReceiver.armNext(context);
+            } catch (Exception e) {
+                Log.w(TAG, "续消息闹钟失败: " + e.getMessage());
+            }
         } finally {
             if (wl != null && wl.isHeld()) {
                 try { wl.release(); } catch (Exception e) {}

@@ -37,6 +37,8 @@ public class ForegroundService extends Service {
 
     /** 前台服务是否在跑。MainActivity 用它决定切后台后要不要保活 WebView 的 JS 定时器。 */
     public static volatile boolean sRunning = false;
+    /** 本进程内是否已经按持久化排期重建过消息闹钟（只需一次）。 */
+    private static boolean sRearmDone = false;
 
     public static boolean isUserStopped(Context ctx) {
         try {
@@ -144,7 +146,16 @@ public class ForegroundService extends Service {
         // 服务每次起来都把两条保活链补齐：JobScheduler 周期任务 + 已持久化的消息排期。
         // 放在 startForeground 之后，避免在 5 秒前台窗口里做重活。
         try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
-        try { MessageAlarmReceiver.rearm(this); } catch (Exception e) {}
+        // 进程冷启动时按持久化排期重建一次（关机 / Doze 期间错过的事件会错开补弹）；
+        // 之后服务被定时唤醒只续"最近一条"，避免把过期事件反复推回同一分钟。
+        try {
+            if (!sRearmDone) {
+                sRearmDone = true;
+                MessageAlarmReceiver.rearm(this);
+            } else {
+                MessageAlarmReceiver.armNext(this);
+            }
+        } catch (Exception e) {}
         return START_STICKY;
     }
 

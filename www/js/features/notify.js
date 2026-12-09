@@ -343,7 +343,7 @@ window.notifyTest = notifyTest;
  * 所以通知上看到什么，聊天里就有什么；而且应用多久没打开都不会断。
  * ========================================================================= */
 
-var NATIVE_ALARM_SLOTS = 3;      // 同时预定几格
+var NATIVE_ALARM_SLOTS = 8;      // 同时在排期里铺几格（只挂最近一条，到点再续）
 var NATIVE_ALARM_TEXTS = 6;      // 每格自带几句，供原生到点后继续顺延
 var NATIVE_FALLBACK_TEXTS = [
   '在忙吗？我这边刚刚想到你。',
@@ -458,9 +458,11 @@ function buildNativeAlarmItems() {
       && _nbKindOn('chat') && singles.length) {
     var minutes = Math.max(1, Math.min(180, Number(settings.autoSendInterval) || 5));
     var intervalMs = Math.round(minutes * 60000);
-    var chatSingles = _naShuffle(singles);       // 打散，让各格分给不同梦角
-    var slots = Math.min(NATIVE_ALARM_SLOTS, chatSingles.length);
-    var stride = chatSingles.length;         // 轮完所有梦角所需的格数
+    var chatSingles = _naShuffle(singles).slice(0, NATIVE_ALARM_SLOTS);  // 打散后取前 N 位
+    var slots = chatSingles.length;
+    // 每位梦角占一格，格子之间首尾相接：第 1 条 1 个间隔后、第 2 条 2 个间隔后……
+    // 每条到点后再隔 slots 个间隔续上自己，于是整体永远是"每个间隔一条"，
+    // 不会出现"前三分钟连弹三条、之后一小时没动静"的挤压。
     for (var i = 0; i < slots; i++) {
       var c = chatSingles[i];
       items.push({
@@ -473,10 +475,10 @@ function buildNativeAlarmItems() {
         // 避免 Base64 头像撑爆 Binder 的 1MB 事务上限。
         avatar: _nbAvatar(c),
         kind: 'chat',
-        // 第一轮按间隔逐格排开；之后每格以 stride 倍间隔自我续期，
-        // 于是 N 位梦角刚好拼成"每个 interval 一条"的节奏。
         atMs: now + intervalMs * (i + 1),
-        intervalMs: intervalMs * stride,
+        // 续期周期 = 间隔 × 格子数。只挂最近一条、到点再续下一条，
+        // 所以即使系统把某一格推迟，也不会把后面的格子堆到一起。
+        intervalMs: intervalMs * slots,
         texts: _naPickTexts(c.id, NATIVE_ALARM_TEXTS)
       });
     }
@@ -520,6 +522,13 @@ function buildNativeAlarmItems() {
           // 主动来信需要字卡池，否则到点也写不出信
           if (a.key === 'write-letter') {
             try { if (!poolFor(c.id) || !poolFor(c.id).length) return; } catch (e) { return; }
+          }
+          // 红包每日上限已经到了就别再排：否则通知说"发了红包"，回前台却补不进去
+          if (a.key === 'redpacket') {
+            try {
+              if (typeof _rpCountToday === 'function'
+                  && _rpCountToday(c.id) >= RP_LIMIT_PER_DAY) return;
+            } catch (e) {}
           }
           var at = Number(st[a.key]) || 0;
           if (!at || at <= now) return;

@@ -1098,12 +1098,20 @@ function _rpRandomAmount() {
 // 这里不复用活动 run()（它还会检查今日上限并延迟 900ms），直接按当时的时间补上。
 function receivePartnerRedPacket(contactId, at) {
   if (!contactId || !contactAlive(contactId)) return null;
+  var atMs = Number(at) || Date.now();
+  // 去重：JS 定时器和原生补投递可能几乎同时到，同一位梦角 5 分钟内只落一个红包。
+  var list = messagesByContact[contactId] || [];
+  for (var i = list.length - 1; i >= 0 && i >= list.length - 20; i--) {
+    var old = list[i];
+    if (!old || old.type !== 'redpacket' || old.sender !== 'partner') continue;
+    if (Math.abs((Number(old.timestamp) || 0) - atMs) < 5 * 60000) return null;
+  }
   _rpBumpToday(contactId);
   var amt = _rpRandomAmount();
   var msg = {
     id: newId(), contactId: contactId, sender: 'partner', senderId: null,
     text: '恭喜发财，大吉大利', image: null, voice: null,
-    timestamp: Number(at) || Date.now(), status: 'read', favorited: false,
+    timestamp: atMs, status: 'read', favorited: false,
     recalled: false, replyTo: null, type: 'redpacket', amount: amt
   };
   addMessage(msg, { fromOffline: true });

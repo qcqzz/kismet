@@ -91,7 +91,7 @@ public class ForegroundPlugin extends Plugin {
     @PluginMethod
     public void isRunning(PluginCall call) {
         JSObject ret = new JSObject();
-        ret.put("running", true);
+        ret.put("running", ForegroundService.sRunning);
         call.resolve(ret);
     }
 
