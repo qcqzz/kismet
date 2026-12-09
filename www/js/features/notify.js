@@ -621,11 +621,13 @@ function notifySyncNativeAlarms(force) {
   } catch (e) { return false; }
 }
 
-// 把"到点弹过通知、但还没进聊天"的消息补进对应会话
+// 把"到点弹过通知、但还没进聊天"的消息补进对应会话。
+// 返回 Promise 供前台维护 tick 串行执行：先补完后台事件，再跑伙伴活动。
 function notifyDrainNativeAlarms() {
-  if (!_naNative()) return;
+  if (!_naNative()) return Promise.resolve();
+  var task = null;
   try {
-    PushBridge.drainScheduledAlarms().then(function (items) {
+    task = PushBridge.drainScheduledAlarms().then(function (items) {
       items = items || [];
 
       // 先给每个会话拍个快照（补投递之前的梦角消息）。后面判断"这条页面自己
@@ -799,7 +801,10 @@ function notifyDrainNativeAlarms() {
         try { OfflineReminder.drain(); } catch (e) {}
       }
     }).catch(function () {});
-  } catch (e) {}
+  } catch (e) {
+    return Promise.resolve();
+  }
+  return task || Promise.resolve();
 }
 
 window.notifySyncNativeAlarms = notifySyncNativeAlarms;

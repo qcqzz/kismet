@@ -109,7 +109,8 @@
     }
     applyBubbleTheme();
     if (typeof applyAppearance === 'function') applyAppearance();
-    if (typeof partnerActivityTick === 'function') partnerActivityTick();
+    // 伙伴活动的首次推进放到 initNotifyKeepAlive 里，等后台待投递 drain 完再跑，
+    // 避免把原生已经弹过通知的事件在启动时重复触发一次。
 
     // 初始化各模块
     initHome();
@@ -241,13 +242,34 @@
     }
 
     // 原生闹钟排期：把"未来几次梦角说话"交给 AlarmManager。
-    // 页面活着时每 60 秒重排一次（闹钟被不断推后，实际由 JS 投递，不会重复）；
-    // 页面被冻结 / 进程被杀时 JS 停止重排，闹钟到点自己弹通知。
-    try { notifyDrainNativeAlarms(); } catch (e) {}
-    try { notifySyncNativeAlarms(); } catch (e) {}
-    setInterval(function () {
-      try { notifySyncNativeAlarms(); } catch (e) {}
-    }, 60000);
+    //
+    // 冷启动顺序很重要：先通知原生补投后台已经到点的事件（drain 会推进对应活动
+    // 的状态），再跑伙伴活动；否则页面一启动就把后台弹过的邀约/来信/来电再触发
+    // 一次，和通知栏里的那条重复。
+    function _notifyMaintenanceTick(allowActivities, force) {
+      var drained = null;
+      try { drained = notifyDrainNativeAlarms(); } catch (e) {}
+      Promise.resolve(drained).catch(function () {}).then(function () {
+        // drain 是异步的，期间用户可能已经切走；后台交给原生，页面不再补投。
+        var stillFocused = false;
+        try {
+          stillFocused = (typeof _nbFocused === 'function')
+            ? _nbFocused()
+            : (document.visibilityState !== 'hidden');
+        } catch (e2) { stillFocused = false; }
+        if (allowActivities && (stillFocused || force)) {
+          try { if (typeof partnerActivityTick === 'function') partnerActivityTick(); } catch (e) {}
+          try { if (typeof envelopeTick === 'function') envelopeTick(); } catch (e) {}
+        }
+        try { notifySyncNativeAlarms(); } catch (e) {}
+      });
+    }
+    // 启动时允许推进伙伴活动（App 正打开着），但必须等 drain 完成后。
+    // force=true：冷启动瞬间原生可能还没把"已聚焦"推过来，别因此漏掉首轮结算。
+    _notifyMaintenanceTick(true, true);
+    // 页面在前台时每分钟维护一次：补后台事件 → 推进到期活动 → 重排原生闹钟。
+    // 后台不推进活动：那些事件归原生闹钟管，JS 再跑一遍会和原生通知各弹一次。
+    setInterval(function () { _notifyMaintenanceTick(true); }, 60000);
 
     // Android 13+ 通知权限：必须在界面处于前台时申请，否则系统根本不弹窗，
     // 用户会以为"通知开着却收不到"。首次启动引导一次，之后可在设置里手动开。

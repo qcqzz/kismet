@@ -1299,9 +1299,10 @@ function bindNotifySettingsEvents() {
     el.addEventListener('change', function () {
       settings[el.dataset.set] = el.checked;
       saveData();
-      // 关掉聊天通知要立刻撤掉原生闹钟，不必等到下一次 60 秒重排
-      if (el.dataset.set === 'notifyEnabled' || el.dataset.set === 'notifyChat') {
-        try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(); } catch (e) {}
+      // 关掉任意一类通知都要立刻重排原生闹钟，不必等到下一次 60 秒重排，
+      // 否则用户关掉信件/朋友圈后马上切后台，原本已排好的通知还会弹出来。
+      if (String(el.dataset.set).indexOf('notify') === 0) {
+        try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
       }
       // 离线提醒是注册/注销 Service Worker 的周期性同步，改完立刻生效
       if (el.dataset.set === 'offlineNotifyEnabled' && window.OfflineReminder) {
