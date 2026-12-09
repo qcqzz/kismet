@@ -551,7 +551,9 @@ function buildNativeAlarmItems() {
       ScheduleApp.listPendingReminders().forEach(function (r) {
         // 已经到点但还在 90 秒补弹窗口内的，也交给原生立刻弹，避免刚好切后台漏掉
         var at = Math.max(r.at, Date.now() + 1500);
-        var it = _naOneShot('sch:' + r.key, r.cid, 'schedule', at,
+        // 指定的梦角已被删除时仍要提醒，只是标题回退成「日程提醒」
+        var cid = (r.cid && _nbContact(r.cid)) ? r.cid : '';
+        var it = _naOneShot('sch:' + r.key, cid, 'schedule', at,
           [r.text], { key: r.key }, '日程提醒');
         if (it) extras.push(it);
       });
@@ -561,7 +563,9 @@ function buildNativeAlarmItems() {
     if (window.PeriodApp && typeof PeriodApp.listPendingReminders === 'function' && _nbKindOn('period')) {
       PeriodApp.listPendingReminders().forEach(function (r) {
         var at = Math.max(r.at, Date.now() + 1500);
-        var it = _naOneShot('per:' + r.at, r.cid, 'period', at,
+        // 指定的梦角已被删除时仍要提醒，只是标题回退成「经期提醒」
+        var cid = (r.cid && _nbContact(r.cid)) ? r.cid : '';
+        var it = _naOneShot('per:' + r.at, cid, 'period', at,
           [r.text], { at: r.at }, '经期提醒');
         if (it) extras.push(it);
       });
