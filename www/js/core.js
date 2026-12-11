@@ -759,8 +759,9 @@ function triggerDelayedReply(isUserMessage) {
     }, randomBetween(1500, 4000));
   }
 
-  // 已读不回
-  if (isUserMessage && Math.random() < (Number(settings.readNoReplyChance) || 0)) return false;
+  // 已读不回：概率为 0（或无效值）时必须进入回复队列，不能静默丢掉
+  var skipChance = Math.max(0, Math.min(1, Number(settings.readNoReplyChance) || 0));
+  if (isUserMessage && skipChance > 0 && Math.random() < skipChance) return false;
 
   queueReply(function () { simulateReply(); });
   return true;
@@ -776,6 +777,11 @@ function drainReplyQueue() {
   if (replyQueue.length === 0) { isReplying = false; return; }
   isReplying = true;
   var fn = replyQueue.shift();
+  // 队列里的每一条都对应一次真实的用户消息，必须各自回复。
+  // 2s 防抖锁只用于挡住同一动作的重复触发；如果连发几条消息，
+  // 后几条会在锁还没过期时被当成重复触发直接丢掉，表现就是
+  // 「已读不回概率设为 0% 仍然已读不回」。这里先清锁再执行。
+  window._simulateReplyLockUntil = 0;
   fn();
 }
 
@@ -795,10 +801,13 @@ window.simulateReply = function () {
   // 语音条也能撑起一次回复，所以"有没有内容"要把语音算进去，
   // 否则只配了语音条、没配字卡的梦角会被这里直接挡掉。
   var candidates = group ? memberIds : [activeContactId];
-  var anyPool = candidates.some(function (id) {
+  // 能真正产出内容的候选：只从有字卡 / 语音的成员里抽发送人。
+  // 否则群聊里随机到一位没配字卡的成员时，pickReply 返回空串，
+  // 消息只显示已读却没有回复，看起来和“已读不回”一样。
+  var replyCapable = candidates.filter(function (id) {
     return poolFor(id).length > 0 || voiceFor(id).length > 0;
   });
-  if (!anyPool) {
+  if (!replyCapable.length) {
     toast('字卡库和语音条都是空的，请到设置中添加');
     drainReplyQueue(); return;
   }
@@ -824,7 +833,7 @@ window.simulateReply = function () {
   var totalDelay = 0;
   for (var i = 0; i < replyCount; i++) {
     totalDelay += Math.round(randomBetween(settings.replyDelayMin, settings.replyDelayMax));
-    var senderId = group ? randomOf(memberIds) : null;
+    var senderId = group ? randomOf(replyCapable) : null;
     (function (index, delay, sId) {
       var target = sId || chatId;
 
