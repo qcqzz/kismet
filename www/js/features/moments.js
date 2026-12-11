@@ -49,6 +49,22 @@ function _mContactId() {
   return hc ? hc.id : null;
 }
 
+// 全部梦角（不含群聊），用于朋友圈里梦角之间的互相点赞 / 评论
+function _mDreamContacts() {
+  if (typeof contacts === 'undefined' || !Array.isArray(contacts)) return [];
+  return contacts.filter(function (c) {
+    return c && !(typeof isGroupContact === 'function' && isGroupContact(c));
+  });
+}
+function _mShuffle(list) {
+  var arr = (list || []).slice();
+  for (var i = arr.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var t = arr[i]; arr[i] = arr[j]; arr[j] = t;
+  }
+  return arr;
+}
+
 // 文本池 = 该梦角可用字卡（等价 chat 的 _customReplies）
 function _mTextPool(contactId) {
   return (typeof poolFor === 'function') ? poolFor(contactId) : [];
@@ -127,6 +143,8 @@ function generatePartnerMoment(contactId) {
     post.pendingLikeSilent = true;
   }
   momentsData.posts.unshift(post);
+  // 梦角之间也会互动：安排其他梦角来点赞 / 评论这条动态
+  _scheduleCrossInteractions(post, contactId);
   saveData();
   if (typeof notifyMoment === 'function') notifyMoment(contactId, 'post', { text: c.text });
 }
@@ -150,6 +168,63 @@ function onUserCommented(postId) {
     text: c.text, image: c.image, time: Date.now() + _mDly(),
     replyTo: { authorName: _mMeName() }
   };
+  saveData();
+}
+
+// 梦角之间的互动：A 发动态后，其他梦角会来点赞 / 评论。
+// 互动时间提前记在动态上，切后台 / 进程被杀也能交给原生闹钟准时提醒；
+// 回到前台由 checkMomentsStatus 静默补上，不会和系统通知重复。
+function _scheduleCrossInteractions(post, authorId) {
+  if (!post || post.type !== 'partner') return;
+  if (post.crossScheduled) return;
+  var others = _mDreamContacts().filter(function (c) { return c.id !== authorId; });
+  if (!others.length) return;           // 还没有其他梦角，等以后有了再补
+  post.crossScheduled = true;
+  if (!Array.isArray(post.partnerLikes)) post.partnerLikes = [];
+  if (!Array.isArray(post.pendingSocial)) post.pendingSocial = [];
+
+  var now = Date.now();
+  var pool = _mShuffle(others);
+
+  // 至少一位来点赞；梦角多时再随机加一位，让朋友圈看起来有人气
+  post.pendingSocial.push({
+    id: _mUid('s'), cid: pool[0].id, kind: 'like',
+    at: now + (3 + Math.random() * 9) * 60000
+  });
+  if (pool[1] && Math.random() < 0.45) {
+    post.pendingSocial.push({
+      id: _mUid('s'), cid: pool[1].id, kind: 'like',
+      at: now + (5 + Math.random() * 12) * 60000
+    });
+  }
+
+  // 60% 有一位梦角来评论；文案取评论人自己的字卡池
+  if (Math.random() < 0.60) {
+    for (var i = 0; i < pool.length; i++) {
+      var cc = _mCmtContent(pool[i].id);
+      if (!cc) continue;
+      post.pendingSocial.push({
+        id: _mUid('s'), cid: pool[i].id, kind: 'comment',
+        at: now + (8 + Math.random() * 17) * 60000,
+        text: cc.text || '', image: cc.image || null
+      });
+      break;
+    }
+  }
+}
+
+// 老版本的动态没有跨梦角互动：启动时给最近两条补上，
+// 其余旧动态直接标记为已处理，避免以后每次启动都翻出来刷一串提醒。
+function _injectRetroCross() {
+  var partners = (momentsData.posts || []).filter(function (p) {
+    return p && p.type === 'partner';
+  }).sort(function (a, b) { return (b.timestamp || 0) - (a.timestamp || 0); });
+  if (!partners.length) return;
+  partners.forEach(function (p, i) {
+    if (p.crossScheduled) return;
+    if (i < 2) _scheduleCrossInteractions(p, p.contactId);
+    else p.crossScheduled = true;
+  });
   saveData();
 }
 
@@ -182,6 +257,62 @@ function checkMomentsStatus() {
         if (ppc.replyTo) notifyMoment(p.contactId, 'reply', { text: ppc.text });
         else if (!ppc.isSelfComment) notifyMoment(p.contactId, 'comment', { text: ppc.text });
       }
+    }
+
+    // ---------- 梦角之间的互动：点赞 / 评论 / 作者回复 ----------
+    var social = Array.isArray(p.pendingSocial) ? p.pendingSocial : [];
+    if (social.length) {
+      var keepSocial = [];
+      social.forEach(function (s) {
+        if (!s || !s.at || Number(s.at) > now) { keepSocial.push(s); return; }
+        // 互动的那位梦角已经被删除：静默丢掉这条
+        if (!_mContact(s.cid)) { changed = true; return; }
+        if (s.kind === 'like') {
+          if (!Array.isArray(p.partnerLikes)) p.partnerLikes = [];
+          if (p.partnerLikes.indexOf(s.cid) < 0) p.partnerLikes.push(s.cid);
+          changed = true;
+          if (typeof notifyMoment === 'function') {
+            notifyMoment(s.cid, 'like', { authorName: _mCName(p.contactId), cross: true });
+          }
+          return;
+        }
+        if (s.kind === 'comment' || s.kind === 'reply') {
+          if (!Array.isArray(p.comments)) p.comments = [];
+          var exists = p.comments.some(function (x) { return x && x.id === s.id; });
+          if (!exists) {
+            p.comments.push({
+              id: s.id || _mUid('c'), authorType: 'partner', authorId: s.cid,
+              text: s.text || '', image: s.image || null,
+              timestamp: Number(s.at) || now, isNew: true,
+              replyTo: s.replyToName ? { authorName: s.replyToName } : null
+            });
+          }
+          changed = true;
+          if (typeof notifyMoment === 'function') {
+            notifyMoment(s.cid, s.kind, {
+              text: s.text || '',
+              authorName: s.kind === 'comment' ? _mCName(p.contactId) : '',
+              replyToName: s.replyToName || '',
+              cross: true
+            });
+          }
+          // 作者看到别的梦角评论自己的动态，有一定概率回一句，形成来回互动
+          if (s.kind === 'comment' && s.cid !== p.contactId && Math.random() < 0.45) {
+            var rc = _mCmtContent(p.contactId);
+            if (rc) {
+              keepSocial.push({
+                id: _mUid('s'), cid: p.contactId, kind: 'reply',
+                at: now + (5 + Math.random() * 12) * 60000,
+                text: rc.text || '', image: rc.image || null,
+                replyToName: _mCName(s.cid)
+              });
+            }
+          }
+          return;
+        }
+        changed = true;   // 未知类型直接清掉
+      });
+      p.pendingSocial = keepSocial;
     }
   });
   if (changed) { saveData(); renderMoments(); }
@@ -229,6 +360,20 @@ function listPendingMoments() {
         text: String(ppc.text || '')
       });
     }
+    // 梦角之间的互动（点赞 / 评论 / 作者回复）
+    (Array.isArray(p.pendingSocial) ? p.pendingSocial : []).forEach(function (s) {
+      if (!s || !s.cid || !s.at || Number(s.at) <= now) return;
+      if (!_mContact(s.cid)) return;   // 梦角已删除，不再排通知
+      out.push({
+        cid: s.cid, postId: p.id, at: Number(s.at),
+        kind: s.kind === 'reply' ? 'reply' : s.kind,
+        text: String(s.text || ''),
+        // 点赞 / 评论别人的动态时，通知里点名动态作者，避免看起来像在赞“你”
+        authorName: (s.kind === 'like' || s.kind === 'comment') && p.type === 'partner'
+          ? _mCName(p.contactId) : '',
+        replyToName: s.replyToName || ''
+      });
+    });
   });
   return out;
 }
@@ -307,12 +452,17 @@ function momentPostHtml(post) {
   var name = isPartner ? _mCName(post.contactId) : _mMeName();
   var avatar = isPartner ? _mCAvatar(post.contactId) : myAvatar();
   var likeOn = !!post.userLiked;
-  var likeCount = (post.partnerLiked ? 1 : 0) + (post.userLiked ? 1 : 0);
   var isMine = post.type === 'user';
 
-  var likers = [];
-  if (post.partnerLiked) likers.push(_mCName(post.contactId));
+  // 点赞列表：作者本人 + 其他梦角（梦角之间互相点赞）+ 我
+  var likerIds = [];
+  if (post.partnerLiked && post.contactId) likerIds.push(post.contactId);
+  (Array.isArray(post.partnerLikes) ? post.partnerLikes : []).forEach(function (id) {
+    if (id && likerIds.indexOf(id) < 0) likerIds.push(id);
+  });
+  var likers = likerIds.map(function (id) { return _mCName(id); });
   if (post.userLiked) likers.push(_mMeName());
+  var likeCount = likers.length;
 
   return '<div class="m-post" data-pid="' + escapeHtml(post.id) + '" data-type="' + post.type + '">' +
     '<div class="m-pav">' + avatarHtml(avatar) + '</div>' +
@@ -361,7 +511,8 @@ function momentCmtsHtml(post) {
 
 function momentCmtHtml(post, c) {
   var isPartner = c.authorType === 'partner';
-  var name = isPartner ? _mCName(post.contactId) : _mMeName();
+  var authorId = isPartner ? (c.authorId || post.contactId) : null;
+  var name = isPartner ? _mCName(authorId) : _mMeName();
   var mine = !isPartner;
   var html = '<div class="m-cmt' + (mine ? ' m-cmt-mine' : '') + '" data-cid="' + escapeHtml(c.id) + '"' +
     ' data-pid="' + escapeHtml(post.id) + '"' + (mine ? ' data-mine="1"' : '') + '>';
@@ -641,4 +792,6 @@ function initMoments() {
   if (_momentsTimer) clearInterval(_momentsTimer);
   _momentsTimer = setInterval(checkMomentsStatus, 60 * 1000);
   checkMomentsStatus();
+  // 给升级前发的梦角动态补上跨梦角互动（只补最近两条，避免刷屏）
+  _injectRetroCross();
 }

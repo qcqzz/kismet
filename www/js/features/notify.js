@@ -268,16 +268,22 @@ function notifyLetter(contactId, isReply, preview) {
   notifyDeliver(contactId, null, body, 'letter');
 }
 
-// 朋友圈：发动态 / 赞 / 评论 / 回复评论
+// 朋友圈：发动态 / 赞 / 评论 / 回复评论（含梦角之间的互动）
 function notifyMoment(contactId, kind, payload) {
   payload = payload || {};
   var text = String(payload.text || '').trim();
   var short = text.length > 40 ? text.slice(0, 40) + '…' : text;
+  var authorName = String(payload.authorName || '').trim();
+  var replyToName = String(payload.replyToName || '').trim();
   var body;
   if (kind === 'post') body = short ? '发了新动态：' + short : '发了新动态';
-  else if (kind === 'like') body = '赞了你的动态';
-  else if (kind === 'comment') body = short ? '评论了你的动态：' + short : '评论了你的动态';
-  else if (kind === 'reply') body = short ? '回复了你的评论：' + short : '回复了你的评论';
+  else if (kind === 'like') body = authorName ? ('赞了 ' + authorName + ' 的动态') : '赞了你的动态';
+  else if (kind === 'comment') body = authorName
+    ? ('评论了 ' + authorName + ' 的动态' + (short ? '：' + short : ''))
+    : (short ? '评论了你的动态：' + short : '评论了你的动态');
+  else if (kind === 'reply') body = replyToName
+    ? ('回复了 ' + replyToName + ' 的评论' + (short ? '：' + short : ''))
+    : (short ? '回复了你的评论：' + short : '回复了你的评论');
   else body = '有新互动';
   notifyDeliver(contactId, null, body, 'moment' + kind.charAt(0).toUpperCase() + kind.slice(1));
 }
@@ -585,12 +591,22 @@ function buildNativeAlarmItems() {
         if (!m || !m.at) return;
         var body = '';
         var kind = 'moment' + m.kind.charAt(0).toUpperCase() + m.kind.slice(1);
-        if (m.kind === 'like') body = '赞了你的动态';
-        else if (m.kind === 'comment') body = m.text ? ('评论了你的动态：' + m.text) : '评论了你的动态';
-        else if (m.kind === 'reply') body = m.text ? ('回复了你的评论：' + m.text) : '回复了你的评论';
-        else return;                     // 自己给自己动态评论是静默的
-        var it = _naOneShot('mom:' + m.kind + ':' + m.postId + ':' + m.at, m.cid, kind, m.at,
-          [body], { postId: m.postId });
+        var authorName = String(m.authorName || '');
+        var replyToName = String(m.replyToName || '');
+        if (m.kind === 'like') {
+          body = authorName ? ('赞了 ' + authorName + ' 的动态') : '赞了你的动态';
+        } else if (m.kind === 'comment') {
+          body = authorName
+            ? ('评论了 ' + authorName + ' 的动态' + (m.text ? '：' + m.text : ''))
+            : (m.text ? '评论了你的动态：' + m.text : '评论了你的动态');
+        } else if (m.kind === 'reply') {
+          body = replyToName
+            ? ('回复了 ' + replyToName + ' 的评论' + (m.text ? '：' + m.text : ''))
+            : (m.text ? '回复了你的评论：' + m.text : '回复了你的评论');
+        } else return;                     // 自己给自己动态评论是静默的
+        // key 里带上互动人 cid：同一条动态可能有多位梦角在同一分钟点赞/评论
+        var it = _naOneShot('mom:' + m.kind + ':' + (m.cid || '') + ':' + m.postId + ':' + m.at,
+          m.cid, kind, m.at, [body], { postId: m.postId });
         if (it) extras.push(it);
       });
     }

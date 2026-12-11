@@ -1375,6 +1375,9 @@ function loadAllData() {
     if (!Array.isArray(p.images)) p.images = [];
     if (p.userLiked === undefined) p.userLiked = false;
     if (p.partnerLiked === undefined) p.partnerLiked = false;
+    // 梦角之间的互相点赞 / 待结算互动
+    if (!Array.isArray(p.partnerLikes)) p.partnerLikes = [];
+    if (!Array.isArray(p.pendingSocial)) p.pendingSocial = [];
   });
   momentsCover = Storage.get('momentsCover') || null;
   var savedCovers = Storage.get('momentsCovers');
