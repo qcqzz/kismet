@@ -101,8 +101,10 @@
   };
 
   // 陪伴事件写回聊天（和通话记录同一种样式）
-  window._addCallEvent = function (icon, label, detail) {
-    var cid = window._companionCid || (typeof activeContactId !== 'undefined' ? activeContactId : null);
+  // cidOverride：给"其他梦角发来的邀请/错过的邀请"指定留痕对象，
+  // 不能借用当前正在陪伴的那位。
+  window._addCallEventFor = function (cid, icon, label, detail) {
+    cid = cid || window._companionCid || (typeof activeContactId !== 'undefined' ? activeContactId : null);
     if (!cid || typeof addMessage !== 'function') return;
     addMessage({
       id: (typeof newId === 'function' ? newId() : String(Date.now())),
@@ -121,10 +123,13 @@
       detail: detail || null
     }, { silent: true });
   };
+  window._addCallEvent = function (icon, label, detail) {
+    return window._addCallEventFor(null, icon, label, detail);
+  };
 
   // 梦角主动邀请：前台由全屏邀请负责，后台走系统通知
-  window._sendPartnerNotification = function (title, body) {
-    var cid = window._companionCid;
+  window._sendPartnerNotification = function (title, body, cid) {
+    cid = cid || window._companionCid;
     if (!cid) return;
     var focused = false;
     try {
@@ -336,9 +341,25 @@
 
   // ---------- 随机主动邀请（由 companion.js 调用） ----------
   var _randomBusy = false;
-  function companionInviteBlocked() {
-    if (document.getElementById('companion-page') &&
-        document.getElementById('companion-page').classList.contains('active')) return true;
+  function activeCompanionCid() {
+    try {
+      if (window.CompanionFeature && typeof window.CompanionFeature.getActiveContactId === 'function') {
+        return window.CompanionFeature.getActiveContactId();
+      }
+    } catch (e) {}
+    return null;
+  }
+  function activeCallCid() {
+    try {
+      if (window.CallFeature && typeof window.CallFeature.getActiveContactId === 'function') {
+        return window.CallFeature.getActiveContactId();
+      }
+    } catch (e) {}
+    return null;
+  }
+  // candidateCid 是这次要邀请的梦角：同一位正在陪伴/通话时不重复打扰，
+  // 另一位则允许插话（跨类型也允许，接受后由陪伴页处理结束与挽留）。
+  function companionInviteBlocked(candidateCid) {
     if (window.CompanionNav && (
         window.CompanionNav.isOpen('companion-pick-screen') ||
         window.CompanionNav.isOpen('companion-home-screen') ||
@@ -346,11 +367,10 @@
         window.CompanionNav.isOpen('companion-time-screen')
     )) return true;
     if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, #companion-modal-dynamic, #setup-modal-dynamic, #time-modal-dynamic, .companion-transition')) return true;
-    // 通话 / 观影中不弹陪伴邀请
-    var callActive = document.getElementById('call-window')?.classList.contains('visible')
-      || document.getElementById('call-incoming-overlay')?.classList.contains('visible')
-      || document.getElementById('call-mini-pill')?.classList.contains('visible');
-    if (callActive) return true;
+    var compCid = activeCompanionCid();
+    if (compCid && (!candidateCid || candidateCid === compCid)) return true;
+    var callCid = activeCallCid();
+    if (callCid && (!candidateCid || candidateCid === callCid)) return true;
     if (typeof window._cinemaShouldBlockInterruptions === 'function' && window._cinemaShouldBlockInterruptions()) return true;
     return false;
   }
@@ -360,17 +380,22 @@
     if (_randomBusy) return;
     var list = dreamContacts();
     if (!list.length) return;
-    if (companionInviteBlocked()) return;
     var c = null;
     if (cid) {
       for (var i = 0; i < list.length; i++) if (list[i].id === cid) { c = list[i]; break; }
     }
     if (!c) c = list[Math.floor(Math.random() * list.length)];
+    if (companionInviteBlocked(c.id)) return;
     _randomBusy = true;
     try {
-      await loadFor(c.id);
+      // 正忙时不切数据：邀请卡片用候选梦角自己的名字/头像，
+      // 等用户真的接受、当前陪伴结束后再 loadFor，避免中途把 _companionCid 换掉。
+      var compCid = activeCompanionCid();
+      var callCid = activeCallCid();
+      var busy = (compCid && compCid !== c.id) || (callCid && callCid !== c.id);
+      if (!busy) await loadFor(c.id);
       if (window.CompanionFeature && typeof window.CompanionFeature.openIncoming === 'function') {
-        window.CompanionFeature.openIncoming(mode);
+        window.CompanionFeature.openIncoming(mode, c.id);
       }
     } catch (e) {
       console.warn('[companion] 随机邀请失败', e);

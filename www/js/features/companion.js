@@ -500,6 +500,49 @@
         return (typeof myAvatar === 'function') ? myAvatar() : null;
     }
 
+    // 当前正在陪伴的梦角（只有陪伴页真的打开时才算）
+    function getActiveCompanionCid() {
+        const page = document.getElementById('companion-page');
+        if (!page || !page.classList.contains('active')) return null;
+        return _sessionContactId || window._companionCid || null;
+    }
+
+    function getCallActiveCid() {
+        try {
+            if (window.CallFeature && typeof window.CallFeature.getActiveContactId === 'function') {
+                return window.CallFeature.getActiveContactId();
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    // 挽留概率（0~100，通话 / 陪伴共用 settings.retainChance）
+    function retainChance() {
+        let v = (typeof settings !== 'undefined' && settings) ? Number(settings.retainChance) : NaN;
+        if (typeof settings !== 'undefined' && settings && settings.retainChance == null) v = 35;
+        if (!isFinite(v)) v = 35;
+        return Math.max(0, Math.min(100, v)) / 100;
+    }
+    const RETAIN_LINES = [
+        '再陪我待一会好不好…',
+        '不要走…',
+        '时间还早，再留一会儿…',
+        '我还想和你多待一会…',
+        '就这么走了吗…'
+    ];
+    function retentionLine() {
+        return pickRandom(RETAIN_LINES);
+    }
+
+    // 指定梦角的聊天留痕：不能借用全局 _companionCid，否则会写到正在陪伴的那位身上
+    function sendChatEventFor(cid, icon, label, detail) {
+        if (cid && typeof window._addCallEventFor === 'function') {
+            window._addCallEventFor(cid, icon, label, detail);
+            return;
+        }
+        sendChatEvent(icon, label, detail);
+    }
+
     function sendChatEvent(icon, label, detail) {
         // 复用原项目通话事件的接口，往聊天里加一条记录
         if (typeof window._addCallEvent === 'function') {
@@ -603,6 +646,7 @@
 
     // ─── 陪伴时长统计 ───────────────────────────────────────────────────────
     let _sessionStartTime = null;   // 进陪伴页时记录
+    let _sessionContactId = null;   // 本次陪伴的梦角（跨类型插话时用来判断"当前是谁"）
     let _originalSessionStartTime = null; // 最初的开始时间（不受延长影响）
     let _accumulatedExtendTime = 0; // 之前几段陪伴累计时长（继续陪伴时累加）
     // 本次陪伴的唯一 id：正常结束写日记、闪退补录都复用它，避免同一次陪伴被记两遍
@@ -833,22 +877,34 @@
 
     // ─── 梦角主动邀请 UI ────────────────────────────────────────────────────
 
-    async function showIncomingCompanion(mode) {
+    // candidateCid：发起邀请的梦角。跨梦角插话时不能借用全局 _companionCid，
+    // 否则卡片会显示成当前正在陪伴/通话的那位。
+    async function showIncomingCompanion(mode, candidateCid) {
         // 确保数据已加载（梦角主动邀请触发时数据可能还没加载）
         const ok = await ensureDataLoaded();
         if (!ok) return;
 
         // 观影中，或者快到约定观影时间了（2小时内），不弹陪伴邀请
         if (typeof window._cinemaShouldBlockInterruptions === 'function' && window._cinemaShouldBlockInterruptions()) return;
-        // 如果当前已经在陪伴中或有其他陪伴弹窗/过渡画面在，跳过
-        if (document.getElementById('companion-page')?.classList.contains('active')) return;
+        // 已有邀请 / 过渡画面在，跳过
         if (document.querySelector('#companion-inviting-overlay, #companion-incoming-overlay, .companion-transition')) return;
         if (companionLayersOpen()) return;
-        // 通话中不弹陪伴邀请
-        const isCallActive = document.getElementById('call-window')?.classList.contains('visible')
-            || document.getElementById('call-incoming-overlay')?.classList.contains('visible')
-            || document.getElementById('call-mini-pill')?.classList.contains('visible');
-        if (isCallActive) return;
+
+        const compCid = getActiveCompanionCid();
+        const callCid = getCallActiveCid();
+        // 来电全屏层正开着时不叠第二层；等用户处理完这通再说
+        let pendingCallCid = null;
+        try {
+            if (window.CallFeature && typeof window.CallFeature.getPendingIncomingId === 'function') {
+                pendingCallCid = window.CallFeature.getPendingIncomingId();
+            }
+        } catch (e) {}
+        if (pendingCallCid) return;
+        const cid = candidateCid || window._companionCid || null;
+        // 同一位梦角正在陪伴 / 通话中，不再重复打扰
+        if (cid && (cid === compCid || cid === callCid)) return;
+        // 没指定邀请对象时（旧的随机路径），只有空闲状态才允许
+        if (!cid && (compCid || callCid)) return;
 
         // 如果没指定 mode，随机选一个
         if (!mode) {
@@ -857,8 +913,11 @@
         }
         currentMode = mode;
         const cfg = MODES[mode];
-        const partnerName = getPartnerName();
-        const avSrc = getPartnerAvatarSrc();
+        const inviteC = cid && typeof memberById === 'function' ? memberById(cid) : null;
+        const partnerName = (inviteC && inviteC.name) || getPartnerName();
+        const avSrc = inviteC && typeof contactAvatar === 'function'
+            ? contactAvatar(inviteC)
+            : getPartnerAvatarSrc();
         const baseLine = pickRandom(INVITE_LINES[mode] || INVITE_LINES.study);
 
         // 梦角自选时间（从 inviteTimes 池里随机选一个）
@@ -882,6 +941,107 @@
             }
         }
 
+        // ─── 本次邀请相关的收尾动作 ───
+        function sceneNameOf() {
+            return (MODES[mode] && MODES[mode].label) ? MODES[mode].label.replace(/^一起/, '') : '';
+        }
+        // 错过 / 婉拒：留痕必须写到邀请者身上，不能落到正在陪伴的那位
+        function recordMissedInvite() {
+            const sceneName = sceneNameOf();
+            sendChatEventFor(cid, 'fa-heart-crack', `错过了${partnerName}的${sceneName}邀请`, null);
+            try {
+                const partnerNote = Math.random() < 0.9
+                    ? (typeof window.pickCompanionDiaryCards === 'function' ? window.pickCompanionDiaryCards(cid) : '')
+                    : '';
+                const entry = {
+                    id: Date.now(),
+                    ts: Date.now(),
+                    mode: mode,
+                    duration: 0,
+                    initiator: 'partner',
+                    missed: true,
+                    partnerNote: partnerNote,
+                    userNote: ''
+                };
+                if (cid && typeof window.addCompanionDiaryEntryFor === 'function') {
+                    window.addCompanionDiaryEntryFor(cid, entry);
+                } else if (typeof window.addCompanionDiaryEntry === 'function') {
+                    window.addCompanionDiaryEntry(entry);
+                }
+            } catch (e) { console.warn('[companion] missed diary entry error:', e); }
+        }
+        function declineInvite() {
+            const sceneName = sceneNameOf();
+            sendChatEventFor(cid, 'fa-heart-crack', `我拒绝了${partnerName}的${sceneName}邀请`, null);
+        }
+        // 结束当前通话 / 陪伴 → 切到邀请者数据 → 过渡 → 进入陪伴页
+        function switchToCandidate() {
+            try {
+                if (getCallActiveCid() && window.CallFeature && typeof window.CallFeature.end === 'function') {
+                    window.CallFeature.end();
+                }
+            } catch (e) { console.warn('[companion] end call before switch error:', e); }
+            try {
+                if (getActiveCompanionCid()) closeCompanionPage();
+            } catch (e) { console.warn('[companion] close page before switch error:', e); }
+
+            const go = function () {
+                showCompanionTransition(pickRandom(TRANSITION_LINES.partnerInviteAccept), () => {
+                    enterWithInviteTime(mode, inviteTime);
+                });
+            };
+            if (cid && cid !== window._companionCid && window.CompanionFeature &&
+                typeof window.CompanionFeature.selectContact === 'function') {
+                Promise.resolve(window.CompanionFeature.selectContact(cid)).then(go, go);
+                return;
+            }
+            go();
+        }
+        // 接受邀请：正在陪另一位 / 正在通话时，当前那位按概率挽留
+        function acceptWithRetention() {
+            const nowCompCid = getActiveCompanionCid();
+            const nowCallCid = getCallActiveCid();
+            // 已经和邀请者在一起，不重复进入
+            if (cid && nowCompCid === cid) {
+                if (typeof toast === 'function') toast('已经在和 ' + partnerName + ' 陪伴中');
+                return;
+            }
+
+            let currentCid = null;
+            let kind = '';
+            if (nowCompCid && nowCompCid !== cid) {
+                currentCid = nowCompCid;
+                kind = 'companion';
+            } else if (nowCallCid && nowCallCid !== cid) {
+                currentCid = nowCallCid;
+                kind = 'call';
+            }
+            if (!currentCid) { switchToCandidate(); return; }
+
+            const current = typeof memberById === 'function' ? memberById(currentCid) : null;
+            const currentName = (current && current.name) || '对方';
+            if (Math.random() >= retainChance()) {
+                switchToCandidate();
+                return;
+            }
+            const currentAv = (current && typeof contactAvatar === 'function') ? contactAvatar(current) : '';
+            showRetentionPrompt({
+                name: currentName,
+                avatarHtml: (currentAv && typeof window.avatarHtml === 'function') ? window.avatarHtml(currentAv) : '',
+                line: retentionLine(),
+                caption: kind === 'call' ? '要留下继续通话吗？' : '要留下继续陪伴吗？',
+                stayText: kind === 'call' ? '留下继续通话' : '留下继续陪伴',
+                leaveText: '还是接受 ' + partnerName + ' 的邀请',
+                onStay: function () {
+                    recordMissedInvite();
+                    if (typeof toast === 'function') {
+                        toast('你留在了和 ' + currentName + (kind === 'call' ? ' 的通话中' : ' 的陪伴中'));
+                    }
+                },
+                onLeave: switchToCandidate
+            });
+        }
+
         // 移除残留
         document.querySelectorAll('#companion-incoming-overlay').forEach(el => el.remove());
 
@@ -890,6 +1050,7 @@
         // 把时间存到 dataset 上，接受按钮可以拿到
         overlay.dataset.inviteTime = inviteTime;
         overlay.dataset.inviteMode = mode;
+        if (cid) overlay.dataset.inviteCid = cid;
         overlay.setAttribute('style', [
             'position:fixed', 'top:0', 'right:0', 'bottom:0', 'left:0', 'inset:0', 'z-index:99998',
             'background:rgba(15,15,20,0.95)',
@@ -897,7 +1058,7 @@
             'animation:companionFadeIn 0.35s ease',
         ].join(';'));
 
-        const avatarHtml = avSrc
+        const avatarInner = avSrc
             ? `<img src="${avSrc}" style="width:100%;height:100%;object-fit:cover;">`
             : `<i class="fas fa-user" style="font-size:34px;color:rgba(255,255,255,.85);"></i>`;
 
@@ -912,7 +1073,7 @@
                         display:flex;align-items:center;justify-content:center;
                         border:2px solid rgba(255,255,255,0.15);
                         position:relative;z-index:1;
-                    ">${avatarHtml}</div>
+                    ">${avatarInner}</div>
                 </div>
                 <div style="font-size:20px;font-weight:600;letter-spacing:1px;">${partnerName}</div>
                 <div style="font-size:12px;color:rgba(255,255,255,0.5);display:flex;align-items:center;gap:6px;">
@@ -981,7 +1142,7 @@
                 window._sendPartnerNotification(
                     partnerName + ' 邀请你陪伴',
                     `想和你一起${sceneName}，快来看看吧 ✨`,
-                    { urgent: true } // 陪伴邀请也用紧急模式：弹出等待用户响应
+                    cid
                 );
             }
         } catch (e) { console.warn('[companion] invite notification error:', e); }
@@ -991,27 +1152,7 @@
             if (!overlay.isConnected) return; // 已被其他操作移除了
             try { if (typeof window.stopCurrentSound === 'function') window.stopCurrentSound(); } catch(e) {}
             overlay.remove();
-            const sceneName = MODES[mode]?.label?.replace(/^一起/, '') || '';
-            sendChatEvent('fa-heart-crack', `错过了${partnerName}的${sceneName}邀请`, null);
-            // 写入陪伴日记（错过记录）
-            try {
-                if (typeof window.addCompanionDiaryEntry === 'function') {
-                    // 90% 概率有梦角备注
-                    const partnerNote = Math.random() < 0.9
-                        ? (typeof window.pickCompanionDiaryCards === 'function' ? window.pickCompanionDiaryCards() : '')
-                        : '';
-                    window.addCompanionDiaryEntry({
-                        id: Date.now(),
-                        ts: Date.now(),
-                        mode: mode,
-                        duration: 0,
-                        initiator: 'partner',
-                        missed: true,
-                        partnerNote: partnerNote,
-                        userNote: ''
-                    });
-                }
-            } catch(e) { console.warn('[companion] missed diary entry error:', e); }
+            recordMissedInvite();
         }, 60000);
 
         // 拒绝
@@ -1019,21 +1160,22 @@
             clearTimeout(autoTimer);
             try { if (typeof window.stopCurrentSound === 'function') window.stopCurrentSound(); } catch(e) {}
             if (overlay.isConnected) overlay.remove();
-            const sceneName = MODES[mode]?.label?.replace(/^一起/, '') || '';
-            sendChatEvent('fa-heart-crack', `我拒绝了这次${sceneName}邀请`, null);
+            declineInvite();
+            // 正在陪伴 / 通话中时不打断当前画面，只轻提示
+            if (getActiveCompanionCid() || getCallActiveCid()) {
+                if (typeof toast === 'function') toast('你拒绝了 ' + partnerName + ' 的邀请');
+                return;
+            }
             // 过渡画面：旁白·梦角第一人称
             showCompanionTransition(pickRandom(TRANSITION_LINES.partnerInviteReject));
         });
 
-        // 接受 → 过渡画面 → 进入陪伴页
+        // 接受 → 若正在陪别人 / 通话中，按概率挽留 → 过渡画面 → 进入陪伴页
         overlay.querySelector('#companion-incoming-accept').addEventListener('click', () => {
             clearTimeout(autoTimer);
             try { if (typeof window.stopCurrentSound === 'function') window.stopCurrentSound(); } catch(e) {}
             if (overlay.isConnected) overlay.remove();
-            // 过渡画面：「我在等你……」
-            showCompanionTransition(pickRandom(TRANSITION_LINES.partnerInviteAccept), () => {
-                enterWithInviteTime(mode, inviteTime);
-            });
+            acceptWithRetention();
         });
     }
 
@@ -1839,6 +1981,11 @@
         page.classList.add('active');
         document.body.style.overflow = 'hidden';
 
+        // 记住本次陪伴的是哪位：来电/邀请判断"是不是同一位"时不能只看全局 _companionCid
+        if (!opts.isResume || !_sessionContactId) {
+            _sessionContactId = window._companionCid || null;
+        }
+
         // 启动会话时钟（统计陪伴时长用）
         // 注意：恢复闪退会话时不要重置时钟（保留 resumeFromSession 里设置的 _sessionStartTime）
         if (!opts.isResume) {
@@ -1991,6 +2138,7 @@
 
         // 清空会话时钟
         _sessionStartTime = null;
+        _sessionContactId = null;
         _originalSessionStartTime = null;
         _accumulatedExtendTime = 0;
         _companionSessionId = null;
@@ -4742,14 +4890,14 @@
             key: 'companion-invite',
             nextAt: function () { return Date.now() + (15 + Math.random() * 45) * 60000; },
             chance: function () { return 25; },
-            enabled: function () {
+            enabled: function (c) {
                 try {
-                    var page = document.getElementById('companion-page');
-                    if (page && page.classList.contains('active')) return false;
-                    var callActive = document.getElementById('call-window')?.classList.contains('visible')
-                        || document.getElementById('call-incoming-overlay')?.classList.contains('visible')
-                        || document.getElementById('call-mini-pill')?.classList.contains('visible');
-                    if (callActive) return false;
+                    // 每位梦角独立判断：正在陪伴 / 通话的那一位不再排邀请，
+                    // 其他梦角仍然可以来邀请（跨梦角插话由邀请界面处理挽留）。
+                    var cid = c && c.id;
+                    var compCid = getActiveCompanionCid();
+                    var callCid = getCallActiveCid();
+                    if (cid && (cid === compCid || cid === callCid)) return false;
                     if (typeof window._cinemaShouldBlockInterruptions === 'function' && window._cinemaShouldBlockInterruptions()) return false;
                 } catch (e) {}
                 return true;
@@ -4778,6 +4926,8 @@
         openIncoming: showIncomingCompanion,
         openPage: openCompanionPage,
         closePage: closeCompanionPage,
+        // 当前真正在陪伴的梦角（供通话跨类型判断用）
+        getActiveContactId: getActiveCompanionCid,
         saveNow: saveCompanionData,
         renderManagers: function () {
             renderCompanionBgManager();

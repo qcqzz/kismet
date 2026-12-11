@@ -198,3 +198,36 @@ function promptModal(title, desc, prefill, onOk) {
     invalidText: '请先填写内容'
   });
 }
+
+// 通话 / 陪伴里的「挽留」确认。
+// 通话窗、陪伴页的 z-index 都比普通弹窗高，所以这里单独做一个高层级的卡片，
+// 避免挽留提示被压在下面看不见。
+// opts: { name, avatarHtml, line, caption, stayText, leaveText, onStay, onLeave }
+function showRetentionPrompt(opts) {
+  opts = opts || {};
+  document.querySelectorAll('.retention-mask').forEach(function (el) { el.remove(); });
+  var mask = document.createElement('div');
+  mask.className = 'retention-mask';
+  mask.innerHTML =
+    '<div class="retention-box">' +
+      '<div class="retention-avatar">' + (opts.avatarHtml || '<i class="fas fa-user" style="font-size:26px;color:var(--ink-3,#999);"></i>') + '</div>' +
+      '<div class="retention-name">' + escapeHtml(opts.name || '') + '</div>' +
+      '<div class="retention-line">' + escapeHtml(opts.line || '') + '</div>' +
+      '<div class="retention-caption">' + escapeHtml(opts.caption || '要留下吗？') + '</div>' +
+      '<div class="retention-actions">' +
+        '<button class="retention-btn stay" data-r="stay">' + escapeHtml(opts.stayText || '留下') + '</button>' +
+        '<button class="retention-btn leave" data-r="leave">' + escapeHtml(opts.leaveText || '还是离开') + '</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(mask);
+  function choose(stay) {
+    if (!mask.isConnected) return;
+    mask.remove();
+    try {
+      if (stay && typeof opts.onStay === 'function') opts.onStay();
+      if (!stay && typeof opts.onLeave === 'function') opts.onLeave();
+    } catch (e) { console.warn('[retention] callback error:', e); }
+  }
+  mask.querySelector('[data-r="stay"]').addEventListener('click', function () { choose(true); });
+  mask.querySelector('[data-r="leave"]').addEventListener('click', function () { choose(false); });
+}

@@ -156,17 +156,19 @@
 
     // ─── 字卡随机抽取（梦角的备注） ──────────────────
     // 抽 1~2 句，从启用的字卡库里随机；20% 概率返回空（梦角不记录）
-    window.pickCompanionDiaryCards = function() {
+    window.pickCompanionDiaryCards = function(cidOverride) {
         // 20% 概率不记录
         if (Math.random() < 0.2) return '';
 
         try {
             // 与聊天回复共用同一套字卡池：基础库 + 当前梦角专属库，
             // 并且已经过滤掉被屏蔽的字卡。
-            // 旧代码读的是 window._customReplies，但这个变量从未被赋值，
-            // 所以日记里梦角的备注永远是空的。
-            const c = (typeof window._companionContact === 'function') ? window._companionContact() : null;
-            const cid = (c && c.id) || window._companionCid ||
+            // cidOverride：给"其他梦角发来的邀请/日记补录"指定字卡主人，
+            // 不能依赖全局 _companionCid，否则会抽到正在陪伴的那位的字卡。
+            const c = cidOverride
+                ? ((typeof memberById === 'function') ? memberById(cidOverride) : null)
+                : ((typeof window._companionContact === 'function') ? window._companionContact() : null);
+            const cid = cidOverride || (c && c.id) || window._companionCid ||
                 ((typeof activeContactId !== 'undefined') ? activeContactId : null);
 
             let pool = [];

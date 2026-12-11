@@ -11,6 +11,7 @@
     active: false, isPartnerCall: false, startTime: null, elapsed: 0,
     connectingTimer: null, incomingTimer: null, partnerHangupTimer: null,
     partnerHangupScheduled: false, rafId: null, minimized: false, contactId: null,
+    incomingCid: null,   // 正在响铃的来电者（与正在通话的 contactId 分开）
     immersive: false, size: null, pos: null, pillPos: null,
     dragOff: null, resizeInit: null, pillDragOff: null
   };
@@ -143,23 +144,8 @@
       '</div>';
     document.body.appendChild(root);
 
-    document.getElementById('call-inc-accept').addEventListener('click', function () {
-      var ov = document.getElementById('call-incoming-overlay');
-      if (ov) ov.classList.remove('visible');
-      if (S.incomingTimer) { clearTimeout(S.incomingTimer); S.incomingTimer = null; }
-      // 沿用来电者（S.contactId），不要退回"当前聊天对象"
-      startCall(true, S.contactId);
-    });
-    document.getElementById('call-inc-reject').addEventListener('click', function () {
-      var ov = document.getElementById('call-incoming-overlay');
-      if (ov) ov.classList.remove('visible');
-      if (S.incomingTimer) { clearTimeout(S.incomingTimer); S.incomingTimer = null; }
-      S.active = false;
-      S.startTime = null;
-      S.elapsed = 0;
-      clearCallSession();
-      callEvent('fa-phone-slash', myName() + '拒绝了 ' + theName() + ' 的通话', null, 0, true);
-    });
+    document.getElementById('call-inc-accept').addEventListener('click', acceptIncoming);
+    document.getElementById('call-inc-reject').addEventListener('click', rejectIncoming);
     document.getElementById('call-hangup-btn').addEventListener('click', endCall);
     document.getElementById('call-mini-hangup').addEventListener('click', function (e) { e.stopPropagation(); endCall(); });
     document.getElementById('call-minimize-btn').addEventListener('click', minimizeWindow);
@@ -210,13 +196,13 @@
     bindPillDrag();
   }
 
-  function fillAv(id) {
+  function fillAv(id, contact) {
     var el = document.getElementById(id);
-    if (el) el.innerHTML = avatarHtml(contactAvatar(theContact()));
+    if (el) el.innerHTML = avatarHtml(contactAvatar(contact || theContact()));
   }
-  function fillNm(id) {
+  function fillNm(id, contact) {
     var el = document.getElementById(id);
-    if (el) el.textContent = theName();
+    if (el) el.textContent = (contact && contact.name) || theName();
   }
 
   function applyBg() {
@@ -227,11 +213,49 @@
       if (src) { img.src = src; img.style.display = 'block'; }
       else { img.removeAttribute('src'); img.style.display = 'none'; }
     }
+  }
+
+  // 来电卡片用自己的背景，不能借用正在通话那位的 callBgImage
+  function applyIncomingBg(c) {
     var inc = document.getElementById('call-inc-bg-img');
-    if (inc) {
-      if (src) { inc.src = src; inc.style.display = 'block'; }
-      else { inc.removeAttribute('src'); inc.style.display = 'none'; }
-    }
+    if (!inc) return;
+    var src = (c && c.callBgImage) || '';
+    if (src) { inc.src = src; inc.style.display = 'block'; }
+    else { inc.removeAttribute('src'); inc.style.display = 'none'; }
+  }
+
+  function incomingContact() {
+    return S.incomingCid ? (memberById(S.incomingCid) || null) : null;
+  }
+
+  // 挽留概率（0~100，通话 / 陪伴共用 settings.retainChance）
+  function retainChance() {
+    var v = settings ? Number(settings.retainChance) : NaN;
+    if (settings && settings.retainChance == null) v = 35;
+    if (!isFinite(v)) v = 35;
+    return Math.max(0, Math.min(100, v)) / 100;
+  }
+  var RETAIN_LINES = [
+    '再陪我一会儿好不好…',
+    '别挂，我还有话没说…',
+    '就这么走了？',
+    '再待五分钟…',
+    '我还不想结束…'
+  ];
+  function retentionLine() {
+    return RETAIN_LINES[Math.floor(Math.random() * RETAIN_LINES.length)];
+  }
+
+  // 陪伴模块正在陪伴的梦角（跨类型：陪伴中来电时用）
+  function companionActiveCid() {
+    try {
+      if (window.CompanionFeature && typeof window.CompanionFeature.getActiveContactId === 'function') {
+        return window.CompanionFeature.getActiveContactId();
+      }
+    } catch (e) {}
+    var page = document.getElementById('companion-page');
+    if (page && page.classList.contains('active')) return window._companionCid || null;
+    return null;
   }
 
   function positionWindow() {
@@ -344,8 +368,8 @@
   }
 
   // ---------- 通话记录 ----------
-  function callEvent(icon, label, detail, durSec, missed) {
-    var cid = S.contactId || activeContactId;
+  function callEvent(icon, label, detail, durSec, missed, cidOverride) {
+    var cid = cidOverride || S.contactId || activeContactId;
     if (!cid) return;
     if (typeof recordCall === 'function') recordCall(cid, 'video', { duration: durSec || 0, missed: !!missed });
     addMessage({
@@ -393,6 +417,7 @@
     if (!S.active) return false;
     S.active = false;
     S.startTime = null;
+    S.incomingCid = null;
     if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
     [S.connectingTimer, S.incomingTimer, S.partnerHangupTimer].forEach(function (t) { if (t) clearTimeout(t); });
     S.connectingTimer = S.incomingTimer = S.partnerHangupTimer = null;
@@ -422,6 +447,7 @@
   // ---------- 发起 / 接听 ----------
   function startCall(isPartner, contactId) {
     inject();
+    if (S.incomingCid) hideIncoming();
     var c = (contactId && memberById(contactId)) || getActiveContact();
     if (!c || isGroupContact(c)) { toast('还没有梦角'); return; }
     // 已在通话中再点 📹 → 唤回窗口；接听来电时（isPartner=true）要继续往下走
@@ -444,8 +470,8 @@
     win && win.classList.remove('immersive');
     S.immersive = false;
 
-    ['call-conn-avatar', 'call-win-avatar', 'call-mini-av'].forEach(fillAv);
-    ['call-conn-name', 'call-win-name', 'call-mini-name'].forEach(fillNm);
+    ['call-conn-avatar', 'call-win-avatar', 'call-mini-av'].forEach(function (id) { fillAv(id); });
+    ['call-conn-name', 'call-win-name', 'call-mini-name'].forEach(function (id) { fillNm(id); });
     applyBg();
     positionWindow();
 
@@ -489,46 +515,143 @@
   }
 
   // ---------- 梦角来电 ----------
+  // 来电者单独记在 S.incomingCid 里，不再借用 S.active / S.contactId：
+  // 这样正在和 A 通话时，B 仍然可以打进来，而 A 的通话状态不会被覆盖。
+  function hideIncoming() {
+    var ov = document.getElementById('call-incoming-overlay');
+    if (ov) ov.classList.remove('visible');
+    if (S.incomingTimer) { clearTimeout(S.incomingTimer); S.incomingTimer = null; }
+    S.incomingCid = null;
+  }
+
+  function rejectIncoming() {
+    var c = incomingContact();
+    var cid = S.incomingCid;
+    hideIncoming();
+    if (!cid || !c) return;
+    callEvent('fa-phone-slash', myName() + '拒绝了 ' + (c.name || '对方') + ' 的通话', null, 0, true, cid);
+  }
+
+  function acceptIncoming() {
+    var c = incomingContact();
+    var cid = S.incomingCid;
+    if (!cid || !c) return;
+    hideIncoming();
+    var compCid = companionActiveCid();
+
+    // 正在和另一位通话：可能需要先结束当前通话
+    if (S.active && S.contactId && S.contactId !== cid) {
+      switchCall(cid);
+      return;
+    }
+    // 正在陪另一位（跨类型）：接受来电会结束陪伴
+    if (!S.active && compCid && compCid !== cid) {
+      switchCompanionToCall(cid, compCid);
+      return;
+    }
+    startCall(true, cid);
+  }
+
+  function switchCall(nextCid) {
+    var currentCid = S.contactId;
+    var current = currentCid ? memberById(currentCid) : null;
+    var next = memberById(nextCid) || null;
+    var currentName = (current && current.name) || '对方';
+    var nextName = (next && next.name) || '对方';
+    // 还在连接中就不算"正在通电话"，直接切换；接通后才可能挽留
+    if (S.active && S.startTime && Math.random() < retainChance()) {
+      showRetentionPrompt({
+        name: currentName,
+        avatarHtml: avatarHtml(contactAvatar(current)),
+        line: retentionLine(),
+        caption: '要留下继续通话吗？',
+        stayText: '留下继续通话',
+        leaveText: '还是接 ' + nextName + ' 的来电',
+        onStay: function () {
+          recordMissedIncoming(nextCid, Date.now());
+          toast('你留在了和 ' + currentName + ' 的通话中');
+        },
+        onLeave: function () {
+          endCall();
+          startCall(true, nextCid);
+        }
+      });
+      return;
+    }
+    endCall();
+    startCall(true, nextCid);
+  }
+
+  function switchCompanionToCall(nextCid, compCid) {
+    var comp = compCid ? memberById(compCid) : null;
+    var compName = (comp && comp.name) || '对方';
+    var next = memberById(nextCid) || null;
+    var nextName = (next && next.name) || '对方';
+    function leave() {
+      try {
+        if (window.CompanionFeature && typeof window.CompanionFeature.closePage === 'function') {
+          window.CompanionFeature.closePage();
+        }
+      } catch (e) {}
+      startCall(true, nextCid);
+    }
+    if (Math.random() < retainChance()) {
+      showRetentionPrompt({
+        name: compName,
+        avatarHtml: avatarHtml(contactAvatar(comp)),
+        line: retentionLine(),
+        caption: '要留下继续陪伴吗？',
+        stayText: '留下继续陪伴',
+        leaveText: '还是接 ' + nextName + ' 的来电',
+        onStay: function () {
+          recordMissedIncoming(nextCid, Date.now());
+          toast('你留在了和 ' + compName + ' 的陪伴中');
+        },
+        onLeave: leave
+      });
+      return;
+    }
+    leave();
+  }
+
   function showIncomingCall(contactId) {
     inject();
     var c = (contactId && memberById(contactId)) || getActiveContact();
-    if (!c || isGroupContact(c) || S.active) return;
-    S.active = true;
-    S.startTime = null;
-    S.elapsed = 0;
-    S.isPartnerCall = true;
-    S.partnerHangupScheduled = false;
-    S.minimized = false;
-    S.contactId = c.id;
+    if (!c || isGroupContact(c)) return;
+    if (S.incomingCid) return;                       // 已经有一通来电在响
+    if (document.getElementById('companion-incoming-overlay')) return; // 陪伴邀请全屏层正开着，别叠两层
+    if (S.active && S.contactId === c.id) return;    // 同一位正在通话中，不再重复来电
+    var compCid = companionActiveCid();
+    if (compCid && compCid === c.id) return;         // 正在陪同一位，不用再打电话过来
 
+    S.incomingCid = c.id;
     var ov = document.getElementById('call-incoming-overlay');
-    if (!ov) return;
-    fillAv('call-inc-avatar'); fillNm('call-inc-name');
+    if (!ov) { S.incomingCid = null; return; }
+    fillAv('call-inc-avatar', c);
+    fillNm('call-inc-name', c);
+    applyIncomingBg(c);
     ov.classList.add('visible');
-    applyBg();
     if (S.incomingTimer) clearTimeout(S.incomingTimer);
 
     var autoRejectChance = 0.30;
     if (Math.random() < autoRejectChance) {
       var rejectDelay = 4000 + Math.random() * 6000;
       S.incomingTimer = setTimeout(function () {
-        if (!ov.classList.contains('visible')) return;
-        ov.classList.remove('visible');
-        S.active = false;
+        if (S.incomingCid !== c.id) return;
+        hideIncoming();
         var labels = [
-          theName() + ' 的来电，' + myName() + '未接听',
-          myName() + '拒绝了 ' + theName() + ' 的通话',
-          '错过了 ' + theName() + ' 的来电',
-          myName() + '暂时无法接听 ' + theName() + ' 的通话'
+          c.name + ' 的来电，' + myName() + '未接听',
+          myName() + '拒绝了 ' + c.name + ' 的通话',
+          '错过了 ' + c.name + ' 的来电',
+          myName() + '暂时无法接听 ' + c.name + ' 的通话'
         ];
-        callEvent('fa-phone-slash', labels[Math.floor(Math.random() * labels.length)], null, 0, true);
+        callEvent('fa-phone-slash', labels[Math.floor(Math.random() * labels.length)], null, 0, true, c.id);
       }, rejectDelay);
     } else {
       S.incomingTimer = setTimeout(function () {
-        if (!ov.classList.contains('visible')) return;
-        ov.classList.remove('visible');
-        S.active = false;
-        callEvent('fa-phone-slash', myName() + '未接听 ' + theName() + ' 的来电', null, 0, true);
+        if (S.incomingCid !== c.id) return;
+        hideIncoming();
+        callEvent('fa-phone-slash', myName() + '未接听 ' + c.name + ' 的来电', null, 0, true, c.id);
       }, 60000);
     }
   }
@@ -606,8 +729,8 @@
       ib.classList.toggle('active', S.immersive);
       ib.querySelector('i').className = S.immersive ? 'fas fa-eye' : 'fas fa-eye-slash';
     }
-    ['call-conn-avatar', 'call-win-avatar', 'call-mini-av'].forEach(fillAv);
-    ['call-conn-name', 'call-win-name', 'call-mini-name'].forEach(fillNm);
+    ['call-conn-avatar', 'call-win-avatar', 'call-mini-av'].forEach(function (id) { fillAv(id); });
+    ['call-conn-name', 'call-win-name', 'call-mini-name'].forEach(function (id) { fillNm(id); });
     applyBg();
     positionWindow();
     if (S.minimized) {
@@ -668,6 +791,9 @@
     end: endCall,
     restoreWindow: restoreWindow,
     isActive: function () { return S.active; },
+    // 当前正在通话/连接中的梦角（没有通话时为 null）
+    getActiveContactId: function () { return S.active ? (S.contactId || null) : null; },
+    getPendingIncomingId: function () { return S.incomingCid || null; },
     // 闪退恢复
     restoreSession: restoreCallSession,
     clearSession: clearCallSession

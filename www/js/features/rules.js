@@ -1236,6 +1236,13 @@ function renderReplySettings() {
         '<input type="range" min="2" max="5" step="1" value="' + settings.combineCardsMax + '" id="combine-slider">' +
         '<span class="slider-val" id="combine-val">' + settings.combineCardsMax + '句</span></div>'
     ].join('')) +
+
+    sGroup('通话与陪伴', [
+      sRow({ ico: '<i class="fas fa-hand-holding-heart"></i>', label: '挽留概率',
+        sub: '你接听新来电 / 接受新邀请时，当前梦角有概率挽留你',
+        rightHtml: '<input type="number" class="row-num" id="retainChance-input" min="0" max="100" value="' +
+          (settings.retainChance == null ? 35 : Math.round(Number(settings.retainChance) || 0)) + '"><span class="row-unit">%</span>' })
+    ].join('')) +
     '<div class="set-note">通知开关与保活设置已移到「设置 → 通知与保活」。</div>';
 
   bindReplySettingsEvents();
@@ -1810,6 +1817,17 @@ function bindReplySettingsEvents() {
       var v = Math.max(0, Math.min(100, Number(nr.value) || 0));
       nr.value = v;
       settings.readNoReplyChance = v / 100;
+      saveData();
+    });
+  }
+
+  // 挽留概率（通话 / 陪伴共用）
+  var retain = body.querySelector('#retainChance-input');
+  if (retain) {
+    retain.addEventListener('change', function () {
+      var v = Math.max(0, Math.min(100, Number(retain.value) || 0));
+      retain.value = v;
+      settings.retainChance = v;
       saveData();
     });
   }
