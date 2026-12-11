@@ -773,6 +773,94 @@ function _rlShowGroupEditor(ctx, rerender) {
   });
 }
 
+// ---- 批量导入：先选目标分组（可直接新建），再粘贴每行一条 ----
+// 「不分组」保持原来的直接入库；选了分组就把这批字卡统一移进该分组。
+function _rlPickBatchImportGroup(ctx, rerender) {
+  var items = [{ label: '不分组（直接导入）', act: 'grp_none' }];
+  ctx.groups.forEach(function (g) {
+    items.push({
+      label: '<span class="rl-dot" style="background:' + g.color + ';"></span> ' + escapeHtml(g.name) +
+        '（' + (g.items ? g.items.length : 0) + '）',
+      act: 'grp_' + g.id
+    });
+  });
+  items.push({ label: '＋ 新建分组…', act: 'grp_new' });
+  items.push({ label: '取消', act: 'cancel', cancel: true });
+  showSheet('批量导入到哪个分组', items, function (act) {
+    if (act === 'cancel') return;
+    if (act === 'grp_new') {
+      promptModal('新建分组', '分组名', '', function (name) {
+        name = (name || '').trim();
+        if (!name) return;
+        var color = RL_GROUP_COLORS[Math.floor(Math.random() * RL_GROUP_COLORS.length)];
+        // 先不挂进库：用户取消粘贴时不会留下一个空分组，确定导入后再加进去
+        var group = { id: 'rg-' + Date.now(), name: name, color: color, items: [] };
+        _rlBatchImportInto(ctx, group, rerender, true);
+      });
+      return;
+    }
+    var group = null;
+    if (act !== 'grp_none') {
+      var gid = act.slice(4);
+      group = ctx.groups.filter(function (g) { return String(g.id) === String(gid); })[0] || null;
+    }
+    _rlBatchImportInto(ctx, group, rerender, false);
+  });
+}
+
+function _rlBatchImportInto(ctx, group, rerender, isNewGroup) {
+  var title = ctx.kind === 'pool' ? ('批量导入 · ' + _rlPoolName() + ' 的专属库') : '批量导入字卡库';
+  if (group) title += ' → ' + group.name;
+  batchImportModal(title, '', function (lines) {
+    var r = _rlAddMany(ctx, lines);
+    var moved = group ? _rlMoveLinesToGroup(ctx, group, lines) : 0;
+    if (isNewGroup && group && (r.added || moved)) ctx.groups.push(group);
+    saveData(); rerender();
+    if (!r.added && !moved) {
+      toast(r.skipped ? ('没有新字卡，已跳过 ' + r.skipped + ' 条重复') : '没有可导入的内容');
+      return;
+    }
+    toast(group
+      ? ('已导入 ' + r.added + ' 条到「' + group.name + '」' +
+          (moved > r.added ? '，另有 ' + (moved - r.added) + ' 条已有字卡一起归入' : '') +
+          (r.skipped ? '，跳过 ' + r.skipped + ' 条重复' : ''))
+      : ('已导入 ' + r.added + ' 条' + (r.skipped ? '，跳过 ' + r.skipped + ' 条重复' : '')));
+  });
+}
+
+// 把一批文本（每行一条）统一归到目标分组。
+// 一条字卡只属于一个分组：先从其他分组摘出，再以字卡库里的原写法加入目标分组。
+// 返回实际归组的条目数（含本来就在目标分组里的）。
+function _rlMoveLinesToGroup(ctx, group, lines) {
+  var keys = Object.create(null);
+  (lines || []).forEach(function (raw) {
+    var key = _rlNormText(_rlItemText(raw));
+    if (key) keys[key] = true;
+  });
+  if (!Object.keys(keys).length) return 0;
+
+  var touched = Object.create(null);
+  // 从所有分组（含目标分组）摘出同值条目，后面按字卡库原写法统一补回
+  ctx.groups.forEach(function (g) {
+    if (!Array.isArray(g.items)) { g.items = []; return; }
+    for (var i = g.items.length - 1; i >= 0; i--) {
+      var k = _rlNormText(_rlItemText(g.items[i]));
+      if (keys[k]) { g.items.splice(i, 1); touched[k] = true; }
+    }
+  });
+  if (!Array.isArray(group.items)) group.items = [];
+  // 池里的实际写法优先；只补池里确实存在的条目
+  ctx.pool.forEach(function (raw) {
+    var t = _rlItemText(raw).trim();
+    var k = _rlNormText(t);
+    if (!k || !keys[k]) return;
+    if (group.items.some(function (it) { return _rlNormText(_rlItemText(it)) === k; })) return;
+    group.items.push(t);
+    touched[k] = true;
+  });
+  return Object.keys(touched).length;
+}
+
 // ---- 文件导入 ----
 // chat（ChatApp）自定义回复导出的字卡备份：
 // { appName:'ChatApp', modules:['replies','groups'], customReplies:[...], customReplyGroups:[{name,color,items}] }
@@ -989,15 +1077,7 @@ function _rlBindListEvents(body, rerender, ctx) {
 
   var batchImportBtn = body.querySelector('#tb-batch-import-btn');
   if (batchImportBtn) {
-    batchImportBtn.addEventListener('click', function () {
-      var title = ctx.kind === 'pool' ? ('批量导入 · ' + _rlPoolName() + ' 的专属库') : '批量导入字卡库';
-      batchImportModal(title, '', function (lines) {
-        var r = _rlAddMany(ctx, lines);
-        saveData(); rerender();
-        if (!r.added) { toast(r.skipped ? ('没有新字卡，已跳过 ' + r.skipped + ' 条重复') : '没有可导入的内容'); return; }
-        toast('已导入 ' + r.added + ' 条' + (r.skipped ? '，跳过 ' + r.skipped + ' 条重复' : ''));
-      });
-    });
+    batchImportBtn.addEventListener('click', function () { _rlPickBatchImportGroup(ctx, rerender); });
   }
 
   var batchBtn = body.querySelector('#tb-batch-btn');
