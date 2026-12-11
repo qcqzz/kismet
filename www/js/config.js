@@ -90,9 +90,7 @@ var DEFAULT_SETTINGS = {
   partnerAutoSwapMaxDays: 30,  // 间隔上限（天）
   partnerAutoSwapChance: 30,   // 到点后真正更换的概率（0~100）
   partnerRecAcceptMin: 20,     // 收到推荐时同意的概率下限（%）
-  partnerRecAcceptMax: 80,     // 收到推荐时同意的概率上限（%）
-  // —— 通话 / 陪伴 ——
-  retainChance: 35             // 正在通话/陪伴时去接另一位，当前梦角挽留的概率（0~100）
+  partnerRecAcceptMax: 80      // 收到推荐时同意的概率上限（%）
 };
 
 // 音效预设（同 chat：无 / kakaoTalk / 内置合成 6 种）

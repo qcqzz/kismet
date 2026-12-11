@@ -516,12 +516,9 @@
         return null;
     }
 
-    // 挽留概率（0~100，通话 / 陪伴共用 settings.retainChance）
+    // 挽留概率：每次触发时在 10%~40% 之间随机（写死，不提供设置项）
     function retainChance() {
-        let v = (typeof settings !== 'undefined' && settings) ? Number(settings.retainChance) : NaN;
-        if (typeof settings !== 'undefined' && settings && settings.retainChance == null) v = 35;
-        if (!isFinite(v)) v = 35;
-        return Math.max(0, Math.min(100, v)) / 100;
+        return (10 + Math.random() * 30) / 100;
     }
     const RETAIN_LINES = [
         '再陪我待一会好不好…',

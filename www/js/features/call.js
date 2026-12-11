@@ -228,12 +228,9 @@
     return S.incomingCid ? (memberById(S.incomingCid) || null) : null;
   }
 
-  // 挽留概率（0~100，通话 / 陪伴共用 settings.retainChance）
+  // 挽留概率：每次触发时在 10%~40% 之间随机（写死，不提供设置项）
   function retainChance() {
-    var v = settings ? Number(settings.retainChance) : NaN;
-    if (settings && settings.retainChance == null) v = 35;
-    if (!isFinite(v)) v = 35;
-    return Math.max(0, Math.min(100, v)) / 100;
+    return (10 + Math.random() * 30) / 100;
   }
   var RETAIN_LINES = [
     '再陪我一会儿好不好…',
