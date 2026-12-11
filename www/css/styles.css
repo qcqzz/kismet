@@ -803,6 +803,10 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
   background: var(--card-bg); border-radius: 12px 12px 0 0;
   padding: 8px 12px calc(12px + var(--safe-bottom));
   animation: sheetUp 0.22s ease;
+  max-height: calc(var(--app-vv-height, 100vh) - 24px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 @keyframes sheetUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
 .sheet-title {
