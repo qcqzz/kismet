@@ -507,6 +507,16 @@
         return _sessionContactId || window._companionCid || null;
     }
 
+    // 这条消息是不是正在陪伴的这位梦角发来的。
+    // 陪伴页只显示这位梦角自己的气泡：其他梦角的消息留在各自聊天里，
+    // 否则会被当成陪伴梦角说的话写进本次陪伴记录，用户回复时也会发错人。
+    function isCompanionPartnerMessage(message) {
+        const sessionCid = getActiveCompanionCid();
+        if (!sessionCid || !message) return false;
+        if (!message.contactId) return true;   // 旧消息没有 contactId，按当前会话处理
+        return message.contactId === sessionCid;
+    }
+
     function getCallActiveCid() {
         try {
             if (window.CallFeature && typeof window.CallFeature.getActiveContactId === 'function') {
@@ -3347,7 +3357,8 @@
         // 触发延迟回复（不引用用户消息）
         if (typeof window._triggerDelayedReply === 'function') {
             window._companionSilentTrigger = true;
-            window._triggerDelayedReply(false);  // isUserMessage = false
+            // 点陪伴页空白处是让正在陪伴的这位开口；锁定会话，别落到别的梦角身上
+            window._triggerDelayedReply(false, getActiveCompanionCid());  // isUserMessage = false
             // 标志保留到 simulateReply 执行完(因为延迟回复 setTimeout 几秒后才触发)
             // 在 simulateReply 执行完后会自动清除（看下面）
         }
@@ -3377,6 +3388,9 @@
         // 只在陪伴页激活时响应
         const page = document.getElementById('companion-page');
         if (!page || !page.classList.contains('active')) return;
+        // 其他梦角的消息不能混进陪伴页：它们已经在自己的聊天里，
+        // 这里只负责正在陪伴的这位梦角的气泡。
+        if (!isCompanionPartnerMessage(message)) return;
 
         // 延迟150ms，等 MutationObserver 里的 maybeFakeVoiceForPartner 跑完
         // 这样 message.voice 才有可能被设置上
@@ -3384,6 +3398,8 @@
             // 再次检查页面是否还在
             const p = document.getElementById('companion-page');
             if (!p || !p.classList.contains('active')) return;
+            // 延迟期间可能已经切换陪伴对象 / 关闭陪伴页
+            if (!isCompanionPartnerMessage(message)) return;
 
             // 过滤：既无文本、无图片、无语音的空消息（延迟后判断，此时voice已被设置）
             if (!message.text && !message.image && !message.voice) return;
@@ -3408,6 +3424,8 @@
     function onUserMessage(message) {
         const page = document.getElementById('companion-page');
         if (!page || !page.classList.contains('active')) return;
+        // 只显示发给正在陪伴这位用户消息，避免别的会话串进陪伴记录
+        if (!isCompanionPartnerMessage(message)) return;
         if (!message.text && !message.image) return;
         // 记录到本次陪伴对话
         _sessionDialogue.push({
@@ -3598,9 +3616,14 @@
     function watchTypingIndicator() {
         // Kismet 的「正在输入」是改聊天页标题，不是独立元素。
         // 这里直接挂到 showTyping / hideTyping 的钩子上，陪伴页同步显示输入气泡。
-        window._companionTypingHook = function (on) {
+        window._companionTypingHook = function (on, memberContact) {
             const page = document.getElementById('companion-page');
             if (!page || !page.classList.contains('active')) return;
+            const sessionCid = getActiveCompanionCid();
+            if (!sessionCid) return;
+            // 正在输入的必须是正在陪伴的这位；其他梦角/群聊的输入状态不能显示在陪伴页
+            if (memberContact && memberContact.id && memberContact.id !== sessionCid) return;
+            if (typeof activeContactId !== 'undefined' && activeContactId && activeContactId !== sessionCid) return;
             if (on) showCompanionTyping();
             else hideCompanionTyping();
         };
@@ -4752,6 +4775,15 @@
         if (!text) return;
 
         try {
+            // 陪伴输入必须发回正在陪伴的这位梦角。
+            // 期间如果点过其他梦角的通知/横幅，主会话可能被切走；
+            // 这里先对齐回陪伴对象，避免把话发到别的梦角聊天里。
+            const sessionCid = getActiveCompanionCid();
+            if (sessionCid && activeContactId !== sessionCid) {
+                if (typeof openChat === 'function') openChat(sessionCid);
+                else window.activeContactId = sessionCid;
+            }
+
             // 把文字塞进主输入框
             const mainInput = document.getElementById('message-input')
                 || document.querySelector('.message-input');

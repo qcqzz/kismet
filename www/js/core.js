@@ -686,17 +686,19 @@ function updateReadMarksDOM() {
 }
 
 // ---------- 发送（含斜杠指令，对齐 chat） ----------
-function sendMessage(textOverride, type) {
+function sendMessage(textOverride, type, contactIdOverride) {
   type = type || 'normal';
+  var cid = contactIdOverride || activeContactId;
   var text = textOverride || DOMElements.messageInput.value.trim();
   if (!text && type === 'normal') return;
+  if (!cid) return;
 
   // 斜杠指令（chat 同款）
   if (text && text.startsWith('/') && type === 'normal') {
     var cmd = text.replace(/\s+/g, '').toLowerCase();
     if (cmd === '/测试拍一拍' || cmd === '/testpoke') {
       DOMElements.messageInput.value = '';
-      triggerPartnerPoke();
+      triggerPartnerPoke(null, cid);
       return;
     }
     if (cmd === '/测试状态更新' || cmd === '/teststatus') {
@@ -706,7 +708,7 @@ function sendMessage(textOverride, type) {
     }
     if (cmd === '/测试撤回' || cmd === '/testrecall') {
       DOMElements.messageInput.value = '';
-      triggerPartnerRecall();
+      triggerPartnerRecall(cid);
       return;
     }
   }
@@ -716,7 +718,7 @@ function sendMessage(textOverride, type) {
 
   var msg = {
     id: newId(),
-    contactId: activeContactId,
+    contactId: cid,
     sender: type === 'system' ? null : 'user',
     text: text || '',
     image: null,
@@ -737,7 +739,7 @@ function sendMessage(textOverride, type) {
 
   if (type === 'normal') {
     playSound('my_send');
-    triggerDelayedReply(true);
+    triggerDelayedReply(true, cid);
     if (typeof toggleBatchMode === 'function' && isBatchMode) {
       // 批量模式下不清空逻辑已由 addToBatch 处理
     }
@@ -745,17 +747,21 @@ function sendMessage(textOverride, type) {
 }
 
 // ---------- 延迟回复引擎（对齐 chat 的 _triggerDelayedReply / simulateReply） ----------
-function triggerDelayedReply(isUserMessage) {
+function triggerDelayedReply(isUserMessage, contactIdOverride) {
   if (!settings.replyEnabled) return false;
+  var replyCid = contactIdOverride || activeContactId;
+  if (!replyCid) return false;
 
-  // 已读回执：1.5~4s 后用户消息标为已读
+  // 已读回执：1.5~4s 后用户消息标为已读。
+  // 必须按发消息时锁定的会话加已读，不能在延迟期间跟着 activeContactId 跑。
   if (isUserMessage && settings.readReceiptEnabled) {
     setTimeout(function () {
       var changed = false;
-      activeMessages().forEach(function (m) {
+      var receiptList = messagesByContact[replyCid] || [];
+      receiptList.forEach(function (m) {
         if (m.sender === 'user' && m.status !== 'read') { m.status = 'read'; changed = true; }
       });
-      if (changed) updateReadMarksDOM();
+      if (changed && replyCid === activeContactId) updateReadMarksDOM();
     }, randomBetween(1500, 4000));
   }
 
@@ -763,7 +769,7 @@ function triggerDelayedReply(isUserMessage) {
   var skipChance = Math.max(0, Math.min(1, Number(settings.readNoReplyChance) || 0));
   if (isUserMessage && skipChance > 0 && Math.random() < skipChance) return false;
 
-  queueReply(function () { simulateReply(); });
+  queueReply(function () { simulateReply(replyCid); });
   return true;
 }
 window._triggerDelayedReply = triggerDelayedReply;  // 保留 chat 同名接口
@@ -785,7 +791,7 @@ function drainReplyQueue() {
   fn();
 }
 
-window.simulateReply = function () {
+window.simulateReply = function (forcedChatId) {
   // 防抖锁 2s（chat 同款）
   var now = Date.now();
   if (window._simulateReplyLockUntil && now < window._simulateReplyLockUntil) {
@@ -793,14 +799,19 @@ window.simulateReply = function () {
   }
   window._simulateReplyLockUntil = now + 2000;
 
-  var contact = getActiveContact();
+  // 会话要在排队时就锁定：用户可能在回复延迟期间切到别的聊天（或进入陪伴），
+  // 之前只看 activeContactId 会把这位梦角的回复投到新会话里。
+  var chatId = forcedChatId || activeContactId;
+  if (!chatId || !contactAlive(chatId)) { drainReplyQueue(); return; }
+  var contact = contacts.find(function (c) { return c.id === chatId; }) || null;
+  if (!contact) { drainReplyQueue(); return; }
   var group = isGroupContact(contact) ? contact : null;
   var memberIds = group ? getGroupMemberIds(group) : [];
 
-  // 候选池：单聊=当前梦角（基础+专属）；群聊=各位成员
+  // 候选池：单聊=锁定会话的梦角（基础+专属）；群聊=各位成员
   // 语音条也能撑起一次回复，所以"有没有内容"要把语音算进去，
   // 否则只配了语音条、没配字卡的梦角会被这里直接挡掉。
-  var candidates = group ? memberIds : [activeContactId];
+  var candidates = group ? memberIds : [chatId];
   // 能真正产出内容的候选：只从有字卡 / 语音的成员里抽发送人。
   // 否则群聊里随机到一位没配字卡的成员时，pickReply 返回空串，
   // 消息只显示已读却没有回复，看起来和“已读不回”一样。
@@ -808,26 +819,25 @@ window.simulateReply = function () {
     return poolFor(id).length > 0 || voiceFor(id).length > 0;
   });
   if (!replyCapable.length) {
-    toast('字卡库和语音条都是空的，请到设置中添加');
+    // 延迟回复的目标会话可能已经切走，别在当前页弹「字卡库为空」的提示
+    if (chatId === activeContactId) toast('字卡库和语音条都是空的，请到设置中添加');
     drainReplyQueue(); return;
   }
   if (group && memberIds.length === 0) { drainReplyQueue(); return; }
 
   // 梦角撤回：3% 概率（chat 同款）
   if (settings.partnerRecallEnabled && Math.random() < 0.03) {
-    triggerPartnerRecall();
+    triggerPartnerRecall(chatId);
     drainReplyQueue(); return;
   }
   // 拍一拍：3% 概率（群聊由随机成员拍）
-  if (settings.pokeEnabled && (pokesFor(activeContactId, 'partner').length || partnerPokes.length) && Math.random() < 0.03) {
-    triggerPartnerPoke();
+  if (settings.pokeEnabled && (pokesFor(chatId, 'partner').length || partnerPokes.length) && Math.random() < 0.03) {
+    triggerPartnerPoke(null, chatId);
     drainReplyQueue(); return;
   }
   // 状态变化：chat 的回复链里没有这一项（kismet 独有），保持默认关闭
   // 梦角主动发红包：chat 是"定时 20~50 分钟检查、8% 概率、每自然日上限 10 次"，
   // 不是"每次回复 2%"。这里改为定时调度，金额分布同样照抄 chat 的四档。
-  // 排队时就锁定会话：延迟投递期间用户可能切走，消息仍应回到原会话
-  var chatId = activeContactId;
   var replyCount = Math.random() < 0.75 ? 1 : (Math.random() < 0.95 ? 2 : 3);
 
   var totalDelay = 0;
@@ -1151,8 +1161,11 @@ registerPartnerActivity({
 
 // ---------- 对方拍一拍 / 撤回 / 状态（chat 同款事件） ----------
 // TA的拍一拍：梦角拍用户。动作取「基础 + 该梦角专属」两级合并
-function triggerPartnerPoke(pokeContactId) {
-  var contact = getActiveContact();
+function triggerPartnerPoke(pokeContactId, chatIdOverride) {
+  var chatId = chatIdOverride || activeContactId;
+  if (!chatId) return;
+  var contact = contacts.find(function (c) { return c.id === chatId; }) || getActiveContact();
+  if (!contact) return;
   var group = isGroupContact(contact) ? contact : null;
   var member = group ? memberById(pokeContactId || randomOf(getGroupMemberIds(group))) : contact;
   if (!member) return;
@@ -1160,7 +1173,7 @@ function triggerPartnerPoke(pokeContactId) {
   if (!pool.length) return;
   var action = randomOf(pool);
   var msg = {
-    id: newId(), contactId: activeContactId, sender: 'system',
+    id: newId(), contactId: chatId, sender: 'system',
     senderId: group ? member.id : null,
     text: member.name + ' ' + action,
     timestamp: Date.now(), status: 'read', favorited: false, recalled: false,
@@ -1168,16 +1181,17 @@ function triggerPartnerPoke(pokeContactId) {
   };
   addMessage(msg);
   playSound('partner_poke');
-  if (typeof notifyPoke === 'function') notifyPoke(activeContactId, member.name, action);
+  if (typeof notifyPoke === 'function') notifyPoke(chatId, member.name, action);
 }
 
-function triggerPartnerRecall() {
-  var list = activeMessages();
+function triggerPartnerRecall(chatIdOverride) {
+  var chatId = chatIdOverride || activeContactId;
+  var list = (messagesByContact[chatId] || []);
   for (var i = list.length - 1; i >= 0; i--) {
     if (list[i].sender === 'partner' && !list[i].recalled && list[i].type === 'normal') {
       list[i].recalled = true;
       saveData();
-      if (activeContactId) renderAllMessages();
+      if (chatId === activeContactId) renderAllMessages();
       return;
     }
   }
@@ -1186,7 +1200,7 @@ function triggerPartnerRecall() {
     if (list[j].sender === 'user' && !list[j].recalled) {
       list[j].recalled = true;
       saveData();
-      if (activeContactId) renderAllMessages();
+      if (chatId === activeContactId) renderAllMessages();
       return;
     }
   }

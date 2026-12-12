@@ -69,6 +69,18 @@ function renderContactList() {
 }
 
 function openChat(contactId) {
+  // 陪伴页是全屏覆盖层。陪伴中点其他梦角的通知/横幅时，如果只改 activeContactId，
+  // 陪伴页还停在原来的梦角上面，后续回复会发错人；这里先正常结束当前陪伴，
+  // 再进入通知指向的那位梦角。
+  try {
+    var compCid = (window.CompanionFeature && typeof window.CompanionFeature.getActiveContactId === 'function')
+      ? window.CompanionFeature.getActiveContactId() : null;
+    if (compCid && compCid !== contactId
+        && typeof window.CompanionFeature.closePage === 'function') {
+      window.CompanionFeature.closePage();
+    }
+  } catch (e) {}
+
   activeContactId = contactId;
   var contact = getActiveContact();
 

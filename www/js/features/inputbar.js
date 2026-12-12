@@ -115,8 +115,9 @@ function hideAllPopups() {
 
 // ---------- 发送图片消息 ----------
 function sendImageMessage(dataUrl) {
+  var cid = activeContactId;
   var msg = {
-    id: newId(), contactId: activeContactId, sender: 'user',
+    id: newId(), contactId: cid, sender: 'user',
     text: '', image: dataUrl, voice: null,
     timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
     replyTo: currentReplyTo ? { text: currentReplyTo.text, sender: currentReplyTo.sender } : null,
@@ -126,7 +127,7 @@ function sendImageMessage(dataUrl) {
   hideReplyPreview();
   addMessage(msg);
   playSound('my_send');
-  triggerDelayedReply(true);
+  triggerDelayedReply(true, cid);
 }
 
 // 我的拍一拍的选择入口：双击梦角消息旁的头像。
@@ -181,12 +182,12 @@ function doMyPoke(action, targetId) {
   if (Math.random() < 0.2) {
     setTimeout(function () {
       if (activeContactId !== pokeChatId) return;
-      triggerPartnerPoke(targetId || null);
+      triggerPartnerPoke(targetId || null, pokeChatId);
     }, randomBetween(800, 2000));
   } else {
     setTimeout(function () {
       if (activeContactId !== pokeChatId) return;
-      queueReply(function () { simulateReply(); });
+      queueReply(function () { simulateReply(pokeChatId); });
     }, randomBetween(600, 1600));
   }
 }
@@ -369,7 +370,7 @@ function initVoiceHold() {
             type: 'normal'
           });
           hideReplyPreview();
-          triggerDelayedReply(true);
+          triggerDelayedReply(true, cid);
         }).catch(function (e) {
           toast('保存语音失败：' + ((e && e.message) || '存储空间可能不足'));
         });

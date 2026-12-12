@@ -155,14 +155,15 @@ function _deleteSticker(id) {
 function _sendStickerById(id) {
   var s = myStickerLibrary.find(function (x) { return x.id === id; });
   if (!s) return;
+  var cid = activeContactId;
   addMessage({
-    id: newId(), contactId: activeContactId, sender: 'user',
+    id: newId(), contactId: cid, sender: 'user',
     text: '', image: s.src, voice: null,
     timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
     replyTo: null, type: 'normal', isSticker: true
   });
   playSound('my_send');
-  triggerDelayedReply(true);
+  triggerDelayedReply(true, cid);
   var picker = document.getElementById('user-sticker-picker');
   if (picker) picker.classList.remove('active');
   var combo = document.getElementById('combo-btn');
