@@ -57,6 +57,17 @@ function _rpPartnerName() {
 }
 function _rpMyName() { return (settings && settings.myName) ? settings.myName : '我'; }
 
+// 按会话 id 取梦角 / 群聊名字。红包的已读、领取都是延迟触发的，
+// 期间用户可能切到别的梦角聊天，名字不能用 activeContactId 现取。
+function _rpNameByCid(cid) {
+  if (!cid) return '对方';
+  try {
+    var c = contacts.find(function (x) { return x.id === cid; });
+    if (c && c.name) return c.name;
+  } catch (e) {}
+  return '对方';
+}
+
 function _findRpMsgById(id) {
   var arr = activeMessages();
   for (var i = arr.length - 1; i >= 0; i--) {
@@ -65,11 +76,28 @@ function _findRpMsgById(id) {
   return null;
 }
 
+// 在指定会话的消息里找红包：id 有值时只认这一条，找不到就算已不存在，
+// 不能再拿别的会话 / 别的红包顶替。
+function _findRpMsgIn(cid, id) {
+  var list = (typeof messagesByContact !== 'undefined' && messagesByContact[cid]) || [];
+  for (var i = list.length - 1; i >= 0; i--) {
+    var m = list[i];
+    if (!m || m.type !== 'redpacket' || m.sender !== 'user') continue;
+    if (id != null) {
+      if (String(m.id) === String(id)) return m;
+    } else if (!m.opened) {
+      return m;
+    }
+  }
+  return null;
+}
+
 // 推送一条红包消息
-function _pushRedpacket(sender, greeting, amount) {
+function _pushRedpacket(sender, greeting, amount, contactId) {
+  var cid = contactId || activeContactId;
   return addMessage({
     id: newId(),
-    contactId: activeContactId,
+    contactId: cid,
     sender: sender,
     text: greeting || '恭喜发财，大吉大利',
     amount: amount,
@@ -129,54 +157,50 @@ function doUserTransfer() {
   var greetingEl = document.getElementById('rp-send-greeting');
   var greeting = (greetingEl && greetingEl.value.trim()) || '恭喜发财，大吉大利';
 
-  var rp = _pushRedpacket('user', greeting, amt);
+  // 红包归属发出去那一刻的聊天：后面的已读 / 领取都是延迟回调，
+  // 期间切去别的梦角聊天也不能把回执写到别人身上。
+  var chatId = activeContactId;
+  var rp = _pushRedpacket('user', greeting, amt, chatId);
   var rpId = (rp && rp.id != null) ? rp.id : null;
   // 阶段1：对方已读；阶段2：80% 概率在 2~30 秒后领取
-  setTimeout(function () { markRpRead(rpId); }, 1600);
+  setTimeout(function () { markRpRead(rpId, chatId); }, 1600);
   if (Math.random() < 0.8) {
-    setTimeout(function () { pushClaimedNotice(rpId); }, 2000 + Math.random() * 28000);
+    setTimeout(function () { pushClaimedNotice(rpId, chatId); }, 2000 + Math.random() * 28000);
   }
 }
 window.doUserTransfer = doUserTransfer;
 
-function markRpRead(id) {
-  var arr = activeMessages();
-  for (var i = arr.length - 1; i >= 0; i--) {
-    var m = arr[i];
-    if (m && m.type === 'redpacket' && m.sender === 'user') {
-      if (id != null) {
-        if (String(m.id) === String(id)) { m.status = 'read'; break; }
-      } else if (m.status !== 'read') {
-        m.status = 'read'; break;
-      }
-    }
-  }
+function markRpRead(id, contactId) {
+  var cid = contactId || activeContactId;
+  if (!cid) return;
+  var m = _findRpMsgIn(cid, id);
+  if (!m) return;   // 红包已被删除 / 不存在：不要拿当前会话的红包顶替
+  m.status = 'read';
   saveData();
-  renderAllMessages();
-  if (typeof updateReadMarksDOM === 'function') updateReadMarksDOM();
+  if (cid === activeContactId) {
+    renderAllMessages();
+    if (typeof updateReadMarksDOM === 'function') updateReadMarksDOM();
+  }
 }
 
-function pushClaimedNotice(id) {
-  var arr = activeMessages();
-  for (var i = arr.length - 1; i >= 0; i--) {
-    var m = arr[i];
-    if (m && m.type === 'redpacket' && m.sender === 'user') {
-      if (id != null) {
-        if (String(m.id) === String(id)) { m.opened = true; m.openedAt = Date.now(); break; }
-      } else if (!m.opened) {
-        m.opened = true; m.openedAt = Date.now(); break;
-      }
-    }
-  }
+function pushClaimedNotice(id, contactId) {
+  var cid = contactId || activeContactId;
+  if (!cid) return;
+  var m = _findRpMsgIn(cid, id);
+  if (!m) return;
+  m.opened = true;
+  m.openedAt = Date.now();
   saveData();
-  renderAllMessages();
-  renderRpRecordList(rpRecordView);
+  if (cid === activeContactId) {
+    renderAllMessages();
+    renderRpRecordList(rpRecordView);
+  }
 
   addMessage({
     id: newId(),
-    contactId: activeContactId,
+    contactId: cid,
     sender: 'system',
-    text: _rpPartnerName() + '领取了' + _rpMyName() + '的红包',
+    text: _rpNameByCid(cid) + '领取了' + _rpMyName() + '的红包',
     timestamp: Date.now(),
     status: 'read',
     favorited: false,
