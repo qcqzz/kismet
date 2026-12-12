@@ -652,6 +652,9 @@ function notifySyncNativeAlarms(force) {
 // 返回 Promise 供前台维护 tick 串行执行：先补完后台事件，再跑伙伴活动。
 function notifyDrainNativeAlarms() {
   if (!_naNative()) return Promise.resolve();
+  // 存档还没读出来时先不取待补队列（原生的 drain 是一次性取出并清空）。
+  // 否则冷启动瞬间联系人还是空的，通知里那条消息会被直接跳过、再也补不回来。
+  if (!window.__kismetDataReady) return Promise.resolve();
   var task = null;
   try {
     task = PushBridge.drainScheduledAlarms().then(function (items) {
@@ -665,6 +668,7 @@ function notifyDrainNativeAlarms() {
         snapshot[it.cid] = (messagesByContact[it.cid] || []).map(function (m) {
           return {
             sender: m && m.sender,
+            text: String((m && m.text) || ''),
             ts: Number(m && m.timestamp) || 0
           };
         });
@@ -788,13 +792,16 @@ function notifyDrainNativeAlarms() {
         // ---------- 聊天消息 ----------
         if (!it.text) return;
 
-        // 十分钟内该会话已经有梦角消息 → 页面当时自己投递过，不再补
+        // 页面自己在同一时刻投递过"同一句话"时，原生那条只算重复通知，不再补。
+        // 注意不能只看"最近十分钟有没有梦角消息"：聊天本来就几分钟一条，
+        // 之前的旧消息会把通知里的新消息误判成重复而整条丢掉。
         var list = snapshot[it.cid] || [];
+        var itText = String(it.text || '').trim();
         for (var i = Math.max(0, list.length - 12); i < list.length; i++) {
           var m = list[i];
-          if (m && m.sender === 'partner' && at && Math.abs(m.ts - at) < 10 * 60000) {
-            return;
-          }
+          if (!m || m.sender !== 'partner') continue;
+          if (String(m.text || '').trim() !== itText) continue;
+          if (at && Math.abs(m.ts - at) < 2 * 60000) return;
         }
 
         // 同一批补投递里的同一条消息只补一次

@@ -1502,6 +1502,10 @@ function loadAllData() {
     // 这里只改内存，不存盘，等下次正常 saveData() 一起落盘。
     if (typeof syncAvatarToLibrary === 'function') syncAvatarToLibrary(c, false);
   });
+
+  // 标记存档已就绪：冷启动时原生 onResume 可能比页面初始化更早调 drain，
+  // 那时联系人还是空的，待补消息会因为找不到会话被整条丢掉。
+  window.__kismetDataReady = true;
 }
 
 var _saveTimer = null;

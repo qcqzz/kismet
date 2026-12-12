@@ -204,7 +204,7 @@ public class NotificationPlugin extends Plugin {
     }
 
     /** 每组一条汇总通知：让同一位梦角的多条消息在通知栏叠成一摞并显示条数。 */
-    private void postGroupSummary(Context context, String group, String title, int count, Bitmap largeIcon) {
+    private void postGroupSummary(Context context, String group, String title, int count, Bitmap largeIcon, String cid) {
         try {
             ensureChannel(context, CHANNEL_ID);
             int summaryId = SUMMARY_ID_BASE + ((group.hashCode() & 0x7FFFFFFF) % 1000000);
@@ -215,7 +215,7 @@ public class NotificationPlugin extends Plugin {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
-                .setContentIntent(contentIntent(context, summaryId, null, null))
+                .setContentIntent(contentIntent(context, summaryId, cid, null))
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup(group)
                 .setGroupSummary(true)
@@ -290,7 +290,7 @@ public class NotificationPlugin extends Plugin {
             Log.i(TAG, "Notification sent: id=" + id + " group=" + group + " urgent=" + urgent + " title=" + title);
             // 发完再数：刚发的这条已经在通知栏里，汇总条数才对得上
             int count = countActiveInGroup(context, group);
-            postGroupSummary(context, group, sender != null ? sender : title, count, icon);
+            postGroupSummary(context, group, sender != null ? sender : title, count, icon, contactId);
             call.resolve(new JSObject().put("success", true).put("id", id));
         } catch (SecurityException e) {
             Log.e(TAG, "Permission denied: " + e.getMessage());
