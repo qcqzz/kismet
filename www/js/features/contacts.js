@@ -81,6 +81,13 @@ function openChat(contactId) {
   contact.unread = 0;
   saveData();
   updateNavBadge();
+  // 消息在聊天里已经读过了，顺手把通知栏里这位梦角的旧通知清掉；
+  // 否则通知还挂着，点回来却看不到任何新消息。
+  try {
+    if (window.PushBridge && typeof PushBridge.cancelForContact === 'function') {
+      PushBridge.cancelForContact(contactId);
+    }
+  } catch (e) {}
 
   // 切会话时先收掉上一位的「正在输入…」，否则上一条回复结束时
   // hideTyping 会把上一位的状态写进新会话的标题栏

@@ -69,9 +69,10 @@
     }
 
     // ====== 获取插件引用 ======
+    // 注意：不能在"还没拿到插件"时就把 _pluginChecked 置 true。冷启动时页面脚本
+    // 可能比原生桥接早一步执行，提前关掉探测会导致之后所有通知都发不出去。
     function discoverPlugins() {
-        if (_pluginChecked) return;
-        _pluginChecked = true;
+        if (_notifPlugin || _lnPlugin) return;
         if (!global.Capacitor || !global.Capacitor.Plugins) return;
 
         try {
@@ -98,6 +99,8 @@
         if (!_notifPlugin && !_lnPlugin) {
             console.log('[PushBridge] 无原生通知插件，使用浏览器模式 | Plugins:',
                 Object.keys(global.Capacitor.Plugins || {}).join(','));
+        } else {
+            _pluginChecked = true;
         }
     }
 
@@ -274,6 +277,31 @@
             }
 
             _sendBrowserNotif(title, body, options);
+        },
+
+        /**
+         * 打开会话时清掉这位梦角残留的系统通知（含"N 条新消息"汇总）。
+         * 消息已经读过但通知还挂着时，点进去会像"有新消息却什么都没有"。
+         */
+        cancelForContact: function (cid) {
+            if (!cid) return;
+            if (_isNative()) {
+                discoverPlugins();
+                if (_notifPlugin && typeof _notifPlugin.cancelForContact === 'function') {
+                    try { _notifPlugin.cancelForContact({ contactId: cid }).catch(function () {}); } catch (e) {}
+                }
+                return;
+            }
+            try {
+                var sw = global.navigator && global.navigator.serviceWorker;
+                if (!sw || !sw.ready) return;
+                sw.ready.then(function (reg) {
+                    if (!reg || typeof reg.getNotifications !== 'function') return null;
+                    return reg.getNotifications({ tag: 'kismet-' + cid }).then(function (list) {
+                        (list || []).forEach(function (n) { try { n.close(); } catch (e) {} });
+                    });
+                }).catch(function () {});
+            } catch (e) {}
         },
 
         /** 原生闹钟排期：整体替换（浏览器下空转） */

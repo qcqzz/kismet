@@ -8,6 +8,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Base64;
@@ -23,6 +24,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+
+import org.json.JSONArray;
 
 import java.io.BufferedInputStream;
 import java.io.InputStream;
@@ -59,6 +62,39 @@ public class NotificationPlugin extends Plugin {
     private static final String DEFAULT_GROUP = "kismet-partner";
     // 分组汇总通知的 id 区间，与普通消息 id（1e8+）和后台闹钟 id（8823481）完全错开
     private static final int SUMMARY_ID_BASE = 400000000;
+    // 记录"通过插件发出过的通知 id"，打开会话时按梦角一次性撤掉，
+    // 避免消息已经读过、通知栏还留着一条点进去什么都没有的旧通知。
+    private static final String IDS_PREFS = "kismet_notification_ids";
+
+    private static int summaryIdFor(String group) {
+        String g = (group == null) ? "" : group;
+        return SUMMARY_ID_BASE + ((g.hashCode() & 0x7FFFFFFF) % 1000000);
+    }
+
+    private static String idsKey(String cid) {
+        return "ids_" + (cid == null ? "" : cid);
+    }
+
+    private static void rememberSentId(Context context, String cid, int id) {
+        if (cid == null || cid.isEmpty()) return;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(IDS_PREFS, Context.MODE_PRIVATE);
+            JSONArray arr;
+            try {
+                arr = new JSONArray(prefs.getString(idsKey(cid), "[]"));
+            } catch (Exception e) {
+                arr = new JSONArray();
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                if (arr.optInt(i) == id) return;
+            }
+            arr.put(id);
+            while (arr.length() > 50) arr.remove(0);
+            prefs.edit().putString(idsKey(cid), arr.toString()).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "记录通知 id 失败: " + e.getMessage());
+        }
+    }
 
     /** 创建/更新"消息通知"频道，供本插件与 MessageAlarmReceiver 复用。 */
     public static void ensureChannel(Context context, String channelId) {
@@ -207,11 +243,11 @@ public class NotificationPlugin extends Plugin {
     private void postGroupSummary(Context context, String group, String title, int count, Bitmap largeIcon, String cid) {
         try {
             ensureChannel(context, CHANNEL_ID);
-            int summaryId = SUMMARY_ID_BASE + ((group.hashCode() & 0x7FFFFFFF) % 1000000);
+            int summaryId = summaryIdFor(group);
             NotificationCompat.Builder b = new NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_notification)
                 .setContentTitle(title != null && !title.isEmpty() ? title : "𝓚𝓲𝓼𝓶𝓮𝓽")
-                .setContentText(count > 1 ? (count + " 条新消息") : "1 条新消息")
+                .setContentText(count + " 条新消息")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
@@ -227,6 +263,15 @@ public class NotificationPlugin extends Plugin {
             NotificationManagerCompat.from(context).notify(summaryId, b.build());
         } catch (Exception e) {
             Log.w(TAG, "汇总通知失败(忽略): " + e.getMessage());
+        }
+    }
+
+    /** 只剩一条（或没有）子通知时，撤掉旧的"N 条新消息"汇总，避免留下幽灵通知。 */
+    private void cancelSummary(Context context, String group) {
+        try {
+            NotificationManagerCompat.from(context).cancel(summaryIdFor(group));
+        } catch (Exception e) {
+            Log.w(TAG, "撤掉汇总通知失败(忽略): " + e.getMessage());
         }
     }
 
@@ -287,10 +332,18 @@ public class NotificationPlugin extends Plugin {
 
         try {
             NotificationManagerCompat.from(context).notify(id, builder.build());
+            // 记住这条通知的 id（按梦角分开存），打开会话时一次性撤掉
+            rememberSentId(context, contactId, id);
             Log.i(TAG, "Notification sent: id=" + id + " group=" + group + " urgent=" + urgent + " title=" + title);
-            // 发完再数：刚发的这条已经在通知栏里，汇总条数才对得上
+            // 发完再数：刚发的这条已经在通知栏里，汇总条数才对得上。
+            // 只有一条时不要建汇总：否则会多出一条"N 条新消息"，
+            // 点掉子通知后它还留在通知栏，点进去却没有任何新消息。
             int count = countActiveInGroup(context, group);
-            postGroupSummary(context, group, sender != null ? sender : title, count, icon, contactId);
+            if (count > 1) {
+                postGroupSummary(context, group, sender != null ? sender : title, count, icon, contactId);
+            } else {
+                cancelSummary(context, group);
+            }
             call.resolve(new JSObject().put("success", true).put("id", id));
         } catch (SecurityException e) {
             Log.e(TAG, "Permission denied: " + e.getMessage());
@@ -352,6 +405,45 @@ public class NotificationPlugin extends Plugin {
             Log.i(TAG, "Notification cancelled: id=" + id);
         }
         call.resolve();
+    }
+
+    /**
+     * 打开会话时清掉这位梦角残留的通知：
+     *   - 后台闹钟按梦角固定 id 发的那条；
+     *   - 这是通过 send() 发过的所有消息通知；
+     *   - "N 条新消息"汇总条。
+     * 否则消息已经读过，通知栏还挂着一条，点进去什么新消息都没有。
+     */
+    @PluginMethod
+    public void cancelForContact(PluginCall call) {
+        try {
+            Context context = getContext();
+            String cid = call.getString("contactId", "");
+            if (cid == null) cid = "";
+            NotificationManagerCompat nm = NotificationManagerCompat.from(context);
+
+            // 后台闹钟通知（MessageAlarmReceiver 用 cid 算出固定 id）
+            nm.cancel(MessageAlarmReceiver.notifIdFor(cid));
+            // 汇总通知
+            nm.cancel(summaryIdFor("kismet-" + cid));
+
+            // 插件发过的消息通知：逐条撤掉并清空记录
+            SharedPreferences prefs = context.getSharedPreferences(IDS_PREFS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(idsKey(cid), "[]");
+            try {
+                JSONArray arr = new JSONArray(raw == null ? "[]" : raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    int id = arr.optInt(i);
+                    if (id >= 0) nm.cancel(id);
+                }
+            } catch (Exception ignored) {}
+            prefs.edit().remove(idsKey(cid)).apply();
+
+            call.resolve(new JSObject().put("ok", true));
+        } catch (Exception e) {
+            Log.w(TAG, "清理会话通知失败: " + e.getMessage());
+            call.resolve(new JSObject().put("ok", false));
+        }
     }
 
     /**

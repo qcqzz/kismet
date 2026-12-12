@@ -253,7 +253,7 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
         return REQUEST_CODE_BASE + ((h & 0x7FFFFFFF) % 100000) * 8;
     }
 
-    private static int notifIdFor(String cid) {
+    public static int notifIdFor(String cid) {
         int h = (cid == null || cid.isEmpty()) ? 1 : cid.hashCode();
         return NOTIF_ID_BASE + ((h & 0x7FFFFFFF) % 1000000);
     }
