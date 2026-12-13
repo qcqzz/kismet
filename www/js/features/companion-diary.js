@@ -1022,6 +1022,21 @@
             await window.applyCompanionDiaryBg(value || '');
         }
     }
+    // 上传/删除是异步的：把发起时的梦角键锁死，中途切人也不能写进别人的日记背景。
+    async function appendDiaryBgForKey(galKey, bgKey, stored, valueToApply) {
+        let gallery = [];
+        try {
+            const data = await localforage.getItem(galKey);
+            gallery = Array.isArray(data) ? data : [];
+        } catch (e) { gallery = []; }
+        gallery.push(stored);
+        await localforage.setItem(galKey, gallery);
+        await localforage.setItem(bgKey, valueToApply || '');
+        try {
+            const oldKey = (window.APP_PREFIX || '') + 'companionDiaryBg';
+            if (oldKey !== bgKey) await localforage.removeItem(oldKey);
+        } catch (e) {}
+    }
     async function clearDiaryBg() {
         try { await localforage.removeItem(diaryBgKey()); } catch (e) {}
         if (typeof window.applyCompanionDiaryBg === 'function') {
@@ -1083,6 +1098,9 @@
             delBtn.onclick = async (e) => {
                 e.stopPropagation();
                 if (confirm('确定删除这张日记背景吗？')) {
+                    // 锁定当前画廊所属梦角：删云端对象是异步的，途中切人不能删错别人的列表
+                    const targetGalKey = diaryBgGalKey();
+                    const targetBgKey = diaryBgKey();
                     // 阶段三B：如果有云端引用，先删云端对象（失败不阻塞本地删除）
                     if (window.CloudMedia && bg && bg.cloudKey) {
                         try {
@@ -1097,10 +1115,15 @@
                             console.warn('[cloud-media] 云端删除失败', err);
                         }
                     }
-                    _diaryBgGallery.splice(index, 1);
-                    await saveDiaryBgGallery();
-                    if (isActive) await clearDiaryBg();
-                    renderDiaryBgGallery();
+                    let gallery = [];
+                    try {
+                        const data = await localforage.getItem(targetGalKey);
+                        gallery = Array.isArray(data) ? data : [];
+                    } catch (err) { gallery = []; }
+                    gallery = gallery.filter((it) => !(it && bg && it.id === bg.id));
+                    await localforage.setItem(targetGalKey, gallery);
+                    if (isActive && diaryBgKey() === targetBgKey) await clearDiaryBg();
+                    if (diaryBgGalKey() === targetGalKey) renderDiaryBgGallery();
                 }
             };
             item.appendChild(delBtn);
@@ -1120,6 +1143,9 @@
                     if (typeof showNotification === 'function') showNotification('日记背景不能超过10MB', 'error');
                     return;
                 }
+                // 锁定发起上传时的梦角键，压缩/云端上传完成后写回同一位。
+                const targetGalKey = diaryBgGalKey();
+                const targetBgKey = diaryBgKey();
                 // 先等比压缩再转 base64：原图直接进 localforage 会让日记打开明显变慢
                 const encode = (typeof encodeImageFile === 'function')
                     ? encodeImageFile(file, {
@@ -1160,10 +1186,14 @@
                         }
                     }
 
-                    _diaryBgGallery.push(stored);
-                    await saveDiaryBgGallery();
-                    await applyDiaryBg(valueToApply);
-                    renderDiaryBgGallery();
+                    await appendDiaryBgForKey(targetGalKey, targetBgKey, stored, valueToApply);
+                    // 只有还停在同一梦角时才刷新界面并立即应用背景
+                    if (diaryBgKey() === targetBgKey) {
+                        if (typeof window.applyCompanionDiaryBg === 'function') {
+                            await window.applyCompanionDiaryBg(valueToApply || '');
+                        }
+                        renderDiaryBgGallery();
+                    }
                     if (typeof showNotification === 'function') showNotification('日记背景已添加并应用', 'success');
                 }).catch((err) => {
                     console.warn('[diary] 背景处理失败', err);

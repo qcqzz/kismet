@@ -49,8 +49,16 @@ function initInputBar() {
     this.value = '';
     if (!file) return;
     if (file.size > MAX_IMAGE_SIZE) { toast('图片不能超过5MB'); return; }
+    // 压缩是异步的：选图时就锁定会话和引用，中途切到别的梦角也不能发错人。
+    var imageCid = activeContactId;
+    var imageReplyTo = currentReplyTo
+      ? {
+          text: currentReplyTo.text || (currentReplyTo.voice ? '[语音]' : '[消息]'),
+          sender: currentReplyTo.sender
+        }
+      : null;
     optimizeImage(file).then(function (dataUrl) {
-      sendImageMessage(dataUrl);
+      sendImageMessage(dataUrl, imageCid, imageReplyTo);
     }).catch(function () { toast('图片处理失败'); });
   });
 
@@ -114,17 +122,24 @@ function hideAllPopups() {
 }
 
 // ---------- 发送图片消息 ----------
-function sendImageMessage(dataUrl) {
-  var cid = activeContactId;
+// imageCid / imageReplyTo 由选图时锁定，避免异步压缩期间切会话导致发错人。
+function sendImageMessage(dataUrl, imageCid, imageReplyTo) {
+  var cid = imageCid || activeContactId;
+  var quote = (imageReplyTo !== undefined) ? imageReplyTo : currentReplyTo;
   var msg = {
     id: newId(), contactId: cid, sender: 'user',
     text: '', image: dataUrl, voice: null,
     timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
-    replyTo: currentReplyTo ? { text: currentReplyTo.text, sender: currentReplyTo.sender } : null,
+    replyTo: quote
+      ? { text: quote.text || (quote.voice ? '[语音]' : '[消息]'), sender: quote.sender }
+      : null,
     type: 'normal'
   };
-  currentReplyTo = null;
-  hideReplyPreview();
+  // 只在还停在原会话时清引用，避免把用户已经切过去的新会话引用一起清掉。
+  if (cid === activeContactId) {
+    currentReplyTo = null;
+    hideReplyPreview();
+  }
   addMessage(msg);
   playSound('my_send');
   triggerDelayedReply(true, cid);
@@ -290,6 +305,14 @@ function initVoiceHold() {
     if (!activeContactId) return;
     if (voiceRequesting || (mediaRecorder && mediaRecorder.state === 'recording')) return;
 
+    // 录音开始就锁定会话和引用：松手前可能已经切到别的梦角。
+    var voiceCid = activeContactId;
+    var voiceReplyTo = currentReplyTo
+      ? {
+          text: currentReplyTo.text || (currentReplyTo.voice ? '[语音]' : '[消息]'),
+          sender: currentReplyTo.sender
+        }
+      : null;
     var session = ++voiceSession;
     cancelRecord = false;
     voiceRequesting = true;
@@ -355,7 +378,7 @@ function initVoiceHold() {
           return;
         }
         var audioId = 'u' + newId();
-        var cid = activeContactId;
+        var cid = voiceCid;
         // 音频本体放 IndexedDB，消息里只留 audioId，和梦角语音条保持同一种格式
         AudioStore.put(audioId, blob).then(function () {
           if (!contactAlive(cid)) return;
@@ -364,12 +387,11 @@ function initVoiceHold() {
             text: '', image: null,
             voice: { audioId: audioId, duration: dur, text: '' },
             timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
-            replyTo: currentReplyTo
-              ? { text: currentReplyTo.text || (currentReplyTo.voice ? '[语音]' : '[消息]'), sender: currentReplyTo.sender }
-              : null,
+            replyTo: voiceReplyTo,
             type: 'normal'
           });
-          hideReplyPreview();
+          // 只在还停在原会话时清引用，避免误清用户后来切过去的新会话引用。
+          if (cid === activeContactId) hideReplyPreview();
           triggerDelayedReply(true, cid);
         }).catch(function (e) {
           toast('保存语音失败：' + ((e && e.message) || '存储空间可能不足'));

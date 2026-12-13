@@ -419,10 +419,13 @@ function _mIdentity() {
 }
 
 // 写入封面：梦角的朋友圈写各自的，全局朋友圈写我自己的
-function _mSetCover(dataUrl) {
-  if (momentsFilterId) {
-    if (dataUrl) momentsCovers[momentsFilterId] = dataUrl;
-    else delete momentsCovers[momentsFilterId];
+// cidOverride 由打开选图时锁定：压缩/裁剪是异步的，途中切到别的梦角
+// 也不能把这一张封面写进新梦角的朋友圈。
+function _mSetCover(dataUrl, cidOverride) {
+  var cid = (cidOverride !== undefined) ? cidOverride : momentsFilterId;
+  if (cid) {
+    if (dataUrl) momentsCovers[cid] = dataUrl;
+    else delete momentsCovers[cid];
   } else {
     momentsCover = dataUrl || null;
   }
@@ -557,6 +560,8 @@ function openCoverSheet() {
 }
 
 function pickMomentsCover() {
+  // 锁住当前朋友圈归属，裁剪回调里不再读可能已经变了的 momentsFilterId
+  var coverCid = momentsFilterId || null;
   var input = document.createElement('input');
   input.type = 'file';
   input.accept = 'image/*';
@@ -566,7 +571,7 @@ function pickMomentsCover() {
     if (!file) return;
     if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
     openCropper(file, 'cover', function (dataUrl) {
-      _mSetCover(dataUrl);
+      _mSetCover(dataUrl, coverCid);
       renderMoments();
       toast('背景已更换');
     });

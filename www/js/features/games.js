@@ -114,10 +114,13 @@
     global._goDebug = function () { return state; };
 
     // ── 当前梦角 / 名字 / 头像 ──────────────
+    // 对局一旦开始就锁定当时的梦角：游戏室头像切了人，也不能把上一盘
+    // 的棋盘、战绩和称呼算到新梦角头上。
     function gameContact() {
+        var id = (state && state.cid) ? state.cid : _gcid;
         var c = null;
-        if (_gcid) {
-            c = contacts.filter(function (x) { return x.id === _gcid && !isGroupContact(x); })[0] || null;
+        if (id) {
+            c = contacts.filter(function (x) { return x.id === id && !isGroupContact(x); })[0] || null;
         }
         return c || getHomeContact();
     }
@@ -468,6 +471,7 @@
             board[3][4] = DREAM; board[4][3] = DREAM;
         }
         state = {
+            cid: (gameContact() && gameContact().id) || '',
             game: game,
             n: n,
             board: board,
@@ -2249,6 +2253,11 @@
     window.GamesApp = {
         onShow: function () {
             bind();
+            // 游戏室已经切到别的梦角时，旧对局必须先结束，不能继续算在新梦角头上
+            if (state && state.cid && _gcid && state.cid !== _gcid) {
+                clearAi();
+                state = null;
+            }
             // 存档里的梦角被删掉时，回落到首页梦角
             var c = gameContact();
             var switched = !!(c && c.id !== _gcid);
@@ -2276,6 +2285,11 @@
         // 邀请卡跳转：指定梦角打开游戏室
         openFor: function (cid) {
             if (cid) {
+                // 从 A 的对局直接跳到 B 的邀请：A 的棋盘不能当成 B 的继续下
+                if (cid !== _gcid && state) {
+                    clearAi();
+                    state = null;
+                }
                 _gcid = cid;
                 Storage.set(KEY_CID, cid);
             }

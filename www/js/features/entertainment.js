@@ -396,20 +396,22 @@
         totalDelay += _entReplyDelay();
         (function (index, delay) {
           setTimeout(function () {
+            // 延迟回复期间用户可能已切到别的梦角：正在输入和重绘都必须
+            // 只在原会话仍打开时操作面板，否则会把 A 的回复画进 B 的聊天。
             var typing = index === 0 && s.typingIndicatorEnabled !== false;
-            if (typing) {
+            if (typing && _cid === cid) {
               _entShowTyping(kind, (typeof memberById === 'function') ? memberById(cid) : null);
             }
             setTimeout(function () {
-              if (typing) _entHideTyping(kind);
+              if (typing && _cid === cid) _entHideTyping(kind);
               var st2 = stateFor(cid);
               var box2 = kind === 'music' ? st2.music.messages : st2.cinema.messages;
               var reply = partnerReply(cid);
               pushMsg(box2, 'partner', reply);
               save();
               addMainMsg(cid, 'partner', reply);
-              // 只有聊天面板还开着才重绘，避免把用户已经切走的界面拉回来
-              if (document.getElementById('ent-chat-list-' + kind)) {
+              // 只有聊天面板还开着、且还是原梦角才重绘
+              if (_cid === cid && document.getElementById('ent-chat-list-' + kind)) {
                 renderChat(kind);
                 scrollChat(kind);
               }

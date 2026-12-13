@@ -3795,8 +3795,12 @@
     // 面板内上传新语音
     async function handlePanelVoiceUpload(e) {
         const files = Array.from(e.target.files);
-        let addedCount = 0;
+        // 上传是异步的：锁定发起时的梦角和场景，途中切人也不能写进别人的数据。
+        const uploadCid = window._companionCid || 'default';
+        const targetMode = currentMode || 'study';
+        let added = [];
         let skippedCount = 0;
+        await ensureDataLoaded();
         for (const file of files) {
             // 兼容 iOS：用 type 或文件后缀判断
             const isAudio = file.type.startsWith('audio/') ||
@@ -3810,9 +3814,6 @@
                 continue;
             }
             try {
-                // 改用当前场景的语音列表
-                const targetMode = currentMode || 'study';
-                if (!companionData.voices[targetMode]) companionData.voices[targetMode] = [];
                 let mediaData = null;
                 let cloudKey = null;
                 try {
@@ -3823,23 +3824,35 @@
                     console.warn('[companion] 语音云端上传失败，降级本地', e);
                     mediaData = await readFileAsBase64(file);
                 }
-                companionData.voices[targetMode].push({
+                added.push({
                     id: generateId(),
                     data: mediaData,
                     cloudKey,
                     name: file.name.replace(/\.[^/.]+$/, ''),
                     addedAt: Date.now()
                 });
-                addedCount++;
             } catch (err) {
                 console.error('[companion] 语音读取失败', err);
                 skippedCount++;
             }
         }
-        if (addedCount > 0) {
-            await saveCompanionData();
-            renderVoiceManagerInPanel();
-            notify(`已添加 ${addedCount} 段语音${skippedCount > 0 ? `（${skippedCount} 个非音频文件已跳过）` : ''}`, 'success');
+        if (added.length > 0) {
+            const currentCid = window._companionCid || 'default';
+            let ok = true;
+            if (currentCid === uploadCid) {
+                if (!companionData.voices[targetMode]) companionData.voices[targetMode] = [];
+                companionData.voices[targetMode].push(...added);
+                ok = await saveCompanionData();
+                if (ok) renderVoiceManagerInPanel();
+            } else {
+                // 已经切到别的梦角：写回上传开始时那位，不碰当前内存
+                await appendCompanionMediaForKey(uploadCid, 'voices', targetMode, added);
+            }
+            if (!ok) {
+                notify('保存失败，可能是存储空间不足；请重试或先清理旧素材', 'error', 4000);
+            } else {
+                notify(`已添加 ${added.length} 段语音${skippedCount > 0 ? `（${skippedCount} 个非音频文件已跳过）` : ''}`, 'success');
+            }
         } else if (skippedCount > 0) {
             notify('请选择音频文件（mp3/m4a/wav 等，单段不超过 40MB），不能上传图片或视频', 'warning');
         }
@@ -3855,6 +3868,11 @@
         if (!isVideo && !isImage) { notify('请上传图片或视频', 'error'); return; }
         if (isVideo && file.size > 120 * 1024 * 1024) { notify('视频请小于 120MB', 'error'); return; }
         if (file.size > 100 * 1024 * 1024) notify('文件超过 100MB，加载可能较慢', 'warning');
+
+        // 上传是异步的：锁定发起时的梦角和场景，途中切人也不能写进别人的数据。
+        const uploadCid = window._companionCid || 'default';
+        const targetMode = currentMode || 'study';
+        await ensureDataLoaded();
 
         notify('正在处理...', 'info');
         let mediaData = null;
@@ -3881,13 +3899,20 @@
             }
         }
         const bg = { id: generateId(), type: isVideo ? 'video' : 'image', data: mediaData, cloudKey, name: file.name, addedAt: Date.now() };
-        companionData.backgrounds[currentMode].push(bg);
-        await saveCompanionData();
-
-        // 立即切换背景（renderCompanionBackground 会处理 oss:// 引用）
-        renderCompanionBackground(bg);
-        closeSettingsPanel();
-        notify('背景已更换', 'success');
+        const currentCid = window._companionCid || 'default';
+        if (currentCid === uploadCid) {
+            if (!companionData.backgrounds[targetMode]) companionData.backgrounds[targetMode] = [];
+            companionData.backgrounds[targetMode].push(bg);
+            await saveCompanionData();
+            // 立即切换背景（renderCompanionBackground 会处理 oss:// 引用）
+            renderCompanionBackground(bg);
+            closeSettingsPanel();
+            notify('背景已更换', 'success');
+        } else {
+            // 已经切到别的梦角：写回上传开始时那位，不碰当前界面
+            await appendCompanionMediaForKey(uploadCid, 'backgrounds', targetMode, bg);
+            notify('背景已添加到原梦角', 'success');
+        }
         e.target.value = '';
     }
 

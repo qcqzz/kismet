@@ -69,6 +69,7 @@ function renderContactList() {
 }
 
 function openChat(contactId) {
+  var prevContactId = activeContactId;
   // 陪伴页是全屏覆盖层。陪伴中点其他梦角的通知/横幅时，如果只改 activeContactId，
   // 陪伴页还停在原来的梦角上面，后续回复会发错人；这里先正常结束当前陪伴，
   // 再进入通知指向的那位梦角。
@@ -104,6 +105,13 @@ function openChat(contactId) {
   // 切会话时先收掉上一位的「正在输入…」，否则上一条回复结束时
   // hideTyping 会把上一位的状态写进新会话的标题栏
   if (typeof hideTyping === 'function') hideTyping();
+
+  // 引用的是上一位梦角的消息。切到别的梦角后必须清掉，
+  // 否则下一条消息会把别人的引用一起带过去。
+  if (prevContactId && prevContactId !== contactId
+      && typeof hideReplyPreview === 'function') {
+    hideReplyPreview();
+  }
 
   // 更新聊天头部
   DOMElements.chatHeadName.textContent = contact.name;

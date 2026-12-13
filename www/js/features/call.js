@@ -178,10 +178,12 @@
       this.value = '';
       if (!f) return;
       if (typeof MAX_IMAGE_SIZE !== 'undefined' && f.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+      // 裁剪是异步的：锁定发起时的梦角，通话中途被其他梦角插话也不能写错背景。
+      var bgContact = theContact();
+      var bgCid = bgContact && bgContact.id;
       openCropper(f, 'chatbg', function (url) {
-        var c = theContact();
-        if (c) { c.callBgImage = url; saveData(); }
-        applyBg();
+        if (bgContact) { bgContact.callBgImage = url; saveData(); }
+        if (bgCid && S.contactId === bgCid) applyBg();
       });
     });
     document.addEventListener('click', function (e) {
