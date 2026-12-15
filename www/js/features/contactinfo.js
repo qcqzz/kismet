@@ -42,7 +42,7 @@ function renderContactInfo(sub) {
 
   if (_ciSub === 'settings') return renderCiSettings();
   if (_ciSub === 'bubble')   return renderCiBubbleCss();
-  if (_ciSub === 'avatarlib') return renderCiGallery('avatar');
+  if (_ciSub === 'avatarlib') return isGroupContact(c) ? renderCiGroupAvatar() : renderCiGallery('avatar');
   if (_ciSub === 'coverlib') return renderCiGallery('cover');
   if (_ciSub === 'history')  return renderCiHistory();
   if (_ciSub === 'calls')    return renderCiCalls();
@@ -60,8 +60,11 @@ function renderCiMain() {
   var msgs = messagesByContact[c.id] || [];
   var calls = callLogs[c.id] || [];
 
+  var group = isGroupContact(c);
   var mainRows = [
-    sRow({ ico: '<i class="fas fa-user-circle"></i>', label: '修改头像', sub: '上传图库 · 梦角会自己换', arrow: true, act: 'ci-avatarlib' }),
+    group
+      ? sRow({ ico: '<i class="fas fa-users"></i>', label: '修改群头像', sub: groupAvatarImage(c) ? '已自定义 · 由你手动控制' : '上传图片自定义群头像', arrow: true, act: 'ci-avatarlib' })
+      : sRow({ ico: '<i class="fas fa-user-circle"></i>', label: '修改头像', sub: '上传图库 · 梦角会自己换', arrow: true, act: 'ci-avatarlib' }),
     sRow({ ico: '<i class="fas fa-images"></i>', label: '朋友圈', sub: c.name + ' 分享过的瞬间', arrow: true, act: 'ci-moments' }),
     sRow({ ico: '<i class="fas fa-image-portrait"></i>', label: '修改朋友圈背景', sub: _mIdentityCoverHint(c), arrow: true, act: 'ci-coverlib' }),
     sRow({ ico: '<i class="fas fa-comment-dots"></i>', label: '修改聊天气泡', sub: bubbleModeLabel(), arrow: true, act: 'ci-bubble' }),
@@ -71,6 +74,11 @@ function renderCiMain() {
     sRow({ ico: '<i class="fas fa-palette"></i>', label: '修改聊天背景', sub: c.chatBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-chatbg' }),
     sRow({ ico: '<i class="fas fa-sliders-h"></i>', label: '聊天设置', sub: '昵称 · 字卡库 · 记录', arrow: true, act: 'ci-settings' })
   ];
+
+  // 群聊名称也放在主页面，和头像一样一眼可见；点群名本身同样可以改名。
+  if (group) {
+    mainRows.splice(1, 0, sRow({ ico: '<i class="fas fa-pen"></i>', label: '修改群聊名称', val: c.name, act: 'ci-rename' }));
+  }
 
   body.innerHTML = ciProfileHtml(c) + '<div class="ci-card">' + mainRows.join('') + '</div>';
 
@@ -89,7 +97,7 @@ function ciProfileHtml(c) {
     ? '<div class="ci-profile-sign"><span class="ci-sign-dot"></span>' + escapeHtml(c.signature) + '</div>'
     : '';
   return '<div class="ci-profile">' +
-      '<div class="ci-profile-avatar" data-act="' + (isGroupContact(c) ? 'none' : 'ci-avatarlib') + '">' + ava + '</div>' +
+      '<div class="ci-profile-avatar" data-act="ci-avatarlib">' + ava + '</div>' +
       '<div class="ci-profile-main">' +
         '<div class="ci-profile-name" data-act="ci-rename">' + escapeHtml(c.name) +
           '<span class="ci-profile-edit"><i class="fas fa-pen"></i></span>' +
@@ -157,6 +165,55 @@ function handleCiAct(act) {
     case 'ci-clear':   chatInfoAction('clear'); break;
     case 'ci-del':     chatInfoAction('del'); break;
   }
+}
+
+// ---------- 三级：群聊自定义头像（由用户手动上传 / 恢复默认，不随机自动换） ----------
+function renderCiGroupAvatar() {
+  var body = document.getElementById('contactinfo-body');
+  var c = getActiveContact();
+  if (!c) return;
+  var custom = groupAvatarImage(c);
+  setCiTitle('修改群头像');
+
+  body.innerHTML =
+    '<div class="ci-cur">' +
+      '<div class="ci-cur-box">' + avatarHtml(contactAvatar(c)) + '</div>' +
+      '<div class="ci-cur-txt"><div class="ci-cur-name">' + escapeHtml(c.name) + ' 的群头像</div>' +
+        '<div class="ci-cur-sub">' + (custom ? '已自定义 · 由你控制' : '默认群头像 · 还没有自定义') + '</div></div>' +
+    '</div>' +
+    '<div class="ci-gal">' +
+      '<button class="ci-gal-add" id="ci-group-ava-upload"><i class="fas fa-plus"></i><span>上传图片</span></button>' +
+      (custom ? '<button class="ci-gal-add" id="ci-group-ava-reset"><i class="fas fa-rotate-left"></i><span>恢复默认</span></button>' : '') +
+    '</div>' +
+    '<input type="file" id="ci-group-ava-input" accept="image/*" style="display:none;">' +
+    '<div class="set-note">群头像由你手动设置，不会随机或自动更换。上传后按 1:1 裁剪并立即生效；不设置则使用默认群头像。</div>';
+
+  var input = body.querySelector('#ci-group-ava-input');
+  body.querySelector('#ci-group-ava-upload').addEventListener('click', function () { input.click(); });
+  input.addEventListener('change', function () {
+    var file = Array.prototype.slice.call(input.files || []).filter(function (f) {
+      return f && f.type && f.type.indexOf('image') === 0;
+    })[0];
+    input.value = '';
+    if (!file) return;
+    openCropper(file, 'avatar', function (url) {
+      c.avatar = url;
+      saveData();
+      if (typeof renderContactList === 'function') renderContactList();
+      renderContactInfo('avatarlib');
+      toast('群头像已更新');
+    });
+  });
+  var resetBtn = body.querySelector('#ci-group-ava-reset');
+  if (resetBtn) resetBtn.addEventListener('click', function () {
+    confirmModal('恢复默认群头像', '将移除已上传的群头像，恢复默认群头像。', function () {
+      c.avatar = '';
+      saveData();
+      if (typeof renderContactList === 'function') renderContactList();
+      renderContactInfo('avatarlib');
+      toast('已恢复默认群头像');
+    }, { danger: true });
+  });
 }
 
 // ---------- 三级：头像图库 / 朋友圈背景图库 ----------

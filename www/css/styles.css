@@ -1454,8 +1454,9 @@ body.show-nav .empty-state { padding-bottom: 70px; }
   font-size: 11px; cursor: pointer; text-decoration: underline; padding: 0;
 }
 
-/* ============ 群聊：昵称行 / 成员头像格 / 拆红包 ============ */
-.contact-avatar.group-ava { padding: 3px; }
+/* ============ 群聊：昵称行 / 群头像 / 拆红包 ============ */
+/* 群头像由用户手动设置：自定义图或固定默认群头像，不再由成员头像拼格 */
+.contact-avatar.group-ava { padding: 0; }
 .ga-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; width: 100%; height: 100%; }
 .ga-grid span {
   display: flex; align-items: center; justify-content: center;

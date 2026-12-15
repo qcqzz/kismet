@@ -13,6 +13,18 @@ var DREAM_AVATAR_PLACEHOLDER = 'data:image/svg+xml,' +
   "%3Cpath d='M48 512v-72c0-74 84-120 208-120s208 46 208 120v72z' fill='%23c8c8c8'/%3E" +
   '%3C/svg%3E';
 
+// 群聊还没设置自定义头像时的默认头像：灰色多人剪影。
+// 不跟随成员头像自动变化，群头像始终由用户手动控制。
+var GROUP_AVATAR_PLACEHOLDER = 'data:image/svg+xml,' +
+  "%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='512' viewBox='0 0 512 512'%3E" +
+  "%3Ccircle cx='158' cy='196' r='58' fill='%23d0d0d0'/%3E" +
+  "%3Cpath d='M48 404c0-62 50-104 110-104s110 42 110 104z' fill='%23d0d0d0'/%3E" +
+  "%3Ccircle cx='354' cy='196' r='58' fill='%23d0d0d0'/%3E" +
+  "%3Cpath d='M244 404c0-62 50-104 110-104s110 42 110 104z' fill='%23d0d0d0'/%3E" +
+  "%3Ccircle cx='256' cy='152' r='78' fill='%23b8b8b8'/%3E" +
+  "%3Cpath d='M100 448c0-78 70-134 156-134s156 56 156 134z' fill='%23b8b8b8'/%3E" +
+  '%3C/svg%3E';
+
 // 默认设置（对齐 chat：功能 + 节奏 + 音效，去除真实语音相关）
 var DEFAULT_SETTINGS = {
   // —— 回复设置 · 消息交互（chat 的"功能"） ——

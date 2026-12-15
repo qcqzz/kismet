@@ -103,11 +103,20 @@ function applyGalleryImage(contact, kind, dataUrl) {
   saveData();
 }
 
+// 群聊自定义头像：只有用户手动上传的图片才算数，不走图库也不自动更换。
+// 存在 c.avatar 上，随联系人一起备份；空 / 非图片时回落到固定默认群头像。
+function groupAvatarImage(c) {
+  if (!isGroupContact(c)) return '';
+  return isImageSrc(c.avatar) ? c.avatar : '';
+}
+
 // 梦角头像只来自图库：图库里挑一张，图库空就是灰色占位图。
 // 所有要显示梦角头像的地方都必须走这里，不要直接读 c.avatar ——
 // c.avatar 只是"当前戴着库里哪张"的记号，可能为空、也可能是老存档里的 emoji。
+// 群聊头像直接由用户控制：设了自定义图就用它，否则固定默认群头像，不随机变化。
 function contactAvatar(c) {
-  if (!c || isGroupContact(c)) return DREAM_AVATAR_PLACEHOLDER;
+  if (!c) return DREAM_AVATAR_PLACEHOLDER;
+  if (isGroupContact(c)) return groupAvatarImage(c) || GROUP_AVATAR_PLACEHOLDER;
   var lib = galleryFor('avatar', c.id);
   if (!lib.length) return DREAM_AVATAR_PLACEHOLDER;
   // 当前记号还指着库里某张就用它，否则回落到第一张

@@ -52,14 +52,7 @@ function _nbAvatar(c) {
   if (!c) return '';
   var v = '';
   try {
-    if (isGroupContact(c)) {
-      // 群聊没有自己的头像，用第一位成员的头像顶上
-      var ids = getGroupMemberIds(c);
-      var m = ids.length && typeof memberById === 'function' ? memberById(ids[0]) : null;
-      v = m ? (contactAvatar(m) || '') : '';
-    } else {
-      v = contactAvatar(c) || '';
-    }
+    v = contactAvatar(c) || '';
   } catch (e) { return ''; }
   // 图库为空时是内联 SVG 占位图：原生解码器与通知图标都不吃 SVG，
   // 直接留空，让系统回退到 App 图标 / 品牌角标。

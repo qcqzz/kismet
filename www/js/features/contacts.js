@@ -1,12 +1,11 @@
 /* ============ 字卡传讯 · 梦角列表（仿微信会话列表，联系人统称"梦角"） ============ */
 
 function groupAvatarHtml(c) {
-  var ids = getGroupMemberIds(c);
-  var cells = ids.slice(0, 4).map(function (id) {
-    var m = memberById(id);
-    return '<span>' + avatarHtml(contactAvatar(m)) + '</span>';
-  }).join('');
-  return '<div class="contact-avatar group-ava"><div class="ga-grid">' + cells + '</div></div>';
+  // 群头像只由用户手动设置：自定义图优先，否则固定默认群头像；
+  // 不再拼接成员头像（成员头像自动更换时群头像不会跟着变）。
+  var custom = !!(typeof groupAvatarImage === 'function' && groupAvatarImage(c));
+  return '<div class="contact-avatar group-ava' + (custom ? ' has-custom' : '') + '">' +
+    avatarHtml(contactAvatar(c)) + '</div>';
 }
 
 function renderContactList() {
