@@ -73,6 +73,22 @@ function _cropperDownscale(file, dim, cb) {
   }, function () { cb(null); });
 }
 
+function _cropperSafeInsets() {
+  var probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;' +
+    'padding:var(--safe-top,0px) var(--safe-right,0px) var(--safe-bottom,0px) var(--safe-left,0px);';
+  document.body.appendChild(probe);
+  var cs = getComputedStyle(probe);
+  var out = {
+    top: parseFloat(cs.paddingTop) || 0,
+    right: parseFloat(cs.paddingRight) || 0,
+    bottom: parseFloat(cs.paddingBottom) || 0,
+    left: parseFloat(cs.paddingLeft) || 0
+  };
+  probe.remove();
+  return out;
+}
+
 function _openCropperUI(file, preset, kind, onDone) {
   var old = document.getElementById('cropper');
   if (old) old.remove();
@@ -84,9 +100,10 @@ function _openCropperUI(file, preset, kind, onDone) {
   img.src = url;
 
   function start() {
-    // 取景框：按预设比例，在可用空间里取尽量大的尺寸
-    var maxW = Math.min(window.innerWidth - 40, 460);
-    var maxH = Math.min(window.innerHeight - 260, 420);
+    // 取景框：按预设比例，在可用空间里取尽量大的尺寸（避开状态栏/刘海和底部手势条）
+    var ins = _cropperSafeInsets();
+    var maxW = Math.max(140, Math.min(window.innerWidth - 40 - ins.left - ins.right, 460));
+    var maxH = Math.max(140, Math.min(window.innerHeight - 260 - ins.top - ins.bottom, 420));
     var FW, FH;
     if (preset.ratio >= 1) { FW = maxW; FH = Math.round(FW / preset.ratio); }
     else { FH = maxH; FW = Math.round(FH * preset.ratio); }

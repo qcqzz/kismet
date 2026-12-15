@@ -13,7 +13,7 @@
     partnerHangupScheduled: false, rafId: null, minimized: false, contactId: null,
     incomingCid: null,   // 正在响铃的来电者（与正在通话的 contactId 分开）
     immersive: false, size: null, pos: null, pillPos: null,
-    dragOff: null, resizeInit: null, pillDragOff: null
+    dragOff: null, dragSafe: null, resizeInit: null, pillDragOff: null, pillSafe: null
   };
 
   var MY_NAME = '我';
@@ -23,6 +23,24 @@
     + '</svg>';
 
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  // 当前安全区（状态栏 / 刘海 / 手势条）。通过临时探针读取 CSS 变量，
+  // 兼容 Capacitor 内联的 --safe-area-inset-* 和浏览器里的 env()。
+  function safeInsets() {
+    var probe = document.createElement('div');
+    probe.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;pointer-events:none;' +
+      'padding:var(--safe-top,0px) var(--safe-right,0px) var(--safe-bottom,0px) var(--safe-left,0px);';
+    document.body.appendChild(probe);
+    var cs = getComputedStyle(probe);
+    var out = {
+      top: parseFloat(cs.paddingTop) || 0,
+      right: parseFloat(cs.paddingRight) || 0,
+      bottom: parseFloat(cs.paddingBottom) || 0,
+      left: parseFloat(cs.paddingLeft) || 0
+    };
+    probe.remove();
+    return out;
+  }
 
   function fmt(ms) {
     var s = Math.floor(ms / 1000), m = Math.floor(s / 60), h = Math.floor(m / 60);
@@ -158,9 +176,19 @@
       e.stopPropagation();
       var p = document.getElementById('call-size-presets');
       var r = document.getElementById('call-window').getBoundingClientRect();
-      p.style.left = Math.max(8, r.right - 150) + 'px';
-      p.style.top = (r.bottom + 6) + 'px';
+      var ins = safeInsets();
+      var wasOpen = p.classList.contains('open');
       p.classList.toggle('open');
+      if (!wasOpen) {
+        var pw = p.offsetWidth || 150, ph = p.offsetHeight || 150;
+        var left = Math.max(ins.left + 8, Math.min(r.right - 150, window.innerWidth - ins.right - pw - 8));
+        var top = r.bottom + 6;
+        if (top + ph > window.innerHeight - ins.bottom - 8) {
+          top = Math.max(ins.top + 8, r.top - ph - 6);
+        }
+        p.style.left = left + 'px';
+        p.style.top = top + 'px';
+      }
     });
     document.querySelectorAll('.call-size-btn').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -266,12 +294,14 @@
     }
     win.style.width = S.size.w + 'px';
     win.style.height = S.size.h + 'px';
+    var ins = safeInsets();
     if (S.pos) {
-      win.style.left = clamp(S.pos.x, 0, window.innerWidth - S.size.w) + 'px';
-      win.style.top = clamp(S.pos.y, 0, window.innerHeight - S.size.h) + 'px';
+      win.style.left = clamp(S.pos.x, ins.left, Math.max(ins.left, window.innerWidth - ins.right - S.size.w)) + 'px';
+      win.style.top = clamp(S.pos.y, ins.top, Math.max(ins.top, window.innerHeight - ins.bottom - S.size.h)) + 'px';
       win.style.right = 'auto'; win.style.bottom = 'auto';
     } else {
-      win.style.right = '16px'; win.style.top = '72px';
+      win.style.right = Math.max(16, ins.right + 8) + 'px';
+      win.style.top = Math.max(72, ins.top + 8) + 'px';
       win.style.left = 'auto'; win.style.bottom = 'auto';
     }
   }
@@ -279,8 +309,9 @@
     var pill = document.getElementById('call-mini-pill');
     if (!pill) return;
     if (S.pillPos) {
-      pill.style.left = clamp(S.pillPos.x, 0, window.innerWidth - (pill.offsetWidth || 180)) + 'px';
-      pill.style.top = clamp(S.pillPos.y, 0, window.innerHeight - (pill.offsetHeight || 50)) + 'px';
+      var ins = safeInsets();
+      pill.style.left = clamp(S.pillPos.x, ins.left, Math.max(ins.left, window.innerWidth - ins.right - (pill.offsetWidth || 180))) + 'px';
+      pill.style.top = clamp(S.pillPos.y, ins.top, Math.max(ins.top, window.innerHeight - ins.bottom - (pill.offsetHeight || 50))) + 'px';
       pill.style.right = 'auto'; pill.style.bottom = 'auto';
     }
   }
@@ -294,17 +325,20 @@
       if (e.target.closest('.call-top-btn')) return;
       head.setPointerCapture(e.pointerId);
       S.dragOff = { x: e.clientX, y: e.clientY };
+      S.dragSafe = safeInsets();
       head.style.cursor = 'grabbing';
     });
     head.addEventListener('pointermove', function (e) {
       if (!S.dragOff) return;
-      win.style.left = clamp(S.pos ? S.pos.x + (e.clientX - S.dragOff.x) : e.clientX - S.dragOff.x, 0, window.innerWidth - win.offsetWidth) + 'px';
-      win.style.top = clamp(S.pos ? S.pos.y + (e.clientY - S.dragOff.y) : e.clientY - S.dragOff.y, 0, window.innerHeight - win.offsetHeight) + 'px';
+      var ins = S.dragSafe || safeInsets();
+      win.style.left = clamp(S.pos ? S.pos.x + (e.clientX - S.dragOff.x) : e.clientX - S.dragOff.x, ins.left, Math.max(ins.left, window.innerWidth - ins.right - win.offsetWidth)) + 'px';
+      win.style.top = clamp(S.pos ? S.pos.y + (e.clientY - S.dragOff.y) : e.clientY - S.dragOff.y, ins.top, Math.max(ins.top, window.innerHeight - ins.bottom - win.offsetHeight)) + 'px';
       win.style.right = 'auto'; win.style.bottom = 'auto';
     });
     function end(e) {
       if (!S.dragOff) return;
       S.dragOff = null;
+      S.dragSafe = null;
       head.style.cursor = '';
       var r = win.getBoundingClientRect();
       S.pos = { x: r.left, y: r.top };
@@ -348,16 +382,19 @@
       pill.setPointerCapture(e.pointerId);
       var r = pill.getBoundingClientRect();
       S.pillDragOff = { x: e.clientX - r.left, y: e.clientY - r.top };
+      S.pillSafe = safeInsets();
     });
     pill.addEventListener('pointermove', function (e) {
       if (!S.pillDragOff) return;
-      pill.style.left = clamp(e.clientX - S.pillDragOff.x, 0, window.innerWidth - pill.offsetWidth) + 'px';
-      pill.style.top = clamp(e.clientY - S.pillDragOff.y, 0, window.innerHeight - pill.offsetHeight) + 'px';
+      var ins = S.pillSafe || safeInsets();
+      pill.style.left = clamp(e.clientX - S.pillDragOff.x, ins.left, Math.max(ins.left, window.innerWidth - ins.right - pill.offsetWidth)) + 'px';
+      pill.style.top = clamp(e.clientY - S.pillDragOff.y, ins.top, Math.max(ins.top, window.innerHeight - ins.bottom - pill.offsetHeight)) + 'px';
       pill.style.right = 'auto'; pill.style.bottom = 'auto';
     });
     function end() {
       if (!S.pillDragOff) return;
       S.pillDragOff = null;
+      S.pillSafe = null;
       var r = pill.getBoundingClientRect();
       S.pillPos = { x: r.left, y: r.top };
       Storage.set(KEY_PILL_POS, S.pillPos);
@@ -797,6 +834,12 @@
     restoreSession: restoreCallSession,
     clearSession: clearCallSession
   };
+
+  // 旋转屏幕 / 状态栏高度变化后，别让悬浮窗或迷你条停在安全区外
+  window.addEventListener('resize', function () {
+    if (!S.active) return;
+    if (S.minimized) positionPill(); else positionWindow();
+  });
 
   // 退到后台 / 页面被关闭前再写一次心跳，尽量把最后状态留在本地
   document.addEventListener('visibilitychange', function () {

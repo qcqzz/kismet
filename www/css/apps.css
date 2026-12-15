@@ -239,7 +239,9 @@ html[data-theme="dark"] .p2-ava { border-color: rgba(45, 42, 52, .95); }
 }
 .app-overlay.open { display: flex; }
 .app-sheet {
-  width: 100%; max-width: 520px; max-height: 88vh; overflow-y: auto;
+  width: 100%; max-width: 520px;
+  max-height: calc(var(--app-vv-height, 100vh) - var(--safe-top, 0px) - 12px);
+  overflow-y: auto;
   background: var(--card-bg); border-radius: 22px 22px 0 0;
   padding: 18px 18px calc(18px + var(--safe-bottom));
   animation: appSheetIn .22s ease;
@@ -248,7 +250,10 @@ html[data-theme="dark"] .p2-ava { border-color: rgba(45, 42, 52, .95); }
 @keyframes appSheetIn { from { transform: translateY(24px); opacity: .4; } to { transform: none; opacity: 1; } }
 @media (min-width: 640px) {
   .app-overlay { align-items: center; }
-  .app-sheet { border-radius: 22px; }
+  .app-sheet {
+    border-radius: 22px;
+    max-height: calc(var(--app-vv-height, 100vh) - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 16px);
+  }
 }
 
 /* ── 日历（两个模块共用） ── */

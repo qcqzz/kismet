@@ -267,7 +267,7 @@
             '.gs-av{display:inline-block;border-radius:50%;overflow:hidden;flex:none;background:var(--line);vertical-align:middle;}',
             '.gs-av img{width:100%;height:100%;object-fit:cover;display:block;}',
             // ── 对局 ──
-            '.gs-screen{height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;padding:4px 12px 12px;background:linear-gradient(180deg,var(--gs-bg1,#ffffff) 0%,var(--gs-bg2,#f5f5f2) 100%);overflow-y:auto;overflow-x:hidden;}',
+            '.gs-screen{height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;padding:calc(4px + var(--safe-top)) calc(12px + var(--safe-right)) calc(12px + var(--safe-bottom)) calc(12px + var(--safe-left));background:linear-gradient(180deg,var(--gs-bg1,#ffffff) 0%,var(--gs-bg2,#f5f5f2) 100%);overflow-y:auto;overflow-x:hidden;}',
             '.gs-topbar{display:flex;align-items:center;gap:8px;padding:6px 0 8px;flex-shrink:0;}',
             '.gs-topbar>.gs-title{flex:1;text-align:center;font-weight:700;color:var(--gs-txt,#33343b);font-size:15px;}',
             '.gs-ibtn{border:none;background:rgba(var(--ac-rgb,111,126,196),.10);color:var(--ac,#6f7ec4);width:30px;height:30px;border-radius:50%;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;}',

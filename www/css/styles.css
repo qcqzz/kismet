@@ -803,7 +803,7 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
   background: var(--card-bg); border-radius: 12px 12px 0 0;
   padding: 8px 12px calc(12px + var(--safe-bottom));
   animation: sheetUp 0.22s ease;
-  max-height: calc(var(--app-vv-height, 100vh) - 24px);
+  max-height: calc(var(--app-vv-height, 100vh) - var(--safe-top, 0px) - 24px);
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
@@ -828,13 +828,14 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
   height: var(--app-vv-height, 100%);
   background: rgba(0,0,0,0.4); z-index: 100;
   display: flex; align-items: flex-start; justify-content: center;
-  padding: 12px 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: calc(12px + var(--safe-top)) 0 calc(12px + var(--safe-bottom));
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
 }
 .modal-box {
   width: 82%; max-width: 340px; background: var(--card-bg);
   border-radius: 12px; padding: 20px; animation: popIn 0.2s ease;
   margin: auto 0;   /* 空间够时垂直居中，内容超高时可以滚 */
-  max-height: calc(var(--app-vv-height, 100vh) - 24px);
+  max-height: calc(var(--app-vv-height, 100vh) - 24px - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
 }
 .modal-box.shake { animation: mShake 0.32s ease; }
@@ -1044,10 +1045,11 @@ body.show-nav .empty-state { padding-bottom: 70px; }
 }
 
 /* ============ 图片裁剪器（见 cropper.js） ============ */
-.cropper-mask { align-items: center; }
+.cropper-mask { align-items: flex-start; }
 .cropper {
   width: 100%; max-width: 480px; background: var(--secondary-bg);
   border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 12px;
+  margin: auto 0;
 }
 .cropper-t { font-size: 13px; color: var(--text-secondary); text-align: center; }
 .cropper-stage {
@@ -1938,6 +1940,7 @@ html[data-theme="dark"] {
   left: 0;
   width: 100%;
   height: 100%;
+  padding: calc(10px + var(--safe-top)) 10px calc(10px + var(--safe-bottom));
   background-color: rgba(0, 0, 0, 0.6);
   z-index: 2000;
   align-items: center;
@@ -1954,7 +1957,7 @@ html[data-theme="dark"] {
   padding: 24px 24px 0;
   width: 90%;
   max-width: 400px;
-  max-height: 80vh;
+  max-height: calc(80vh - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
   border: 1px solid var(--surface-border);
   box-shadow: 0 18px 55px rgba(0, 0, 0, 0.24), 0 2px 10px rgba(0, 0, 0, 0.10);
@@ -2753,6 +2756,7 @@ html[data-theme="dark"] {
 #call-incoming-overlay {
     position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 99990;
     display: none; align-items: center; justify-content: center;
+    padding: calc(var(--safe-top, 0px) + 12px) 12px calc(var(--safe-bottom, 0px) + 12px);
     background: rgba(0, 0, 0, .62);
     backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
 }
@@ -3244,7 +3248,7 @@ body[data-theme="mono"] .notify-banner { background: rgba(32, 32, 34, .97); bord
   position: fixed; inset: 0; z-index: 100000;
   background: rgba(0,0,0,0.55);
   display: flex; align-items: center; justify-content: center;
-  padding: 24px; animation: cFi 0.2s ease;
+  padding: calc(24px + var(--safe-top, 0px)) 24px calc(24px + var(--safe-bottom, 0px)); animation: cFi 0.2s ease;
 }
 .retention-box {
   width: 84%; max-width: 340px;
