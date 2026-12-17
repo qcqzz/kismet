@@ -258,6 +258,18 @@
     return S.incomingCid ? (memberById(S.incomingCid) || null) : null;
   }
 
+  // 来电铃声：按梦角播放自定义音频或默认合成铃声
+  function startIncomingRing(cid) {
+    try {
+      if (window.Ringtone && typeof window.Ringtone.startIncoming === 'function') window.Ringtone.startIncoming(cid);
+    } catch (e) {}
+  }
+  function stopIncomingRing() {
+    try {
+      if (window.Ringtone && typeof window.Ringtone.stopIncoming === 'function') window.Ringtone.stopIncoming();
+    } catch (e) {}
+  }
+
   // 挽留概率：每次触发时在 10%~40% 之间随机（写死，不提供设置项）
   function retainChance() {
     return (10 + Math.random() * 30) / 100;
@@ -454,6 +466,7 @@
     S.active = false;
     S.startTime = null;
     S.incomingCid = null;
+    stopIncomingRing();
     if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
     [S.connectingTimer, S.incomingTimer, S.partnerHangupTimer].forEach(function (t) { if (t) clearTimeout(t); });
     S.connectingTimer = S.incomingTimer = S.partnerHangupTimer = null;
@@ -558,6 +571,7 @@
     if (ov) ov.classList.remove('visible');
     if (S.incomingTimer) { clearTimeout(S.incomingTimer); S.incomingTimer = null; }
     S.incomingCid = null;
+    stopIncomingRing();
   }
 
   function rejectIncoming() {
@@ -667,6 +681,7 @@
     fillNm('call-inc-name', c);
     applyIncomingBg(c);
     ov.classList.add('visible');
+    startIncomingRing(c.id);
     if (S.incomingTimer) clearTimeout(S.incomingTimer);
 
     var autoRejectChance = 0.30;

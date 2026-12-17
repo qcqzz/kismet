@@ -170,3 +170,216 @@ function previewSound(category, presetOverride, customUrlOverride) {
   }[category]] = savedCustom;
 }
 window.previewSound = previewSound;
+
+/* ============ 来电铃声：自定义音频（IndexedDB）或内置合成铃声 ============ */
+/* 自定义铃声按梦角保存在 contact.callRingtone = { audioId, name, ts }；
+   音频本体放 AudioStore（kismet_audio / tracks），随自动备份一起导出恢复。
+   来电响铃与设置页试听各用独立播放器，互不打断；接通/拒接/超时由 call.js 调 stopIncoming()。 */
+var Ringtone = (function () {
+  var incoming = null;
+  var preview = null;
+  var seq = 0;
+
+  function _safeCloseCtx(ctx) {
+    if (!ctx) return;
+    try {
+      var p = ctx.close();
+      if (p && typeof p.catch === 'function') p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function _cleanup(state) {
+    if (!state) return;
+    state.stopped = true;
+    if (state.timer) {
+      clearInterval(state.timer);
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    if (state.audio) {
+      var a = state.audio;
+      state.audio = null;
+      try { a.onended = null; a.onerror = null; a.pause(); a.currentTime = 0; } catch (e) {}
+    }
+    if (state.url) {
+      try { URL.revokeObjectURL(state.url); } catch (e) {}
+      state.url = null;
+    }
+    if (state.ctx) {
+      _safeCloseCtx(state.ctx);
+      state.ctx = null;
+    }
+  }
+
+  // 内置默认铃声：两遍柔和的“叮咚”双音，循环播放
+  function _defaultCycle(state) {
+    if (!state || state.stopped) return;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!state.ctx) {
+        state.ctx = new AC();
+      }
+      var ctx = state.ctx;
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        try {
+          var rp = ctx.resume();
+          if (rp && typeof rp.catch === 'function') rp.catch(function () {});
+        } catch (e) {}
+      }
+      var t0 = ctx.currentTime + 0.03;
+      var notes = [[0, 880], [0.22, 659.25], [0.66, 880], [0.88, 659.25]];
+      notes.forEach(function (n) {
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(n[1], t0 + n[0]);
+        gain.gain.setValueAtTime(0.0001, t0 + n[0]);
+        gain.gain.exponentialRampToValueAtTime(0.22, t0 + n[0] + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + n[0] + 0.38);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t0 + n[0]);
+        osc.stop(t0 + n[0] + 0.42);
+      });
+    } catch (e) {}
+  }
+
+  function _startDefault(state, loop, isPreview) {
+    _defaultCycle(state);
+    if (loop) {
+      state.timer = setInterval(function () { _defaultCycle(state); }, 2400);
+    } else {
+      state.timer = setTimeout(function () {
+        if (isPreview && preview === state) {
+          _cleanup(state);
+          preview = null;
+        }
+      }, 3000);
+    }
+  }
+
+  function _playCustom(state, blob, loop, onFail) {
+    var url, audio;
+    try {
+      url = URL.createObjectURL(blob);
+      audio = new Audio(url);
+    } catch (e) {
+      if (onFail) onFail();
+      return;
+    }
+    state.url = url;
+    state.audio = audio;
+    audio.loop = !!loop;
+    audio.volume = 0.7;
+
+    var failed = false;
+    function fail() {
+      if (failed) return;
+      failed = true;
+      if (state.stopped || state.audio !== audio) return;
+      try { audio.pause(); } catch (e) {}
+      state.audio = null;
+      if (state.url) {
+        try { URL.revokeObjectURL(state.url); } catch (e) {}
+        state.url = null;
+      }
+      if (onFail) onFail();
+    }
+
+    if (!loop) {
+      audio.addEventListener('ended', function () {
+        if (preview === state) {
+          _cleanup(state);
+          preview = null;
+        }
+      });
+    }
+    audio.addEventListener('error', fail);
+
+    try {
+      var p = audio.play();
+      if (p && typeof p.catch === 'function') p.catch(fail);
+    } catch (e) {
+      fail();
+    }
+  }
+
+  function _ringtoneOf(cid) {
+    var c = (cid && typeof memberById === 'function') ? memberById(cid) : null;
+    return (c && c.callRingtone && c.callRingtone.audioId) ? c.callRingtone : null;
+  }
+
+  function startIncoming(cid) {
+    stopIncoming();
+    stopPreview();
+    var state = { cid: cid || null, audio: null, url: null, ctx: null, timer: null, stopped: false, seq: ++seq };
+    incoming = state;
+    // 来电铃声优先，先停掉还在响的消息音效
+    try { if (typeof stopCurrentSound === 'function') stopCurrentSound(); } catch (e) {}
+    var rt = _ringtoneOf(cid);
+    if (rt && typeof AudioStore !== 'undefined' && AudioStore.get) {
+      AudioStore.get(rt.audioId).then(function (blob) {
+        if (incoming !== state || state.stopped) return;
+        if (!blob) { _startDefault(state, true, false); return; }
+        _playCustom(state, blob, true, function () {
+          if (incoming !== state || state.stopped) return;
+          _startDefault(state, true, false);
+        });
+      }).catch(function () {
+        if (incoming !== state || state.stopped) return;
+        _startDefault(state, true, false);
+      });
+    } else {
+      _startDefault(state, true, false);
+    }
+  }
+
+  function stopIncoming() {
+    if (incoming) {
+      _cleanup(incoming);
+      incoming = null;
+    }
+  }
+
+  function previewRingtone(cid) {
+    stopPreview();
+    var state = { cid: cid || null, audio: null, url: null, ctx: null, timer: null, stopped: false, seq: ++seq };
+    preview = state;
+    var rt = _ringtoneOf(cid);
+    if (rt && typeof AudioStore !== 'undefined' && AudioStore.get) {
+      AudioStore.get(rt.audioId).then(function (blob) {
+        if (preview !== state || state.stopped) return;
+        if (!blob) {
+          if (typeof toast === 'function') toast('铃声文件已丢失，播放默认铃声');
+          _startDefault(state, false, true);
+          return;
+        }
+        _playCustom(state, blob, false, function () {
+          if (preview !== state || state.stopped) return;
+          _startDefault(state, false, true);
+        });
+      }).catch(function () {
+        if (preview !== state || state.stopped) return;
+        _startDefault(state, false, true);
+      });
+    } else {
+      _startDefault(state, false, true);
+    }
+  }
+
+  function stopPreview() {
+    if (preview) {
+      _cleanup(preview);
+      preview = null;
+    }
+  }
+
+  return {
+    startIncoming: startIncoming,
+    stopIncoming: stopIncoming,
+    preview: previewRingtone,
+    stopPreview: stopPreview
+  };
+})();
+window.Ringtone = Ringtone;

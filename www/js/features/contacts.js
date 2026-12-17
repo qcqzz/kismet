@@ -307,7 +307,7 @@ function chatInfoAction(act) {
         : '将删除「' + contact.name + '」、其全部聊天记录与专属字卡库，确定吗？',
       function () {
         contacts = contacts.filter(function (c) { return c.id !== contact.id; });
-        purgeContactData(contact.id);
+        purgeContactData(contact.id, contact);
         saveData();
         activeContactId = null;
         showView('contacts');
@@ -321,8 +321,14 @@ function chatInfoAction(act) {
 
 // 删除梦角 / 解散群聊时，清掉所有按会话 id 存的旁路数据。
 // 单独抽出来，方便「清空全部联系人」这类场景复用同一套清理规则。
-function purgeContactData(contactId) {
+function purgeContactData(contactId, contactObj) {
   if (!contactId) return;
+  // 自定义来电铃声存在音频库里，删除梦角时一并回收
+  var rtContact = contactObj || (Array.isArray(contacts) ? contacts.filter(function (x) { return x && x.id === contactId; })[0] : null);
+  if (rtContact && rtContact.callRingtone && rtContact.callRingtone.audioId &&
+      typeof AudioStore !== 'undefined' && AudioStore.del) {
+    try { AudioStore.del(rtContact.callRingtone.audioId); } catch (e) {}
+  }
   delete messagesByContact[contactId];
   if (typeof dropMessageArchive === 'function') dropMessageArchive(contactId);
   delete contactReplyPools[contactId];

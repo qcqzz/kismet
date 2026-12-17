@@ -3,8 +3,9 @@
    → 图标行列表（图标 + 标题 + 宽字距副标题 + 箭头）
    聊天设置单独一栏，展开为三级页存放原 ⋯ ActionSheet 的全部操作            */
 
-var _ciSub = null;        // null=主列表 / 'settings' / 'history' / 'calls' / 'chatbg' / 'callbg'
+var _ciSub = null;        // null=主列表 / 'settings' / 'history' / 'calls' / 'chatbg' / 'callbg' / 'ringtone'
 var _ciQuery = '';        // 历史聊天页的搜索词
+var RINGTONE_MAX_SIZE = 10 * 1024 * 1024;
 
 // ---------- 入口 ----------
 function openContactInfo() {
@@ -31,6 +32,9 @@ function renderContactInfo(sub) {
   if (sub !== undefined) _ciSub = sub || null;
   var body = document.getElementById('contactinfo-body');
   if (!body) return;
+  if (typeof Ringtone !== 'undefined' && Ringtone.stopPreview) {
+    try { Ringtone.stopPreview(); } catch (e) {}
+  }
 
   var c = getActiveContact();
   if (!c) {
@@ -48,6 +52,7 @@ function renderContactInfo(sub) {
   if (_ciSub === 'calls')    return renderCiCalls();
   if (_ciSub === 'chatbg')   return renderCiBg('chat');
   if (_ciSub === 'callbg')   return renderCiBg('call');
+  if (_ciSub === 'ringtone') return renderCiRingtone();
   renderCiMain();
 }
 
@@ -61,6 +66,7 @@ function renderCiMain() {
   var calls = callLogs[c.id] || [];
 
   var group = isGroupContact(c);
+  var ringtone = c.callRingtone && c.callRingtone.audioId ? c.callRingtone : null;
   var mainRows = [
     group
       ? sRow({ ico: '<i class="fas fa-users"></i>', label: '修改群头像', sub: groupAvatarImage(c) ? '已自定义 · 由你手动控制' : '上传图片自定义群头像', arrow: true, act: 'ci-avatarlib' })
@@ -71,6 +77,7 @@ function renderCiMain() {
     sRow({ ico: '<i class="fas fa-clock-rotate-left"></i>', label: '历史聊天', sub: msgs.length + ' 条记录 · 可搜索', arrow: true, act: 'ci-history' }),
     sRow({ ico: '<i class="fas fa-phone"></i>', label: '历史通话', sub: calls.length ? calls.length + ' 条记录' : '暂无通话记录', arrow: true, act: 'ci-calls' }),
     sRow({ ico: '<i class="fas fa-image"></i>', label: '修改通话背景', sub: c.callBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-callbg' }),
+    group ? '' : sRow({ ico: '<i class="fas fa-music"></i>', label: '视频来电铃声', sub: ringtone ? '已自定义 · ' + (ringtone.name || '自定义音频') : '默认铃声 · 点击自定义', arrow: true, act: 'ci-ringtone' }),
     sRow({ ico: '<i class="fas fa-palette"></i>', label: '修改聊天背景', sub: c.chatBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-chatbg' }),
     sRow({ ico: '<i class="fas fa-sliders-h"></i>', label: '聊天设置', sub: '昵称 · 字卡库 · 记录', arrow: true, act: 'ci-settings' })
   ];
@@ -156,6 +163,7 @@ function handleCiAct(act) {
     case 'ci-calls':     renderContactInfo('calls'); break;
     case 'ci-chatbg':    renderContactInfo('chatbg'); break;
     case 'ci-callbg':    renderContactInfo('callbg'); break;
+    case 'ci-ringtone':  renderContactInfo('ringtone'); break;
     // 以下沿用原 ⋯ 弹层的动作
     case 'ci-members': chatInfoAction('members'); break;
     case 'ci-rename':  chatInfoAction('rename'); break;
@@ -584,6 +592,101 @@ function renderCiBg(kind) {
     if (isChat && typeof applyChatBackground === 'function') applyChatBackground(c.id);
     renderContactInfo(kind);
     toast('已清除背景');
+  });
+}
+
+// ---------- 三级：视频来电铃声（每个梦角独立，上传音频或恢复默认） ----------
+function ciIsAudioFile(file) {
+  if (!file) return false;
+  if (file.type && file.type.indexOf('audio/') === 0) return true;
+  return /\.(mp3|m4a|aac|wav|ogg|oga|flac|amr|opus|webm)$/i.test(file.name || '');
+}
+
+function renderCiRingtone() {
+  var body = document.getElementById('contactinfo-body');
+  var c = getActiveContact();
+  if (!c) return;
+  setCiTitle('视频来电铃声');
+
+  var rt = c.callRingtone && c.callRingtone.audioId ? c.callRingtone : null;
+  var custom = !!rt;
+
+  body.innerHTML =
+    '<div class="ci-cur">' +
+      '<div class="ci-cur-box" style="color:var(--accent-color,#e0698a);">' +
+        '<i class="fas fa-' + (custom ? 'music' : 'bell') + '"></i></div>' +
+      '<div class="ci-cur-txt"><div class="ci-cur-name">' + escapeHtml(c.name) + ' 的来电铃声</div>' +
+        '<div class="ci-cur-sub">' + (custom
+          ? '已自定义 · ' + escapeHtml(rt.name || '自定义音频')
+          : '默认铃声 · 还没有自定义') + '</div></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">' +
+      '<button class="row-btn" id="ci-ring-preview" style="flex:1 1 96px;display:inline-flex;align-items:center;justify-content:center;gap:6px;">' +
+        '<i class="fas fa-play"></i> 试听</button>' +
+      '<button class="row-btn" id="ci-ring-upload" style="flex:1 1 96px;display:inline-flex;align-items:center;justify-content:center;gap:6px;">' +
+        '<i class="fas fa-upload"></i> ' + (custom ? '更换音频' : '上传音频') + '</button>' +
+      (custom
+        ? '<button class="row-btn" id="ci-ring-reset" style="flex:1 1 96px;display:inline-flex;align-items:center;justify-content:center;gap:6px;">' +
+            '<i class="fas fa-rotate-left"></i> 恢复默认</button>'
+        : '') +
+    '</div>' +
+    '<input type="file" id="ci-ring-input" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac,.amr,.opus" style="display:none;">' +
+    '<div class="set-note">来电时循环播放这段音频，只对「' + escapeHtml(c.name) + '」生效，其他梦角互不影响。' +
+      '支持 mp3 / m4a / wav / ogg 等常见音频，大小不超过 10MB；不上传则使用默认铃声。</div>';
+
+  var input = body.querySelector('#ci-ring-input');
+  var upload = body.querySelector('#ci-ring-upload');
+  if (upload && input) upload.addEventListener('click', function () { input.click(); });
+
+  var previewBtn = body.querySelector('#ci-ring-preview');
+  if (previewBtn) previewBtn.addEventListener('click', function () {
+    if (typeof Ringtone === 'undefined' || !Ringtone.preview) { toast('当前环境不支持播放'); return; }
+    Ringtone.preview(c.id);
+  });
+
+  if (input) input.addEventListener('change', function () {
+    var file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (!ciIsAudioFile(file)) { toast('请选择音频文件'); return; }
+    if (file.size > RINGTONE_MAX_SIZE) { toast('铃声请小于 10MB'); return; }
+    if (typeof AudioStore === 'undefined' || !AudioStore.put) { toast('当前环境不支持保存音频'); return; }
+    var cid = c.id;
+    var audioId = 'ring_' + newId();
+    toast('正在保存铃声…');
+    AudioStore.put(audioId, file).then(function () {
+      var target = (typeof memberById === 'function' ? memberById(cid) : null) || c;
+      if (!target) {
+        try { AudioStore.del(audioId); } catch (e) {}
+        return;
+      }
+      var old = target.callRingtone && target.callRingtone.audioId;
+      target.callRingtone = { audioId: audioId, name: file.name || '自定义音频', ts: Date.now() };
+      saveData();
+      if (old && old !== audioId && typeof AudioStore !== 'undefined' && AudioStore.del) {
+        try { AudioStore.del(old); } catch (e) {}
+      }
+      if (_ciSub === 'ringtone' && getActiveContact() && getActiveContact().id === cid) {
+        renderContactInfo('ringtone');
+      }
+      toast('已设为 ' + (target.name || '梦角') + ' 的来电铃声');
+    }).catch(function (e) {
+      toast('上传失败：' + ((e && e.message) || '请重试'));
+    });
+  });
+
+  var resetBtn = body.querySelector('#ci-ring-reset');
+  if (resetBtn) resetBtn.addEventListener('click', function () {
+    confirmModal('恢复默认铃声', '将移除「' + c.name + '」的自定义铃声，来电改用默认铃声。', function () {
+      var old = c.callRingtone && c.callRingtone.audioId;
+      delete c.callRingtone;
+      saveData();
+      if (old && typeof AudioStore !== 'undefined' && AudioStore.del) {
+        try { AudioStore.del(old); } catch (e) {}
+      }
+      if (_ciSub === 'ringtone') renderContactInfo('ringtone');
+      toast('已恢复默认铃声');
+    }, { danger: true });
   });
 }
 
