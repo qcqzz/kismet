@@ -87,8 +87,7 @@ public class ForegroundService extends Service {
     public void onCreate() {
         super.onCreate();
         if (isUserStopped(this)) {
-            sRunning = false;
-            stopSelf();
+            stopBecauseUserStopped();
             return;
         }
         sRunning = true;
@@ -100,39 +99,62 @@ public class ForegroundService extends Service {
         startWakelockRenewLoop();
     }
 
+    /**
+     * 用户已关闭保活，但服务仍被 startForegroundService() 拉起（例如通知更新 / 自愈竞态）：
+     * 必须先满足前台服务契约（5 秒内 startForeground），否则系统会抛
+     * ForegroundServiceDidNotStartInTimeException 直接把进程杀掉；随后立刻撤掉通知并停止。
+     */
+    private void stopBecauseUserStopped() {
+        sRunning = false;
+        try {
+            createNotificationChannel();
+            Notification notification = buildForegroundNotification("𝓚𝓲𝓼𝓶𝓮𝓽", contentPendingIntent());
+            startForegroundCompat(notification);
+        } catch (Throwable ignored) {}
+        try {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+        } catch (Throwable ignored) {}
+        stopSelf();
+    }
+
+    private PendingIntent contentPendingIntent() {
+        Intent notificationIntent = new Intent(this, MainActivity.class);
+        notificationIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(
+                this, 0, notificationIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (isUserStopped(this)) {
-            sRunning = false;
-            stopSelf();
+            // 同样先满足 startForegroundService() 的 5 秒前台契约再退出，
+            // 覆盖"onCreate 之后、onStartCommand 之前用户刚好点了关闭"的竞态。
+            stopBecauseUserStopped();
             return START_NOT_STICKY;
         }
         if (wakeLock == null || !wakeLock.isHeld()) {
             acquireWakeLock();
         }
-        // 前台服务被重新拉起时，确保周期兜底任务也在。
+        // 前台服务被重新拉起时，确保两条保活链都在。
         try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
+        try { KeepAliveReceiver.scheduleNext(this); } catch (Exception e) {}
 
-        if (intent != null && "UPDATE_NOTIFICATION".equals(intent.getAction())) {
-            String name = intent.getStringExtra("label");
-            updateNotification(name);
-            return START_STICKY;
-        }
-
+        // 普通启动与 UPDATE_NOTIFICATION 统一走同一条路径：先更新 label，
+        // 再构建通知并调用 startForeground()。之前 UPDATE_NOTIFICATION 提前 return，
+        // 若服务不在运行而由 startForegroundService() 拉起，5 秒内没有 startForeground()
+        // 会被系统直接判异常杀掉，保活链也随之断开。
         if (intent != null && intent.hasExtra("label")) {
-            label = intent.getStringExtra("label");
-            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit().putString(KEY_LABEL, label).apply();
+            String newLabel = intent.getStringExtra("label");
+            if (newLabel != null && !newLabel.isEmpty()) {
+                label = newLabel;
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putString(KEY_LABEL, label).apply();
+            }
         }
-
-        Intent notificationIntent = new Intent(this, MainActivity.class);
-        notificationIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                this, 0, notificationIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Notification notification = buildForegroundNotification(
-                label == null || label.isEmpty() ? "𝓚𝓲𝓼𝓶𝓮𝓽" : label, pendingIntent);
+                label == null || label.isEmpty() ? "𝓚𝓲𝓼𝓶𝓮𝓽" : label, contentPendingIntent());
 
         // Android 14+ 的 specialUse 类型在个别厂商/系统构建上解析或校验权限时可能抛异常；
         // 不捕获会从 onStartCommand 冒出导致进程闪退。失败时降级为普通 START_STICKY，
@@ -143,9 +165,6 @@ public class ForegroundService extends Service {
             Log.w("ForegroundService", "提升前台失败(忽略，交由闹钟兜底): " + t.getMessage());
         }
 
-        // 服务每次起来都把两条保活链补齐：JobScheduler 周期任务 + 已持久化的消息排期。
-        // 放在 startForeground 之后，避免在 5 秒前台窗口里做重活。
-        try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
         // 进程冷启动时按持久化排期重建一次（关机 / Doze 期间错过的事件会错开补弹）；
         // 之后服务被定时唤醒只续"最近一条"，避免把过期事件反复推回同一分钟。
         try {
@@ -219,14 +238,7 @@ public class ForegroundService extends Service {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit().putString(KEY_LABEL, label).apply();
 
-        Intent notificationIntent = new Intent(this, MainActivity.class);
-        notificationIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                this, 0, notificationIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        Notification notification = buildForegroundNotification(label, pendingIntent);
-
+        Notification notification = buildForegroundNotification(label, contentPendingIntent());
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) {
             manager.notify(NOTIFICATION_ID, notification);

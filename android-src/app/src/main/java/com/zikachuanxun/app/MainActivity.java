@@ -28,6 +28,9 @@ public class MainActivity extends BridgeActivity {
     // 用 static 保存：冷启动时页面还没加载完，JS 起来后通过插件方法主动取走。
     private static volatile String launchNotifyCid;
     private static volatile String launchNotifyKind;
+    // 每次收到新的通知跳转目标就递增；旧的 15 秒清理任务只清自己那一代，
+    // 避免把刚点开的另一条通知的目标提前清掉。
+    private static volatile int launchSeq = 0;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -41,8 +44,11 @@ public class MainActivity extends BridgeActivity {
 
         // 冷启动时把两条独立自愈链补齐：JobScheduler 周期任务 + AlarmManager 定时唤醒；
         // 并按持久化排期重建消息通知（进程被杀/重启后即使 JS 还没加载，闹钟也已就位）。
-        try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
-        try { KeepAliveReceiver.scheduleNext(this); } catch (Exception e) {}
+        // 用户主动关掉保活后，不能借冷启动把保活链重新挂上；消息通知排期仍然恢复。
+        if (!ForegroundService.isUserStopped(this)) {
+            try { KeepAliveJobService.schedule(this); } catch (Exception e) {}
+            try { KeepAliveReceiver.scheduleNext(this); } catch (Exception e) {}
+        }
         try { MessageAlarmReceiver.rearm(this); } catch (Exception e) {}
 
         // 覆盖 WebChromeClient，自己处理 WebView 的麦克风权限请求。
@@ -115,12 +121,15 @@ public class MainActivity extends BridgeActivity {
         // 个别厂商或深度后台限制前台服务启动时，后台保活会退化为由 KeepAliveReceiver 的
         // 定时唤醒兜底，绝不因启动失败拖垮整个 App。
         try {
-            if (ForegroundService.isUserStopped(this)) return;
-            Intent serviceIntent = new Intent(this, ForegroundService.class);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent);
-            } else {
-                startService(serviceIntent);
+            // 注意：不能在这里 return。用户关掉保活后仍然要处理通知点击跳转
+            // （之前直接 return 会跳出整个 onCreate，导致点通知打不开对应会话）。
+            if (!ForegroundService.isUserStopped(this)) {
+                Intent serviceIntent = new Intent(this, ForegroundService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent);
+                } else {
+                    startService(serviceIntent);
+                }
             }
         } catch (Exception e) {
             android.util.Log.w("MainActivity", "启动前台服务受限: " + e.getMessage());
@@ -128,7 +137,6 @@ public class MainActivity extends BridgeActivity {
 
         // 冷启动来自通知点击：等页面脚本加载完再跳到对应会话。
         handleNotifyIntent(getIntent());
-        clearLaunchTargetLater();
     }
 
     @Override
@@ -136,7 +144,6 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleNotifyIntent(intent);
-        clearLaunchTargetLater();
     }
 
     /** 读取通知点击带的会话 id / 类型，暂存后转交给页面。 */
@@ -152,7 +159,9 @@ public class MainActivity extends BridgeActivity {
         intent.removeExtra(NotificationPlugin.EXTRA_KIND);
         launchNotifyCid = hasCid ? cid : "";
         launchNotifyKind = hasKind ? kind : "";
+        final int seq = ++launchSeq;
         pushNotifyDeepLink();
+        clearLaunchTargetLater(seq);
     }
 
     /** 页面加载完后主动取走冷启动的通知跳转目标（取一次即清空）。 */
@@ -185,10 +194,11 @@ public class MainActivity extends BridgeActivity {
     }
 
     /** 目标已被页面取走 / 已执行后，清掉静态暂存，避免 Activity 重建时重复跳转。 */
-    private void clearLaunchTargetLater() {
+    private void clearLaunchTargetLater(final int seq) {
         try {
             new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
                 @Override public void run() {
+                    if (seq != launchSeq) return;
                     launchNotifyCid = null;
                     launchNotifyKind = null;
                 }

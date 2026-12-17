@@ -63,6 +63,7 @@ public class ForegroundPlugin extends Plugin {
         // 先落"主动关闭"标记，再停服务：否则 onDestroy 里的自愈逻辑会
         // 立刻把服务重新拉起来，用户永远关不掉保活。
         ForegroundService.setUserStopped(getContext(), true);
+        ForegroundService.sRunning = false;
         Intent serviceIntent = new Intent(getContext(), ForegroundService.class);
         getContext().stopService(serviceIntent);
         KeepAliveReceiver.cancel(getContext());
@@ -73,14 +74,29 @@ public class ForegroundPlugin extends Plugin {
     @PluginMethod
     public void updateNotification(PluginCall call) {
         String label = call.getString("label", "𝓚𝓲𝓼𝓶𝓮𝓽");
+        Context ctx = getContext();
+        if (ForegroundService.isUserStopped(ctx)) {
+            // 用户已关闭保活：只保存标签，绝不再拉起前台服务（否则 startForegroundService()
+            // 会触发服务启动，或者因为没及时 startForeground() 让系统杀进程）。
+            try {
+                ctx.getSharedPreferences(ForegroundService.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit().putString("label", label).apply();
+            } catch (Exception ignored) {}
+            call.resolve();
+            return;
+        }
         try {
-            Intent updateIntent = new Intent(getContext(), ForegroundService.class);
+            Intent updateIntent = new Intent(ctx, ForegroundService.class);
             updateIntent.setAction("UPDATE_NOTIFICATION");
             updateIntent.putExtra("label", label);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                getContext().startForegroundService(updateIntent);
+            if (ForegroundService.sRunning) {
+                // 服务已经在前台运行：普通 startService 足够，不需要再走
+                // startForegroundService()（后者要求 5 秒内必须 startForeground()）。
+                ctx.startService(updateIntent);
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(updateIntent);
             } else {
-                getContext().startService(updateIntent);
+                ctx.startService(updateIntent);
             }
         } catch (Throwable t) {
             android.util.Log.w("ForegroundPlugin", "更新前台通知受限(忽略): " + t.getMessage());

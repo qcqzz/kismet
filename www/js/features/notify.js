@@ -185,10 +185,16 @@ function notifyDeliver(cid, title, body, kind) {
 
   if (_nbWatchingChat(cid)) return;      // 正在看这段 conversation
 
-  if (_nbFocused() && settings.notifyForeground !== true) {
+  var focused = _nbFocused();
+  if (focused && settings.notifyForeground !== true) {
     notifyBanner(cid, title, body, kind);
     return;                               // 前台只走横幅
   }
+
+  // 后台且原生闹钟已接管这条朋友圈互动：由原生精确闹钟到点弹通知。
+  // 页面在后台仍可能跑着 60 秒定时器，这里不再重复弹一条系统通知。
+  if (!focused && _naArmed && String(kind || '').indexOf('moment') === 0
+      && _naArmedMomentSigs[String(kind || '') + '|' + String(cid || '')]) return;
 
   // 后台：系统通知（按梦角独立分组）
   try {
@@ -205,7 +211,7 @@ function notifyDeliver(cid, title, body, kind) {
   } catch (e) { console.warn('[Notify] 系统通知失败:', e); }
 
   // 若用户其实还在前台（只是关掉了"前台不弹"的开关），横幅也一起给
-  if (_nbFocused()) notifyBanner(cid, title, body, kind);
+  if (focused) notifyBanner(cid, title, body, kind);
 }
 
 // ---------- 各类事件 ----------
@@ -350,6 +356,12 @@ window.notifyTest = notifyTest;
 
 var NATIVE_ALARM_SLOTS = 8;      // 同时在排期里铺几格（只挂最近一条，到点再续）
 var NATIVE_ALARM_TEXTS = 6;      // 每格自带几句，供原生到点后继续顺延
+var NATIVE_ACTIVITY_LOOKAHEAD = 3;   // 反复型伙伴活动在后台最多往后预排几次
+// 最近一次 sync 是否真的把排期交给了原生（决定后台页面定时器要不要让路给原生通知）
+var _naArmed = false;
+// 已交给原生闹钟接管的朋友圈互动（kind|cid → 1），后台页面定时器只对命中的这些让路，
+// 避免原生没排到的事件（例如发动态 70% 掷骰没中）连通知也丢掉。
+var _naArmedMomentSigs = {};
 var NATIVE_FALLBACK_TEXTS = [
   '在忙吗？我这边刚刚想到你。',
   '没什么事，就是想跟你说句话。',
@@ -429,9 +441,13 @@ function _naActivitySpec(key) {
 
 // 原生通知替某次伙伴活动弹过之后，把该活动推进到下一轮；
 // 否则回到前台时 partnerActivityTick 会看到旧时间已过，再触发一次（重复邀约/来信/来电）。
-function _naAdvanceActivity(cid, key) {
+function _naAdvanceActivity(cid, key, eventAt) {
   try {
     if (typeof partnerActivities === 'undefined' || !partnerActivities[cid]) return;
+    // 如果该活动已经被推进到比这条事件更晚的一轮（例如前台 tick 先结算过），
+    // 不要把它倒退回更早的时间，避免回到前台重复触发。
+    var cur = Number(partnerActivities[cid][key]) || 0;
+    if (eventAt && cur > Number(eventAt)) return;
     var spec = null;
     if (typeof _partnerActivities !== 'undefined') {
       _partnerActivities.forEach(function (a) { if (a && a.key === key) spec = a; });
@@ -538,13 +554,31 @@ function buildNativeAlarmItems() {
           }
           var at = Number(st[a.key]) || 0;
           if (!at || at <= now) return;
-          // 概率类活动（来信 40% / 红包 8% / 来电 25%）每次同步重新掷一次；
-          // 后台冻结时以最后一次为准。
-          var ch = typeof a.chance === 'function' ? Number(a.chance(c)) : 100;
-          if (!(ch >= 100) && !(Math.random() * 100 < ch)) return;
-          var it = _naOneShot('act:' + a.key + ':' + c.id, c.id, spec.kind, at,
-            [spec.text], spec.payload);
-          if (it) extras.push(it);
+          // 一次性事件在原生侧触发后只会被移除/推进，JS 被冻结时不会自己排下一次；
+          // 这里对反复型活动往后多看几次（每次独立按概率掷骰），保证长时间后台
+          // 邀约/来信/来电/红包/陪伴邀请不会弹过一次就彻底安静。
+          // 已约定活动的邀请（invite-*）间隔按天算，不需要往后看。
+          var lookahead = (a.key.indexOf('invite-') === 0) ? 1 : NATIVE_ACTIVITY_LOOKAHEAD;
+          var times = [at];
+          var lastAt = at;
+          for (var li = 1; li < lookahead; li++) {
+            var nextRaw = 0;
+            try { nextRaw = Number(a.nextAt()); } catch (eNext) { break; }
+            var delta = nextRaw - Date.now();
+            if (!(delta > 0)) break;
+            lastAt = lastAt + Math.max(60000, delta);
+            if (lastAt - now > 12 * 3600 * 1000) break;   // 最多往后看 12 小时
+            times.push(lastAt);
+          }
+          for (var ti = 0; ti < times.length; ti++) {
+            // 概率类活动（来信 40% / 红包 8% / 来电 25%）每次同步重新掷一次；
+            // 后台冻结时以最后一次为准。每一次预排都独立掷骰。
+            var ch = typeof a.chance === 'function' ? Number(a.chance(c)) : 100;
+            if (!(ch >= 100) && !(Math.random() * 100 < ch)) continue;
+            var it = _naOneShot('act:' + a.key + ':' + c.id + (ti ? ':' + ti : ''),
+              c.id, spec.kind, times[ti], [spec.text], spec.payload);
+            if (it) extras.push(it);
+          }
         });
       });
     }
@@ -619,7 +653,7 @@ function buildNativeAlarmItems() {
   } catch (e) {}
 
   extras.sort(function (a, b) { return a.atMs - b.atMs; });
-  for (var x = 0; x < extras.length && x < 36; x++) items.push(extras[x]);
+  for (var x = 0; x < extras.length && x < 48; x++) items.push(extras[x]);
 
   return items;
 }
@@ -628,15 +662,25 @@ function buildNativeAlarmItems() {
 // 后台绝不重排：否则 60 秒一次的 tick 会把闹钟不断往后推，系统闹钟永远等不到
 // 触发点，后台消息就全部积压到用户切回前台才出现。
 function notifySyncNativeAlarms(force) {
-  if (!_naNative()) return false;
+  if (!_naNative()) { _naArmed = false; _naArmedMomentSigs = {}; return false; }
   if (!force && !_nbFocused()) return false;
   try {
     var items = buildNativeAlarmItems();
     if (!items.length) {
+      _naArmed = false;
+      _naArmedMomentSigs = {};
       PushBridge.clearScheduledAlarms();
       return false;
     }
     PushBridge.syncScheduledAlarms(items);
+    var msigs = {};
+    items.forEach(function (it) {
+      if (!it) return;
+      var k = String(it.kind || '');
+      if (k.indexOf('moment') === 0) msigs[k + '|' + String(it.cid || '')] = 1;
+    });
+    _naArmedMomentSigs = msigs;
+    _naArmed = true;
     return true;
   } catch (e) { return false; }
 }
@@ -649,9 +693,20 @@ function notifyDrainNativeAlarms() {
   // 否则冷启动瞬间联系人还是空的，通知里那条消息会被直接跳过、再也补不回来。
   if (!window.__kismetDataReady) return Promise.resolve();
   var task = null;
+  // 正在补投期间，其它入口（例如点通知后立刻 openChat）不要再跑伙伴活动，
+  // 否则会把后台已经弹过通知的到期活动再触发一次。
+  window.__kisDrainingNative = (Number(window.__kisDrainingNative) || 0) + 1;
+  function finishDrain() {
+    window.__kisDrainingNative = Math.max(0, (Number(window.__kisDrainingNative) || 1) - 1);
+  }
   try {
     task = PushBridge.drainScheduledAlarms().then(function (items) {
       items = items || [];
+      // 整轮补状态都静默：通知栏里那条在后台已经弹过了，这里触发的任何二次
+      // 投递（例如邀约卡片消息、来信/朋友圈状态）都不应再弹横幅或系统通知。
+      var prevSilent = !!window.__kisSilentNotify;
+      window.__kisSilentNotify = true;
+      try {
 
       // 先给每个会话拍个快照（补投递之前的梦角消息）。后面判断"这条页面自己
       // 是不是已经发过了"只跟快照比，避免刚补进去的消息把同一批里的下一条顶掉。
@@ -705,14 +760,14 @@ function notifyDrainNativeAlarms() {
                 InviteCenter.partnerInvite(payload.inviteKind || 'cinema', it.cid);
               }
             } catch (e) {}
-            _naAdvanceActivity(it.cid, 'invite-' + (payload.inviteKind || 'cinema'));
+            _naAdvanceActivity(it.cid, 'invite-' + (payload.inviteKind || 'cinema'), at);
             return;
           }
           if (kind === 'letter') {
             if (payload.activity && typeof receivePartnerLetter === 'function') {
               // 主动来信：按通知弹出的时间补一封，内容现场生成
               try { receivePartnerLetter(it.cid, at || Date.now(), true); } catch (e) {}
-              _naAdvanceActivity(it.cid, 'write-letter');
+              _naAdvanceActivity(it.cid, 'write-letter', at);
             } else {
               letterApply = true;      // 已寄出信件的回信：交给 checkEnvelopeStatus 补上
             }
@@ -742,7 +797,7 @@ function notifyDrainNativeAlarms() {
                 CallFeature.recordMissedIncoming(it.cid, at);
               }
             } catch (e) {}
-            _naAdvanceActivity(it.cid, 'incoming-call');
+            _naAdvanceActivity(it.cid, 'incoming-call', at);
             return;
           }
           if (kind === 'redpacket') {
@@ -751,7 +806,7 @@ function notifyDrainNativeAlarms() {
                 receivePartnerRedPacket(it.cid, at);
               }
             } catch (e) {}
-            _naAdvanceActivity(it.cid, 'redpacket');
+            _naAdvanceActivity(it.cid, 'redpacket', at);
             return;
           }
           if (kind === 'companion') {
@@ -767,7 +822,7 @@ function notifyDrainNativeAlarms() {
                 }
               } catch (e) {}
             }
-            _naAdvanceActivity(it.cid, 'companion-invite');
+            _naAdvanceActivity(it.cid, 'companion-invite', at);
             return;
           }
           if (kind === 'momentPost') {
@@ -824,27 +879,29 @@ function notifyDrainNativeAlarms() {
 
       // 信件回信：静默推进状态（不弹窗、不再发通知）
       if (letterApply && typeof checkEnvelopeStatus === 'function') {
-        window.__kisSilentNotify = true;
-        try { checkEnvelopeStatus(); } catch (e) {} finally { window.__kisSilentNotify = false; }
+        try { checkEnvelopeStatus(); } catch (e) {}
       }
 
       // 朋友圈：静默补上到点的赞 / 评论 / 主动动态
       if (momentApply) {
-        window.__kisSilentNotify = true;
         try {
           if (momentForceAt && typeof Storage !== 'undefined') {
             Storage.set('momentsForceDue', momentForceAt);
             Storage.set('momentsForceDueCid', momentForceCid || '');
           }
           if (typeof checkMomentsStatus === 'function') checkMomentsStatus();
-        } catch (e) {} finally { window.__kisSilentNotify = false; }
+        } catch (e) {}
+      }
+      } finally {
+        window.__kisSilentNotify = prevSilent;
       }
       // 网页端的离线队列一起清
       if (window.OfflineReminder && typeof OfflineReminder.drain === 'function') {
         try { OfflineReminder.drain(); } catch (e) {}
       }
-    }).catch(function () {});
+    }).catch(function () {}).then(finishDrain, finishDrain);
   } catch (e) {
+    finishDrain();
     return Promise.resolve();
   }
   return task || Promise.resolve();
@@ -855,7 +912,50 @@ window.notifyDrainNativeAlarms = notifyDrainNativeAlarms;
 
 // 点击系统通知冷启动 / 回到 App 时，原生把通知对应的会话与类型传进来，
 // 直接跳到聊天或对应页面，而不是只停在主页。
+// 冷启动时原生注入脚本和 app.js 的 consumeLaunchTarget 可能各调用一次，
+// 这里做两件事：1) 存档未就绪（__kismetDataReady 还没置位）先排队，就绪后再跳；
+// 2) 5 秒内同一目标只执行一次，避免重复跳转/重复触发邀请界面。
+var _pendingNotifyOpen = null;
+var _pendingNotifyOpenTimer = null;
+var _lastNotifyOpenSig = '';
+var _lastNotifyOpenAt = 0;
+
+function _applyNotifyOpen(cid, kind) {
+  cid = cid || ''; kind = kind || '';
+  if (!cid && !kind) return;
+  var sig = cid + '|' + kind;
+  var now = Date.now();
+  if (_lastNotifyOpenSig === sig && now - _lastNotifyOpenAt < 5000) return;
+  _lastNotifyOpenSig = sig;
+  _lastNotifyOpenAt = now;
+  try { notifyBannerJump(cid, kind); } catch (e) { console.warn('[Notify] 通知跳转失败:', e); }
+}
+
+function _flushPendingNotifyOpen() {
+  if (!_pendingNotifyOpen) return;
+  if (!window.__kismetDataReady) {
+    if (!_pendingNotifyOpenTimer) {
+      _pendingNotifyOpenTimer = setTimeout(function () {
+        _pendingNotifyOpenTimer = null;
+        _flushPendingNotifyOpen();
+      }, 200);
+    }
+    return;
+  }
+  var t = _pendingNotifyOpen;
+  _pendingNotifyOpen = null;
+  _applyNotifyOpen(t.cid, t.kind);
+}
+
 window.__kismetOpenFromNotification = function (cid, kind) {
-  try { notifyBannerJump(cid || '', kind || ''); } catch (e) { console.warn('[Notify] 通知跳转失败:', e); }
+  cid = cid || ''; kind = kind || '';
+  if (!cid && !kind) return;
+  if (!window.__kismetDataReady) {
+    // 存档未就绪：记下最新目标，等 loadAllData 完成后再执行（最多等 30 秒）。
+    _pendingNotifyOpen = { cid: cid, kind: kind };
+    _flushPendingNotifyOpen();
+    return;
+  }
+  _applyNotifyOpen(cid, kind);
 };
 

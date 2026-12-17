@@ -29,7 +29,7 @@ function sRow(o) {
     (o.id ? ' id="' + o.id + '"' : '') + (o.hide ? ' style="display:none"' : '') + '>' +
     '<span class="row-ico">' + (o.ico || '<i class="fas fa-cog"></i>') + '</span>' +
     '<span class="row-txt"><span class="row-label">' + o.label + '</span>' +
-      (o.sub ? '<span class="row-sub">' + o.sub + '</span>' : '') + '</span>' +
+      (o.sub ? '<span class="row-sub"' + (o.subId ? ' id="' + o.subId + '"' : '') + '>' + o.sub + '</span>' : '') + '</span>' +
     right +
   '</div>';
 }
@@ -143,16 +143,17 @@ function renderSettings(focusSection) {
     // 5) 通知与保活
     '<div class="set-sec active" data-sec="notify">' +
       sGroup('通知与保活', [
-        sRow({ ico: '<i class="fas fa-bell"></i>', label: '系统通知', sub: _notifySummary(),
+        sRow({ ico: '<i class="fas fa-bell"></i>', label: '系统通知', sub: _notifySummary(), subId: 'notify-summary-sub',
           toggle: settings.notifyEnabled !== false, key: 'notifyEnabled' }),
         sRow({ ico: '<i class="fas fa-list-check"></i>', label: '通知内容', sub: _notifyKindsSummary(),
           arrow: true, act: 'openNotify' }),
-        sRow({ ico: '<i class="fas fa-heart-pulse"></i>', label: '后台保活', sub: _keepAliveSummary(),
+        sRow({ ico: '<i class="fas fa-heart-pulse"></i>', label: '后台保活', sub: _keepAliveSummary(), subId: 'keepalive-summary-sub',
           arrow: true, act: 'openKeepAlive' })
       ].join('')) +
     '</div>';
 
   bindSettingsEvents();
+  refreshNotifyPermissionUi();
 }
 
 // ---------- 二级子页：基础字卡库（主字卡 / 表情包 / 拍一拍） ----------
@@ -1357,7 +1358,7 @@ function renderNotifySettings() {
     sGroup('权限与测试', [
       '<div class="set-row"><span class="row-ico"><i class="fas fa-shield-halved"></i></span>' +
         '<span class="row-txt"><span class="row-label">通知权限</span>' +
-        '<span class="row-sub">' + escapeHtml(_notifyPermissionText()) + '</span></span>' +
+        '<span class="row-sub" id="notify-perm-sub">' + escapeHtml(_notifyPermissionText()) + '</span></span>' +
         '<button class="row-btn" id="notify-perm-btn">去授权</button></div>',
       '<div class="set-row"><span class="row-ico"><i class="fas fa-paper-plane"></i></span>' +
         '<span class="row-txt"><span class="row-label">发一条测试通知</span>' +
@@ -1368,6 +1369,29 @@ function renderNotifySettings() {
     '每位梦角各占一条通知，小语的提醒不会把阿墨的顶掉。</div>';
 
   bindNotifySettingsEvents();
+  refreshNotifyPermissionUi();
+}
+
+// 只查询权限状态并刷新界面（不弹系统授权框）。打开设置页、从系统设置返回时调用，
+// 避免原生侧权限状态还是异步 unknown 时页面一直停在「尚未授权」。
+function refreshNotifyPermissionUi() {
+  try {
+    if (!window.PushBridge || typeof PushBridge.refreshPermission !== 'function') return;
+    PushBridge.refreshPermission().then(function () {
+      var el = document.getElementById('notify-perm-sub');
+      if (el) el.textContent = _notifyPermissionText();
+      var sum = document.getElementById('notify-summary-sub');
+      if (sum) sum.textContent = _notifySummary();
+      var kaSum = document.getElementById('keepalive-summary-sub');
+      if (kaSum) kaSum.textContent = _keepAliveSummary();
+      try {
+        if (typeof _settingsSub !== 'undefined' && _settingsSub === 'keepalive'
+            && typeof fillKeepAliveStatus === 'function') {
+          fillKeepAliveStatus();
+        }
+      } catch (e2) {}
+    }).catch(function () {});
+  } catch (e) {}
 }
 
 function bindNotifySettingsEvents() {
@@ -1456,6 +1480,7 @@ function renderKeepAliveSettings() {
   }
 
   fillKeepAliveStatus();
+  refreshNotifyPermissionUi();
 }
 
 function fillKeepAliveStatus() {

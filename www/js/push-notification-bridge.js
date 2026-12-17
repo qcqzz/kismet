@@ -21,13 +21,21 @@
     var _lnPlugin = null;      // LocalNotifications 插件引用
     var _pluginChecked = false;
     var _permissionGranted = false;
+    var _permissionKnown = false;
 
-    // 通知 id：单调递增 + 固定大基数，与后台闹钟固定 id(8823481) 完全错开，
-    // 相邻多条消息也不会互相覆盖（用 Date.now() 取模连发会撞 id 把上一条顶掉）。
+    function _setNativePermission(granted) {
+        _permissionGranted = !!granted;
+        _permissionKnown = true;
+    }
+
+    // 通知 id：单调递增 + 固定大基数，与后台闹钟 id（6e8+）和汇总 id（4e8+）错开，
+    // 相邻多条消息也不会互相覆盖。种子取当前时间：进程重启后不再从 100000001 重新开始，
+    // 避免覆盖上一次进程遗留在通知栏里的旧通知（旧通知的 id 还记在原生清理表里）。
     var _NOTIF_ID_BASE = 100000000;
-    var _notifSeq = 0;
+    var _notifSeq = (Date.now() % _NOTIF_ID_BASE);
     function _nextNotifId() {
         _notifSeq = (_notifSeq + 1) % _NOTIF_ID_BASE;
+        if (_notifSeq <= 0) _notifSeq = 1;
         return _NOTIF_ID_BASE + _notifSeq;
     }
 
@@ -81,9 +89,11 @@
                 console.log('[PushBridge] 自定义 NotificationPlugin 已就绪');
                 // 顺带把当前权限状态取回来：设置页据此显示"已授权/尚未授权"，
                 // 也避免启动时明明已授权还弹一次系统对话框。
+                // 这里只 checkPermission()，绝不调用 requestPermission()：
+                // 启动即申请会在每次冷启动都弹系统权限框，并绕过首次引导。
                 if (typeof _notifPlugin.checkPermission === 'function') {
                     _notifPlugin.checkPermission().then(function (r) {
-                        if (r && r.granted === true) _permissionGranted = true;
+                        if (r && typeof r.granted === 'boolean') _setNativePermission(r.granted);
                     }).catch(function () {});
                 }
             }
@@ -127,22 +137,17 @@
         if (options.kind) payload.kind = options.kind;
 
         return _notifPlugin.send(payload).then(function (result) {
+            _setNativePermission(true);
             console.log('[PushBridge] 原生通知已发送 #' + id + ':', title, body);
             return id;
         }).catch(function (e) {
             var msg = (e && e.message) ? String(e.message) : '';
             console.warn('[PushBridge] 原生通知失败:', msg);
-            // Android 13+ 未授予 POST_NOTIFICATIONS 时原生侧会明确拒绝，
-            // 这里主动请求权限，授权后重试一次，尽量不漏后台消息。
+            // 通知权限被拒：只同步权限状态，不在后台自动弹系统权限框重试
+            // （后台申请通常直接被拒，还会让设置页状态与真实情况不一致）。
+            // 首次启动由引导申请，之后由用户在设置页手动点「去授权」。
             if (msg.indexOf('permission') >= 0) {
-                return _notifPlugin.requestPermission().then(function (r) {
-                    if (r && r.granted === true) {
-                        _permissionGranted = true;
-                        return _notifPlugin.send(payload).then(function () { return id; })
-                            .catch(function () { return null; });
-                    }
-                    return null;
-                }).catch(function () { return null; });
+                _setNativePermission(false);
             }
             return null;
         });
@@ -338,13 +343,13 @@
                 discoverPlugins();
                 if (_notifPlugin) {
                     return _notifPlugin.requestPermission().then(function (result) {
-                        _permissionGranted = (result && result.granted === true);
+                        _setNativePermission(result && result.granted === true);
                         return _permissionGranted ? 'granted' : 'denied';
                     }).catch(function () { return 'denied'; });
                 }
                 if (_lnPlugin) {
                     return _lnPlugin.requestPermissions().then(function (result) {
-                        _permissionGranted = (result && result.display === 'granted');
+                        _setNativePermission(result && result.display === 'granted');
                         return _permissionGranted ? 'granted' : 'denied';
                     }).catch(function () { return 'denied'; });
                 }
@@ -360,8 +365,37 @@
             });
         },
 
+        /** 只查询当前权限状态、不弹系统对话框；用于启动和从系统设置返回后刷新界面。 */
+        refreshPermission: function () {
+            if (_isNative()) {
+                discoverPlugins();
+                if (_notifPlugin && typeof _notifPlugin.checkPermission === 'function') {
+                    return _notifPlugin.checkPermission().then(function (r) {
+                        _setNativePermission(r && r.granted === true);
+                        return _permissionGranted ? 'granted' : 'denied';
+                    }).catch(function () {
+                        return _permissionKnown ? (_permissionGranted ? 'granted' : 'denied') : 'unknown';
+                    });
+                }
+                if (_lnPlugin && typeof _lnPlugin.checkPermissions === 'function') {
+                    return _lnPlugin.checkPermissions().then(function (r) {
+                        _setNativePermission(r && r.display === 'granted');
+                        return _permissionGranted ? 'granted' : 'denied';
+                    }).catch(function () {
+                        return _permissionKnown ? (_permissionGranted ? 'granted' : 'denied') : 'unknown';
+                    });
+                }
+                return Promise.resolve(_permissionKnown ? (_permissionGranted ? 'granted' : 'denied') : 'unknown');
+            }
+            if (!('Notification' in global)) return Promise.resolve('unsupported');
+            return Promise.resolve(global.Notification.permission);
+        },
+
         getStatus: function () {
-            if (_isNative()) return _permissionGranted ? 'granted' : 'unknown';
+            if (_isNative()) {
+                if (!_permissionKnown) return 'unknown';
+                return _permissionGranted ? 'granted' : 'denied';
+            }
             if (!('Notification' in global)) return 'unsupported';
             return global.Notification.permission;
         },
@@ -438,15 +472,8 @@
                 discoverPlugins();
                 console.log('[PushBridge] 桥接就绪 | 自定义插件:', !!_notifPlugin,
                     '| LocalNotifications:', !!_lnPlugin);
-                if (_notifPlugin) {
-                    _notifPlugin.requestPermission().then(function (result) {
-                        _permissionGranted = (result && result.granted === true);
-                    }).catch(function () {});
-                } else if (_lnPlugin) {
-                    _lnPlugin.requestPermissions().then(function (result) {
-                        _permissionGranted = (result && result.display === 'granted');
-                    }).catch(function () {});
-                }
+                // 只查权限状态，不主动弹系统授权框（首次引导由 app.js 的 notifyPermAsked 控制）。
+                PushBridge.refreshPermission().catch(function () {});
             });
         }
     };

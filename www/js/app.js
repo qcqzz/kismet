@@ -361,6 +361,10 @@
       }
       // 回前台：先把"后台到点弹过通知"的消息补进聊天，再重排闹钟
       if (native) { try { window.__kismetNativeAppState(true); } catch (e) {} }
+      // 从系统设置返回：刷新通知权限状态（设置页打开时同步更新文案）
+      try {
+        if (typeof refreshNotifyPermissionUi === 'function') refreshNotifyPermissionUi();
+      } catch (e) {}
       try { notifyDrainNativeAlarms(); } catch (e) {}
       try { notifySyncNativeAlarms(); } catch (e) {}
       try {

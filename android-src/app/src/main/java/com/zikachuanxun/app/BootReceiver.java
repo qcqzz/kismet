@@ -28,10 +28,13 @@ public class BootReceiver extends BroadcastReceiver {
         Log.i(TAG, "收到恢复事件(" + action + ")，恢复前台服务和定时唤醒");
 
         // 周期任务（JobScheduler）与闹钟互相兜底：任一被厂商清掉，另一条会把它续上。
-        try {
-            KeepAliveJobService.schedule(context);
-        } catch (Exception e) {
-            Log.w(TAG, "注册周期保活任务失败: " + e.getMessage());
+        // 用户主动关闭保活后不再恢复保活链（schedule/scheduleNext 内部也会再检查一次）。
+        if (!ForegroundService.isUserStopped(context)) {
+            try {
+                KeepAliveJobService.schedule(context);
+            } catch (Exception e) {
+                Log.w(TAG, "注册周期保活任务失败: " + e.getMessage());
+            }
         }
 
         if (!ForegroundService.isUserStopped(context)) {

@@ -329,6 +329,16 @@ function _checkAction() {
     var forcedCid = Storage.get('momentsForceDueCid') || '';
     Storage.set('momentsForceDue', 0);
     Storage.set('momentsForceDueCid', '');
+    // 页面自己的定时器可能已经在这轮生成过新动态（后台通知已让给原生），不要再生成第二条；
+    // 但若页面只是掷骰没中或还没跑到，原生通知已经告诉用户"发了新动态"，必须补上一条，
+    // 保证通知上看到的和朋友圈里实际内容一致。
+    var alreadyPosted = false;
+    try {
+      alreadyPosted = (momentsData.posts || []).some(function (p) {
+        return p && p.type === 'partner' && (Number(p.timestamp) || 0) >= forced - 2000;
+      });
+    } catch (e) {}
+    if (alreadyPosted) return;
     momentsData.partnerNext = now + _M_CD_MIN + Math.random() * (_M_CD_MAX - _M_CD_MIN);
     saveData();
     generatePartnerMoment(forcedCid);

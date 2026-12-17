@@ -28,6 +28,8 @@ public class KeepAliveJobService extends JobService {
     /** 注册/刷新周期任务。重复调用是安全的，同一个 JOB_ID 会覆盖旧任务。 */
     public static void schedule(Context context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
+        // 用户主动关闭保活后不允许任何路径重新注册周期任务。
+        if (ForegroundService.isUserStopped(context)) return;
         try {
             JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
             if (scheduler == null) return;
@@ -57,6 +59,12 @@ public class KeepAliveJobService extends JobService {
     @Override
     public boolean onStartJob(JobParameters params) {
         Log.i(TAG, "周期保活任务触发");
+        if (ForegroundService.isUserStopped(this)) {
+            Log.i(TAG, "保活已被用户关闭，取消周期任务");
+            cancel(this);
+            jobFinished(params, false);
+            return false;
+        }
         try {
             KeepAliveReceiver.scheduleNext(this);
         } catch (Exception e) {

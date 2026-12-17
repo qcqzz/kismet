@@ -75,7 +75,7 @@ public class NotificationPlugin extends Plugin {
         return "ids_" + (cid == null ? "" : cid);
     }
 
-    private static void rememberSentId(Context context, String cid, int id) {
+    public static void rememberSentId(Context context, String cid, int id) {
         if (cid == null || cid.isEmpty()) return;
         try {
             SharedPreferences prefs = context.getSharedPreferences(IDS_PREFS, Context.MODE_PRIVATE);
@@ -133,6 +133,10 @@ public class NotificationPlugin extends Plugin {
 
     /** 点击通知打开 App，并带上会话 id / 类型用于直达。 */
     private PendingIntent contentIntent(Context context, int id, String cid, String kind) {
+        return contentIntentStatic(context, id, cid, kind);
+    }
+
+    public static PendingIntent contentIntentStatic(Context context, int id, String cid, String kind) {
         Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (intent == null) {
             intent = new Intent(context, MainActivity.class);
@@ -240,7 +244,7 @@ public class NotificationPlugin extends Plugin {
     }
 
     /** 每组一条汇总通知：让同一位梦角的多条消息在通知栏叠成一摞并显示条数。 */
-    private void postGroupSummary(Context context, String group, String title, int count, Bitmap largeIcon, String cid) {
+    public static void postGroupSummary(Context context, String group, String title, int count, Bitmap largeIcon, String cid) {
         try {
             ensureChannel(context, CHANNEL_ID);
             int summaryId = summaryIdFor(group);
@@ -251,7 +255,7 @@ public class NotificationPlugin extends Plugin {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setAutoCancel(true)
-                .setContentIntent(contentIntent(context, summaryId, cid, null))
+                .setContentIntent(contentIntentStatic(context, summaryId, cid, null))
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setGroup(group)
                 .setGroupSummary(true)
@@ -267,7 +271,7 @@ public class NotificationPlugin extends Plugin {
     }
 
     /** 只剩一条（或没有）子通知时，撤掉旧的"N 条新消息"汇总，避免留下幽灵通知。 */
-    private void cancelSummary(Context context, String group) {
+    public static void cancelSummary(Context context, String group) {
         try {
             NotificationManagerCompat.from(context).cancel(summaryIdFor(group));
         } catch (Exception e) {
@@ -279,7 +283,7 @@ public class NotificationPlugin extends Plugin {
      * 统计通知栏里该分组下仍然存在的消息条数（汇总条本身不计入）。
      * 不用静态计数器：用户划掉通知或系统回收后计数就错了，直接问系统最准。
      */
-    private int countActiveInGroup(Context context, String group) {
+    public static int countActiveInGroup(Context context, String group) {
         try {
             NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 1;
@@ -294,6 +298,24 @@ public class NotificationPlugin extends Plugin {
         } catch (Exception e) {
             Log.w(TAG, "统计分组条数失败(按1条处理): " + e.getMessage());
             return 1;
+        }
+    }
+
+    /**
+     * 每条子通知发出后统一维护该分组的汇总条：
+     * 多于一条才显示"N 条新消息"，只剩一条或没有时撤掉汇总。
+     * 插件 send() 与后台闹钟 MessageAlarmReceiver 共用，保证两条投递路径行为一致。
+     */
+    public static void updateGroupSummary(Context context, String group, String title, Bitmap largeIcon, String cid) {
+        try {
+            int count = countActiveInGroup(context, group);
+            if (count > 1) {
+                postGroupSummary(context, group, title, count, largeIcon, cid);
+            } else {
+                cancelSummary(context, group);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "更新汇总通知失败(忽略): " + e.getMessage());
         }
     }
 
@@ -338,12 +360,7 @@ public class NotificationPlugin extends Plugin {
             // 发完再数：刚发的这条已经在通知栏里，汇总条数才对得上。
             // 只有一条时不要建汇总：否则会多出一条"N 条新消息"，
             // 点掉子通知后它还留在通知栏，点进去却没有任何新消息。
-            int count = countActiveInGroup(context, group);
-            if (count > 1) {
-                postGroupSummary(context, group, sender != null ? sender : title, count, icon, contactId);
-            } else {
-                cancelSummary(context, group);
-            }
+            updateGroupSummary(context, group, sender != null ? sender : title, icon, contactId);
             call.resolve(new JSObject().put("success", true).put("id", id));
         } catch (SecurityException e) {
             Log.e(TAG, "Permission denied: " + e.getMessage());

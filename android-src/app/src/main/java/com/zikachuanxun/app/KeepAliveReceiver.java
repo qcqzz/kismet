@@ -91,6 +91,8 @@ public class KeepAliveReceiver extends BroadcastReceiver {
      * 两个闹钟任一触发都会重新调度双方，形成自愈闭环。
      */
     public static void scheduleNext(Context context) {
+        // 用户已关闭保活：任何路径（服务启动 / 闹钟触发 / 闹钟自愈）都不得再排保活唤醒。
+        if (ForegroundService.isUserStopped(context)) return;
         AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
         if (alarmManager == null) return;
 

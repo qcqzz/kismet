@@ -179,6 +179,9 @@ function partnerActivityState(contactId) {
 
 // 到期判定 + 概率 + 重新排期（无论是否触发都排下一轮，与 chat 一致）
 function partnerActivityTick() {
+  // 原生待投递队列正在补状态：此时先不推进到期活动，
+  // 等 drain 把后台已经弹过通知的活动处理完再统一结算，避免重复触发。
+  if (window.__kisDrainingNative) return [];
   var now = Date.now();
   var fired = [];
   contacts.forEach(function (c) {
