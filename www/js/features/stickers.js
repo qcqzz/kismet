@@ -6,8 +6,9 @@ var _stickerFilter = null;   // 当前筛选分组 id；null = 全部
 var _stickerLongPressed = false;
 
 function initStickers() {
-  myStickerLibrary = Array.isArray(Storage.get('myStickerLibrary')) ? Storage.get('myStickerLibrary') : [];
-  myStickerGroups = Array.isArray(Storage.get('myStickerGroups')) ? Storage.get('myStickerGroups') : [];
+  // 表情库已在 loadAllData() 里随存档恢复（早于任何保存），这里不再重读存档覆盖内存值
+  if (!Array.isArray(myStickerLibrary)) myStickerLibrary = [];
+  if (!Array.isArray(myStickerGroups)) myStickerGroups = [];
   window.myStickerLibrary = myStickerLibrary;
   window.myStickerGroups = myStickerGroups;
 

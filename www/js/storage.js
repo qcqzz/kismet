@@ -1446,6 +1446,18 @@ function loadAllData() {
   var savedCStk = Storage.get('contactStickers');
   contactStickers = (savedCStk && typeof savedCStk === 'object') ? savedCStk : {};
 
+  // 我的表情库 / 表情分组也是全局数组，必须在任何可能落盘的保存之前从存档恢复。
+  // 之前只在 initStickers() 里读取，而启动时 hydrateMessages()/退后台可能先触发 saveData 或 flushSave，
+  // 会把尚未初始化的空数组写回存档，导致表情包偶尔被清空。
+  if (typeof myStickerLibrary !== 'undefined') {
+    var savedMyStk = Storage.get('myStickerLibrary');
+    myStickerLibrary = Array.isArray(savedMyStk) ? savedMyStk : [];
+  }
+  if (typeof myStickerGroups !== 'undefined') {
+    var savedMyStkGrp = Storage.get('myStickerGroups');
+    myStickerGroups = Array.isArray(savedMyStkGrp) ? savedMyStkGrp : [];
+  }
+
   // 语音条（只做专属；音频本体在 IndexedDB 的 AudioStore，这里只存元数据）
   var savedVoice = Storage.get('voiceLibrary');
   voiceLibrary = (savedVoice && typeof savedVoice === 'object') ? savedVoice : {};
@@ -1537,6 +1549,8 @@ function _trimmedMessages() {
 // 真正写盘：每个键独立 try/catch，避免某个异常导致后面的数据全部没保存
 function _writeAllData() {
   if (_savingSuspended) return;
+  // 存档尚未恢复完就把空全局写回去会误清数据（例如启动页刚出现就被切到后台）
+  if (!window.__kismetDataReady) return;
   _put('settings', settings);
   _put('contacts', contacts);
   _put('messagesByContact', _trimmedMessages());
