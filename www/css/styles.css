@@ -680,7 +680,7 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
 .voice-hint.show { display: block; }
 
 /* 更多面板 / 表情面板 */
-.more-panel, .sticker-pop {
+.sticker-pop {
   border-top: 1px solid var(--line); background: var(--bg);
   padding: 14px 10px; animation: popSlide 0.18s ease;
 }
@@ -1704,20 +1704,36 @@ html[data-theme="dark"] {
 .voice-hold-wrap.recording .voice-rec-hint,
 .voice-hold-wrap.cancelling .voice-rec-hint { opacity: 1; }
 
-/* ── 更多面板（＋） ── */
+/* ── 更多面板（＋）：仿微信，面板在输入栏下方，从底部滑出并把输入栏整体上抬 ── */
 .more-panel {
-  display: none;
-  padding: 12px 12px 6px;
+  height: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
   background: var(--secondary-bg);
-  border-top: 1px solid var(--border-color);
+  transition: height 0.24s cubic-bezier(0.22, 0.8, 0.24, 1), visibility 0s linear 0.24s;
+  will-change: height;
 }
 .more-panel.open {
-  display: block;
-  animation: more-panel-in 0.22s ease;
+  visibility: visible;
+  pointer-events: auto;
+  transition: height 0.24s cubic-bezier(0.22, 0.8, 0.24, 1), visibility 0s linear 0s;
 }
-@keyframes more-panel-in {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
+.more-panel-inner {
+  padding: 12px 12px 8px;
+  border-top: 1px solid var(--border-color);
+  transform: translateY(22px);
+  opacity: 0;
+  transition: transform 0.26s cubic-bezier(0.22, 0.8, 0.24, 1), opacity 0.18s ease;
+}
+.more-panel.open .more-panel-inner {
+  transform: translateY(0);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .more-panel, .more-panel-inner { transition: none !important; }
+  .more-panel-inner { transform: none !important; opacity: 1 !important; }
 }
 .more-panel-grid {
   display: grid;

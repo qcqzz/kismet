@@ -18,6 +18,8 @@ function initInputBar() {
   input.addEventListener('input', _handleMentionTyping);
   input.addEventListener('compositionstart', function () { _mentionComposing = true; });
   input.addEventListener('compositionend', function () { _mentionComposing = false; });
+  // 微信式：点回输入框（弹键盘）时收起更多面板
+  input.addEventListener('focus', function () { closeMorePanel(); });
 
   // ---- ＋更多面板 ----
   if (moreBtn) moreBtn.addEventListener('click', toggleMorePanel);
@@ -80,22 +82,86 @@ function initInputBar() {
   if (viewer) viewer.addEventListener('click', function () { this.style.display = 'none'; });
 }
 
-// ---------- 更多面板（＋） ----------
+// ---------- 更多面板（＋）：仿微信，面板在输入栏下方，展开时输入栏整体上抬 ----------
+function _morePanelInnerHeight(panel) {
+  var inner = panel.querySelector('.more-panel-inner');
+  return Math.round((inner || panel).offsetHeight || 0);
+}
+function _stopMorePanelTimer(panel) {
+  if (panel && panel._moreTimer) {
+    clearTimeout(panel._moreTimer);
+    panel._moreTimer = null;
+  }
+}
+
 function toggleMorePanel() {
   var panel = document.getElementById('more-panel');
   var btn = document.getElementById('more-btn');
   if (!panel) return;
   var willOpen = !panel.classList.contains('open');
-  // 打开更多面板时收起表情面板
-  var sticker = document.getElementById('user-sticker-picker');
-  if (sticker) sticker.classList.remove('active');
-  panel.classList.toggle('open', willOpen);
+  if (willOpen) {
+    // 打开更多面板时收起表情面板
+    var sticker = document.getElementById('user-sticker-picker');
+    if (sticker) sticker.classList.remove('active');
+    var combo = document.getElementById('combo-btn');
+    if (combo) combo.classList.remove('open');
+    // 微信式：键盘开着时点 ＋ 先收起键盘，再抬出面板
+    var input = document.getElementById('message-input');
+    if (input && document.activeElement === input) input.blur();
+  }
+  _stopMorePanelTimer(panel);
+  if (willOpen) {
+    panel.classList.add('open');
+    panel.style.height = '0px';
+    void panel.offsetHeight;
+    panel.style.height = _morePanelInnerHeight(panel) + 'px';
+    // 过渡结束后交回 auto，字号/换行变化也不会被裁切
+    panel._moreTimer = setTimeout(function () {
+      panel._moreTimer = null;
+      if (panel.classList.contains('open')) panel.style.height = 'auto';
+    }, 300);
+  } else {
+    var cur = panel.getBoundingClientRect().height;
+    if (cur > 0.5) {
+      panel.style.height = cur + 'px';
+      void panel.offsetHeight;
+      panel.classList.remove('open');
+      panel.style.height = '0px';
+    } else {
+      panel.classList.remove('open');
+      panel.style.height = '0px';
+    }
+  }
   if (btn) btn.classList.toggle('open', willOpen);
 }
-function closeMorePanel() {
+
+function closeMorePanel(immediate) {
   var panel = document.getElementById('more-panel');
   var btn = document.getElementById('more-btn');
-  if (panel) panel.classList.remove('open');
+  if (!panel) return;
+  _stopMorePanelTimer(panel);
+  if (panel.classList.contains('open')) {
+    if (immediate) {
+      panel.style.transition = 'none';
+      panel.classList.remove('open');
+      panel.style.height = '0px';
+      void panel.offsetHeight;
+      panel.style.transition = '';
+    } else {
+      var cur = panel.getBoundingClientRect().height;
+      if (cur > 0.5) {
+        panel.style.height = cur + 'px';
+        void panel.offsetHeight;
+        panel.classList.remove('open');
+        panel.style.height = '0px';
+      } else {
+        panel.classList.remove('open');
+        panel.style.height = '0px';
+      }
+    }
+  } else if (panel.style.height !== '0px') {
+    panel.style.height = '0px';
+  }
   if (btn) btn.classList.remove('open');
 }
 function dismissMorePanel() { closeMorePanel(); }
@@ -108,7 +174,7 @@ function toggleStickerPanel() {
   var picker = document.getElementById('user-sticker-picker');
   if (!picker) return;
   var willOpen = !picker.classList.contains('active');
-  closeMorePanel();
+  closeMorePanel(true);
   picker.classList.toggle('active', willOpen);
   document.getElementById('combo-btn').classList.toggle('open', willOpen);
   if (willOpen && window.renderMyStickerPanel) window.renderMyStickerPanel();
@@ -117,7 +183,7 @@ window.toggleStickerPanel = toggleStickerPanel;
 
 // 隐藏所有弹层（进入页面/切换时调用）
 function hideAllPopups() {
-  closeMorePanel();
+  closeMorePanel(true);
   var sticker = document.getElementById('user-sticker-picker');
   if (sticker) sticker.classList.remove('active');
   var combo = document.getElementById('combo-btn');
