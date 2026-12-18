@@ -282,6 +282,172 @@ function groupMemberNamesText(group) {
   }).filter(Boolean).join('、');
 }
 
+// ---------- 群聊禁言（单个成员 / 全员；支持定时与手动解除） ----------
+// 数据结构：group.mutedMembers = { contactId: untilTs }（0 = 直到手动解除）
+// group.muteAllUntil = untilTs（字段不存在 = 未开启；0 = 直到手动解除）
+// 到期后自动恢复；到期与解除都会插入系统提示并随存档/备份持久化。
+function _groupMutedMap(group) {
+  if (!group) return {};
+  if (!group.mutedMembers || typeof group.mutedMembers !== 'object' || Array.isArray(group.mutedMembers)) {
+    group.mutedMembers = {};
+  }
+  return group.mutedMembers;
+}
+
+function _muteUntilOf(v) {
+  if (v === null || v === undefined || v === '') return null;
+  var n = Number(v);
+  if (!isFinite(n) || n < 0) return null;
+  return n;
+}
+
+function getMemberMuteUntil(group, id) {
+  if (!isGroupContact(group) || !id) return null;
+  var map = _groupMutedMap(group);
+  if (!Object.prototype.hasOwnProperty.call(map, id)) return null;
+  return _muteUntilOf(map[id]);
+}
+
+function getGroupAllMuteUntil(group) {
+  if (!isGroupContact(group)) return null;
+  if (!Object.prototype.hasOwnProperty.call(group, 'muteAllUntil')) return null;
+  return _muteUntilOf(group.muteAllUntil);
+}
+
+function _isMuteActive(until, now) {
+  if (until === null) return false;
+  now = (typeof now === 'number') ? now : Date.now();
+  return until === 0 || until > now;
+}
+
+function isGroupAllMuted(group, now) {
+  return _isMuteActive(getGroupAllMuteUntil(group), now);
+}
+
+function isGroupMemberMuted(group, id, now) {
+  if (!isGroupContact(group)) return false;
+  now = (typeof now === 'number') ? now : Date.now();
+  if (isGroupAllMuted(group, now)) return true;
+  if (!id) return false;
+  return _isMuteActive(getMemberMuteUntil(group, id), now);
+}
+
+function _muteClock(ts) {
+  var d = new Date(ts);
+  var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+  return p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+// 展示用：定时显示到点时间，0 表示直到手动解除
+function _muteUntilText(until) {
+  if (!until) return '直到手动解除';
+  return '至 ' + _muteClock(until);
+}
+
+// 清理已到期的禁言；withSystemMsg=true 时按到期项插入系统提示
+function _pruneGroupMutes(group, withSystemMsg) {
+  if (!isGroupContact(group)) return false;
+  var now = Date.now();
+  var changed = false;
+  var map = _groupMutedMap(group);
+  Object.keys(map).forEach(function (id) {
+    var until = _muteUntilOf(map[id]);
+    if (until === null) {
+      delete map[id];
+      changed = true;
+      return;
+    }
+    if (until > 0 && until <= now) {
+      delete map[id];
+      changed = true;
+      if (withSystemMsg && typeof addGroupSystemMessage === 'function') {
+        var m = memberById(id);
+        if (m) addGroupSystemMessage(group, (m.name || '成员') + ' 的禁言已解除');
+      }
+    }
+  });
+  var allUntil = getGroupAllMuteUntil(group);
+  if (allUntil !== null && allUntil > 0 && allUntil <= now) {
+    delete group.muteAllUntil;
+    changed = true;
+    if (withSystemMsg && typeof addGroupSystemMessage === 'function') {
+      addGroupSystemMessage(group, '全员禁言已解除');
+    }
+  }
+  if (changed && typeof saveData === 'function') saveData();
+  return changed;
+}
+
+function _nextGroupMuteExpiry(group) {
+  if (!isGroupContact(group)) return 0;
+  var now = Date.now();
+  var next = 0;
+  var map = _groupMutedMap(group);
+  Object.keys(map).forEach(function (id) {
+    var until = _muteUntilOf(map[id]);
+    if (until !== null && until > now && (next === 0 || until < next)) next = until;
+  });
+  var allUntil = getGroupAllMuteUntil(group);
+  if (allUntil !== null && allUntil > now && (next === 0 || allUntil < next)) next = allUntil;
+  return next;
+}
+
+function _groupMuteBannerText(group) {
+  if (!isGroupContact(group)) return '';
+  var now = Date.now();
+  var allUntil = getGroupAllMuteUntil(group);
+  if (_isMuteActive(allUntil, now)) {
+    return '全员禁言中 · ' + _muteUntilText(allUntil) + ' · 点击管理';
+  }
+  var names = [];
+  getGroupMemberIds(group).forEach(function (id) {
+    var until = getMemberMuteUntil(group, id);
+    if (!_isMuteActive(until, now)) return;
+    var m = memberById(id);
+    names.push((m && m.name ? m.name : '成员') + '（' + _muteUntilText(until) + '）');
+  });
+  if (!names.length) return '';
+  var shown = names.length > 2 ? (names.slice(0, 2).join('、') + ' 等 ' + names.length + ' 人') : names.join('、');
+  return '禁言中：' + shown + ' · 点击管理';
+}
+
+// 聊天页顶部的禁言提示条 + 到期自动恢复定时器（只跟踪当前打开的群聊）
+var _groupMuteTimer = null;
+function syncGroupMuteUi(group) {
+  if (_groupMuteTimer) { clearTimeout(_groupMuteTimer); _groupMuteTimer = null; }
+  var banner = document.getElementById('chat-mute-banner');
+  var valid = isGroupContact(group) && contacts.some(function (c) { return c.id === group.id; });
+  if (!valid) {
+    if (banner) { banner.style.display = 'none'; banner.textContent = ''; }
+    return;
+  }
+  if (banner) {
+    if (activeContactId === group.id) {
+      var txt = _groupMuteBannerText(group);
+      if (txt) { banner.textContent = txt; banner.style.display = ''; }
+      else { banner.style.display = 'none'; banner.textContent = ''; }
+    } else {
+      banner.style.display = 'none';
+      banner.textContent = '';
+    }
+  }
+  var next = _nextGroupMuteExpiry(group);
+  if (!next) return;
+  _groupMuteTimer = setTimeout(function () {
+    _groupMuteTimer = null;
+    var g = contacts.find(function (c) { return c.id === group.id; });
+    if (!g || !isGroupContact(g)) return;
+    _pruneGroupMutes(g, true);
+    if (typeof _refreshGroupUi === 'function') _refreshGroupUi(g);
+    else syncGroupMuteUi(g);
+    var ciView = document.getElementById('view-contactinfo');
+    if (activeContactId === g.id && typeof _ciSub !== 'undefined' && _ciSub === 'members'
+        && ciView && ciView.classList.contains('active') && typeof renderContactInfo === 'function') {
+      renderContactInfo('members');
+    }
+  }, Math.max(200, Math.min(next - Date.now() + 60, 2147483000)));
+}
+
 // ---------- 群聊 @ 与成员互相引用 ----------
 // 引用预览文本：文字优先，其次语音 / 图片 / 表情，和输入栏引用保持一致
 function quoteTextOf(msg) {
@@ -473,6 +639,8 @@ function pickPartnerQuote(chatId, senderId, opts) {
     if (!m.text && !m.voice && !m.image) return false;
     if (senderId && m.sender === 'partner' && m.senderId === senderId) return false;
     if (m.sender === 'partner' && m.senderId && memberIds.indexOf(m.senderId) === -1) return false;
+    // 被禁言成员的历史消息不再被其他成员拿来引用，避免间接让 TA 冒泡
+    if (m.sender === 'partner' && m.senderId && isGroupMemberMuted(contact, m.senderId)) return false;
     return true;
   }
   if (opts.preferUserMsg && opts.userMsg && eligible(opts.userMsg)) {
@@ -936,6 +1104,7 @@ function sendMessage(textOverride, type, contactIdOverride) {
 
   var contactForMsg = contacts.find(function (c) { return c.id === cid; }) || null;
   var groupForMsg = isGroupContact(contactForMsg) ? contactForMsg : null;
+  if (groupForMsg) _pruneGroupMutes(groupForMsg, true);
   var mentionIds = groupForMsg ? extractMentionIds(text, groupForMsg) : [];
   var replyTarget = (currentReplyTo && settings.quoteReplyEnabled !== false)
     ? buildUserQuote(currentReplyTo) : null;
@@ -1000,20 +1169,44 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   }
 
   // 群聊里被 @ 的成员 / 被引用消息的成员：必回，不走「已读不回」。
-  // 只接受发起时仍在该群里的成员，避免期间被移出后还继续冒泡。
+  // 只接受发起时仍在该群里的成员，避免期间被移出后还继续冒泡；
+  // 被禁言（含全员禁言）的成员不回复，并给用户明确提示，不悄悄吞掉。
   var replyContact = contacts.find(function (c) { return c.id === replyCid; }) || null;
+  var replyGroup = isGroupContact(replyContact) ? replyContact : null;
+  if (replyGroup) _pruneGroupMutes(replyGroup, true);
   var targets = [];
-  if (isUserMessage && isGroupContact(replyContact) && Array.isArray(opts.targets)) {
-    var memberIds = getGroupMemberIds(replyContact);
+  if (isUserMessage && replyGroup && Array.isArray(opts.targets)) {
+    var memberIds = getGroupMemberIds(replyGroup);
+    var mutedNames = [];
     opts.targets.forEach(function (id) {
-      if (id && memberIds.indexOf(id) !== -1 && targets.indexOf(id) === -1) targets.push(id);
+      if (!id || memberIds.indexOf(id) === -1) return;
+      if (isGroupMemberMuted(replyGroup, id)) {
+        var mm = memberById(id);
+        var mn = (mm && mm.name) || '成员';
+        if (mutedNames.indexOf(mn) === -1) mutedNames.push(mn);
+        return;
+      }
+      if (targets.indexOf(id) === -1) targets.push(id);
     });
+    if (mutedNames.length && replyCid === activeContactId) {
+      toast(mutedNames.join('、') + ' 正在禁言中，不会回复');
+    }
+    // 指定的成员全被禁言：本次不回复，也不要掉回随机成员回复
+    if (mutedNames.length && !targets.length) return false;
   }
   if (targets.length) {
     targets.forEach(function (tid) {
       queueReply(function () { simulateReply(replyCid, tid, { userMsg: opts.userMsg || null }); });
     });
     return true;
+  }
+
+  // 群聊当前没有未禁言的成员（全员禁言 / 全部成员单独禁言）：不排队随机回复
+  if (replyGroup) {
+    var anyUnmuted = getGroupMemberIds(replyGroup).some(function (id) {
+      return !isGroupMemberMuted(replyGroup, id);
+    });
+    if (!anyUnmuted) return false;
   }
 
   // 已读不回：概率为 0（或无效值）时必须进入回复队列，不能静默丢掉
@@ -1058,23 +1251,29 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   var contact = contacts.find(function (c) { return c.id === chatId; }) || null;
   if (!contact) { drainReplyQueue(); return; }
   var group = isGroupContact(contact) ? contact : null;
+  if (group) _pruneGroupMutes(group, true);
   var memberIds = group ? getGroupMemberIds(group) : [];
   // 指定了发送人（@点名 / 引用某位成员）时，只由这位成员回复；
-  // 如果 TA 期间被移出群聊，这次指定回复直接作废，不转给其他成员。
+  // 如果 TA 期间被移出群聊或被禁言，这次指定回复直接作废，不转给其他成员。
   var forcedId = null;
   if (group && forcedSenderId) {
     if (memberIds.indexOf(forcedSenderId) === -1) { drainReplyQueue(); return; }
+    if (isGroupMemberMuted(group, forcedSenderId)) { drainReplyQueue(); return; }
     forcedId = forcedSenderId;
   }
 
-  // 候选池：单聊=锁定会话的梦角（基础+专属）；群聊=各位成员（指定发送人时只有 TA）
+  // 候选池：单聊=锁定会话的梦角（基础+专属）；群聊=各位未禁言成员（指定发送人时只有 TA）
   // 语音条也能撑起一次回复，所以"有没有内容"要把语音算进去，
   // 否则只配了语音条、没配字卡的梦角会被这里直接挡掉。
   var candidates = group ? (forcedId ? [forcedId] : memberIds) : [chatId];
+  var activeCandidates = group ? candidates.filter(function (id) {
+    return !isGroupMemberMuted(group, id);
+  }) : candidates;
+  if (group && !activeCandidates.length) { drainReplyQueue(); return; }
   // 能真正产出内容的候选：只从有字卡 / 语音的成员里抽发送人。
   // 否则群聊里随机到一位没配字卡的成员时，pickReply 返回空串，
   // 消息只显示已读却没有回复，看起来和“已读不回”一样。
-  var replyCapable = candidates.filter(function (id) {
+  var replyCapable = activeCandidates.filter(function (id) {
     return poolFor(id).length > 0 || voiceFor(id).length > 0;
   });
   if (!replyCapable.length) {
@@ -1096,8 +1295,10 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
     triggerPartnerRecall(chatId);
     drainReplyQueue(); return;
   }
-  // 拍一拍：3% 概率（群聊由随机成员拍）；@点名 / 被引用时先保证回复
-  if (!forcedId && settings.pokeEnabled && (pokesFor(chatId, 'partner').length || partnerPokes.length) && Math.random() < 0.03) {
+  // 拍一拍：3% 概率（群聊由未禁言的随机成员拍）；@点名 / 被引用时先保证回复
+  var pokeMembers = group ? activeCandidates : [chatId];
+  var canPoke = pokeMembers.some(function (id) { return pokesFor(id, 'partner').length > 0; });
+  if (!forcedId && settings.pokeEnabled && canPoke && Math.random() < 0.03) {
     triggerPartnerPoke(null, chatId);
     drainReplyQueue(); return;
   }
@@ -1165,12 +1366,14 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
 
 function randomOf(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
-// 群成员被移出群聊后，已经排队但还没投递的消息不再以 TA 的身份发出来
-function _groupSenderRemoved(cid, senderId) {
-  if (!senderId) return false;
+// 群成员被移出群聊后，已经排队但还没投递的消息不再以 TA 的身份发出来；
+// 被禁言的成员同理，禁言生效后排队中的回复也不再发出。
+function _groupSenderBlocked(cid, senderId) {
   var c = contacts.find(function (x) { return x.id === cid; });
   if (!c || !isGroupContact(c)) return false;
-  return getGroupMemberIds(c).indexOf(senderId) === -1;
+  if (!senderId) return isGroupAllMuted(c);
+  if (getGroupMemberIds(c).indexOf(senderId) === -1) return true;
+  return isGroupMemberMuted(c, senderId);
 }
 
 // 投递梦角消息（含音效 + 后台通知）
@@ -1181,7 +1384,7 @@ function deliverPartnerMsg(text, senderId, opts) {
   opts = opts || {};
   var cid = opts.contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
-  if (_groupSenderRemoved(cid, senderId)) return;
+  if (_groupSenderBlocked(cid, senderId)) return;
   var msg = {
     id: newId(),
     contactId: cid,
@@ -1207,7 +1410,7 @@ function deliverPartnerVoice(vItem, senderId, contactId, replyTo) {
   if (!vItem) return;
   var cid = contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
-  if (_groupSenderRemoved(cid, senderId)) return;
+  if (_groupSenderBlocked(cid, senderId)) return;
   var msg = {
     id: newId(),
     contactId: cid,
@@ -1236,7 +1439,7 @@ function deliverPartnerSticker(sticker, senderId, contactId) {
   if (!sticker) return;
   var cid = contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
-  if (_groupSenderRemoved(cid, senderId)) return;
+  if (_groupSenderBlocked(cid, senderId)) return;
   var msg = {
     id: newId(),
     contactId: cid,
@@ -1453,7 +1656,23 @@ function triggerPartnerPoke(pokeContactId, chatIdOverride) {
   var contact = contacts.find(function (c) { return c.id === chatId; }) || getActiveContact();
   if (!contact) return;
   var group = isGroupContact(contact) ? contact : null;
-  var member = group ? memberById(pokeContactId || randomOf(getGroupMemberIds(group))) : contact;
+  var member = null;
+  if (group) {
+    _pruneGroupMutes(group, true);
+    if (pokeContactId) {
+      if (getGroupMemberIds(group).indexOf(pokeContactId) === -1) return;
+      if (isGroupMemberMuted(group, pokeContactId)) return;
+      member = memberById(pokeContactId);
+    } else {
+      var pokeCands = getGroupMemberIds(group).filter(function (id) {
+        return !isGroupMemberMuted(group, id);
+      });
+      if (!pokeCands.length) return;
+      member = memberById(randomOf(pokeCands));
+    }
+  } else {
+    member = contact;
+  }
   if (!member) return;
   var pool = pokesFor(member.id, 'partner');
   if (!pool.length) return;
@@ -1473,15 +1692,29 @@ function triggerPartnerPoke(pokeContactId, chatIdOverride) {
 function triggerPartnerRecall(chatIdOverride) {
   var chatId = chatIdOverride || activeContactId;
   var list = (messagesByContact[chatId] || []);
+  var contact = contacts.find(function (c) { return c.id === chatId; }) || null;
+  var group = isGroupContact(contact) ? contact : null;
+  var memberIds = null;
+  if (group) {
+    _pruneGroupMutes(group, true);
+    memberIds = getGroupMemberIds(group);
+    var hasUnmuted = memberIds.some(function (id) { return !isGroupMemberMuted(group, id); });
+    if (!hasUnmuted) return;
+  }
   for (var i = list.length - 1; i >= 0; i--) {
     if (list[i].sender === 'partner' && !list[i].recalled && list[i].type === 'normal') {
+      // 群聊里被禁言 / 已移出成员的消息不能被 TA 撤回（群内动作同样受限）
+      if (group && list[i].senderId) {
+        if (memberIds.indexOf(list[i].senderId) === -1) continue;
+        if (isGroupMemberMuted(group, list[i].senderId)) continue;
+      }
       list[i].recalled = true;
       saveData();
       if (chatId === activeContactId) renderAllMessages();
       return;
     }
   }
-  // 没有可撤回的对方消息 → 改为撤回你最近一条
+  // 没有可撤回的对方消息 → 改为撤回你最近一条（全员禁言时上面已直接返回，不替成员执行动作）
   for (var j = list.length - 1; j >= 0; j--) {
     if (list[j].sender === 'user' && !list[j].recalled) {
       list[j].recalled = true;

@@ -83,6 +83,10 @@ function openChat(contactId) {
 
   activeContactId = contactId;
   var contact = getActiveContact();
+  // 群聊到期禁言先恢复并补系统提示，再渲染头部与消息
+  if (isGroupContact(contact) && typeof _pruneGroupMutes === 'function') {
+    _pruneGroupMutes(contact, true);
+  }
 
   // 梦角各自独立的概率活动：头像/背景自主更换、红包、来电、主动来信（每位梦角各自排期）
   if (typeof partnerActivityTick === 'function') partnerActivityTick();
@@ -125,6 +129,10 @@ function openChat(contactId) {
   if (mentionBtn) mentionBtn.style.display = isGroupContact(contact) ? '' : 'none';
 
   showView('chat');
+  // 群聊禁言提示条（全员禁言 / 个别成员禁言）与到期自动恢复定时器
+  if (typeof syncGroupMuteUi === 'function') {
+    syncGroupMuteUi(isGroupContact(contact) ? contact : null);
+  }
   // 每位梦角的气泡样式各自独立，切到谁就套谁的
   if (typeof applyChatBackground === 'function') applyChatBackground(contactId);
   if (typeof applyBubbleCss === 'function') applyBubbleCss(contactId);
@@ -158,6 +166,17 @@ function initContacts() {
   document.getElementById('btn-chat-info').addEventListener('click', function () {
     if (typeof openContactInfo === 'function') openContactInfo();
   });
+
+  // 群聊禁言提示条：点击进入群成员页管理禁言
+  var muteBanner = document.getElementById('chat-mute-banner');
+  if (muteBanner) {
+    muteBanner.addEventListener('click', function () {
+      var c = getActiveContact();
+      if (!isGroupContact(c)) return;
+      if (typeof openContactInfo === 'function') openContactInfo();
+      if (typeof renderContactInfo === 'function') renderContactInfo('members');
+    });
+  }
 }
 
 function createNewContact() {
@@ -269,6 +288,7 @@ function _refreshGroupUi(group) {
     }
   }
   if (typeof renderContactList === 'function') renderContactList();
+  if (typeof syncGroupMuteUi === 'function') syncGroupMuteUi(group);
 }
 
 function addGroupMembers(group, ids) {
@@ -296,7 +316,55 @@ function removeGroupMember(group, id) {
   if (current.length <= 1) { toast('群聊至少保留 1 位成员'); return false; }
   var m = memberById(id);
   group.members = current.filter(function (x) { return x !== id; });
+  // 移出群聊时自动清除该成员的禁言状态
+  if (group.mutedMembers && typeof group.mutedMembers === 'object') delete group.mutedMembers[id];
   addGroupSystemMessage(group, '你将 ' + ((m && m.name) || '成员') + ' 移出了群聊');
+  _refreshGroupUi(group);
+  return true;
+}
+
+// ---------- 群聊禁言操作（单个成员 / 全员；0 = 直到手动解除） ----------
+function muteGroupMember(group, id, until, label) {
+  if (!isGroupContact(group)) return false;
+  if (getGroupMemberIds(group).indexOf(id) === -1) return false;
+  if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(group, true);
+  var u = _muteUntilOf(until);
+  if (u === null) u = 0;
+  _groupMutedMap(group)[id] = u;
+  var m = memberById(id);
+  var name = (m && m.name) || '成员';
+  addGroupSystemMessage(group, '你将 ' + name + ' 禁言了 ' + (label || _muteUntilText(u)));
+  _refreshGroupUi(group);
+  return true;
+}
+
+function unmuteGroupMember(group, id) {
+  if (!isGroupContact(group)) return false;
+  var map = _groupMutedMap(group);
+  if (!Object.prototype.hasOwnProperty.call(map, id)) return false;
+  delete map[id];
+  var m = memberById(id);
+  addGroupSystemMessage(group, ((m && m.name) || '成员') + ' 的禁言已解除');
+  _refreshGroupUi(group);
+  return true;
+}
+
+function setGroupAllMute(group, until, label) {
+  if (!isGroupContact(group)) return false;
+  if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(group, true);
+  var u = _muteUntilOf(until);
+  if (u === null) u = 0;
+  group.muteAllUntil = u;
+  addGroupSystemMessage(group, '你开启了全员禁言（' + (label || _muteUntilText(u)) + '）');
+  _refreshGroupUi(group);
+  return true;
+}
+
+function clearGroupAllMute(group) {
+  if (!isGroupContact(group)) return false;
+  if (!Object.prototype.hasOwnProperty.call(group, 'muteAllUntil')) return false;
+  delete group.muteAllUntil;
+  addGroupSystemMessage(group, '全员禁言已解除');
   _refreshGroupUi(group);
   return true;
 }
@@ -374,10 +442,14 @@ function chatInfoAction(act) {
           if (isGroupContact(x) && Array.isArray(x.members)) {
             x.members = x.members.filter(function (mid) { return mid !== contact.id; });
           }
+          if (isGroupContact(x) && x.mutedMembers && typeof x.mutedMembers === 'object') {
+            delete x.mutedMembers[contact.id];
+          }
         });
         purgeContactData(contact.id, contact);
         saveData();
         activeContactId = null;
+        if (typeof syncGroupMuteUi === 'function') syncGroupMuteUi(null);
         showView('contacts');
         renderContactList();
         if (typeof _resetDreamSign === 'function') _resetDreamSign();

@@ -599,7 +599,27 @@ function renderCiBg(kind) {
   });
 }
 
-// ---------- 三级：群成员管理（增加 / 移出，保留历史消息，至少保留 1 位） ----------
+// ---------- 三级：群成员管理（增加 / 移出 / 禁言，保留历史消息，至少保留 1 位） ----------
+function _ciPickMuteDuration(title, cb) {
+  showSheet(title, [
+    { label: '10 分钟', act: 'm10' },
+    { label: '1 小时', act: 'm60' },
+    { label: '今天结束', act: 'mday' },
+    { label: '直到手动解除', act: 'mforever' },
+    { label: '取消', act: 'cancel', cancel: true }
+  ], function (act) {
+    if (act === 'm10') cb(Date.now() + 10 * 60000, '10 分钟');
+    else if (act === 'm60') cb(Date.now() + 60 * 60000, '1 小时');
+    else if (act === 'mday') {
+      var d = new Date();
+      d.setHours(24, 0, 0, 0);
+      cb(d.getTime(), '今天结束');
+    } else if (act === 'mforever') {
+      cb(0, '直到手动解除');
+    }
+  });
+}
+
 function renderCiMembers() {
   var body = document.getElementById('contactinfo-body');
   var c = getActiveContact();
@@ -607,19 +627,48 @@ function renderCiMembers() {
   if (!isGroupContact(c)) { renderCiMain(); return; }
   setCiTitle('群成员');
 
+  if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(c, true);
+
   var ids = getGroupMemberIds(c);
   var canRemove = ids.length > 1;
+  var now = Date.now();
+  var allUntil = getGroupAllMuteUntil(c);
+  var allActive = _isMuteActive(allUntil, now);
+  var allSub = allActive
+    ? ('全员禁言中 · ' + _muteUntilText(allUntil))
+    : '开启后所有成员都不会回复，可设置时长或手动解除';
+
   var memberRows = ids.map(function (id) {
     var m = memberById(id);
     if (!m) return '';
     var nm = escapeHtml(m.name || '梦角');
+    var ownUntil = getMemberMuteUntil(c, id);
+    var ownActive = _isMuteActive(ownUntil, now);
+    var sub = '';
+    if (allActive) {
+      sub = '全员禁言中' + (ownActive ? ' · 个人禁言' + _muteUntilText(ownUntil) : '');
+    } else if (ownActive) {
+      sub = '禁言中 · ' + _muteUntilText(ownUntil);
+    }
+    var muteBtn = '';
+    if (!allActive) {
+      muteBtn = ownActive
+        ? '<button class="row-btn ci-member-mute-btn" data-unmute="' + escapeHtml(id) + '">解除禁言</button>'
+        : '<button class="row-btn ci-member-mute-btn" data-mute="' + escapeHtml(id) + '">禁言</button>';
+    }
     return '<div class="ci-member-row">' +
       '<div class="ci-member-ava">' + avatarHtml(contactAvatar(m)) + '</div>' +
-      '<div class="ci-member-name">' + nm + '</div>' +
-      (canRemove
-        ? '<button class="row-btn ci-member-remove" data-remove="' + escapeHtml(id) + '">移出</button>'
-        : '<span class="ci-member-lock">至少保留 1 位</span>') +
-      '</div>';
+      '<div class="ci-member-info">' +
+        '<div class="ci-member-name">' + nm + '</div>' +
+        (sub ? '<div class="ci-member-sub">' + escapeHtml(sub) + '</div>' : '') +
+      '</div>' +
+      '<div class="ci-member-actions">' +
+        muteBtn +
+        (canRemove
+          ? '<button class="row-btn ci-member-remove" data-remove="' + escapeHtml(id) + '">移出</button>'
+          : '<span class="ci-member-lock">至少保留 1 位</span>') +
+      '</div>' +
+    '</div>';
   }).join('');
 
   var candidates = contacts.filter(function (x) {
@@ -629,13 +678,29 @@ function renderCiMembers() {
     ? candidates.map(function (m) {
         return '<div class="ci-member-row">' +
           '<div class="ci-member-ava">' + avatarHtml(contactAvatar(m)) + '</div>' +
-          '<div class="ci-member-name">' + escapeHtml(m.name || '梦角') + '</div>' +
-          '<button class="row-btn ci-member-add" data-add="' + escapeHtml(m.id) + '"><i class="fas fa-plus"></i> 邀请</button>' +
+          '<div class="ci-member-info"><div class="ci-member-name">' + escapeHtml(m.name || '梦角') + '</div></div>' +
+          '<div class="ci-member-actions">' +
+            '<button class="row-btn ci-member-add" data-add="' + escapeHtml(m.id) + '"><i class="fas fa-plus"></i> 邀请</button>' +
+          '</div>' +
           '</div>';
       }).join('')
     : '<div class="ci-member-empty">没有可邀请的梦角，先去首页添加梦角吧。</div>';
 
   body.innerHTML =
+    '<div class="ci-card">' +
+      '<div class="ci-member-head">禁言管理</div>' +
+      '<div class="ci-member-row ci-mute-all-row">' +
+        '<div class="ci-member-info">' +
+          '<div class="ci-member-name">全员禁言</div>' +
+          '<div class="ci-member-sub' + (allActive ? ' ci-muted' : '') + '">' + escapeHtml(allSub) + '</div>' +
+        '</div>' +
+        '<div class="ci-member-actions">' +
+          (allActive
+            ? '<button class="row-btn ci-mute-all-btn" id="ci-mute-all-clear">解除全员禁言</button>'
+            : '<button class="row-btn ci-mute-all-btn" id="ci-mute-all-set">开启全员禁言</button>') +
+        '</div>' +
+      '</div>' +
+    '</div>' +
     '<div class="ci-card">' +
       '<div class="ci-member-head">当前成员（' + ids.length + '）</div>' +
       memberRows +
@@ -644,7 +709,50 @@ function renderCiMembers() {
       '<div class="ci-member-head">邀请梦角入群</div>' +
       candidateRows +
     '</div>' +
-    '<div class="set-note">移出成员会保留 TA 在群里的历史消息；成员变动会自动插入一条系统提示。群聊至少保留 1 位成员。</div>';
+    '<div class="set-note">禁言期间成员不会被随机抽中回复，也不会响应 @、引用、拍一拍等动作；已排队的回复在生效后不再发出。到期自动解除，移出成员会同时清除其禁言状态。移出成员保留历史消息，群聊至少保留 1 位成员。</div>';
+
+  var setAllBtn = body.querySelector('#ci-mute-all-set');
+  if (setAllBtn) setAllBtn.addEventListener('click', function () {
+    _ciPickMuteDuration('全员禁言', function (until, label) {
+      if (setGroupAllMute(c, until, label)) {
+        toast('已开启全员禁言（' + label + '）');
+        if (_ciSub === 'members') renderContactInfo('members');
+      }
+    });
+  });
+  var clearAllBtn = body.querySelector('#ci-mute-all-clear');
+  if (clearAllBtn) clearAllBtn.addEventListener('click', function () {
+    if (clearGroupAllMute(c)) {
+      toast('已解除全员禁言');
+      if (_ciSub === 'members') renderContactInfo('members');
+    }
+  });
+
+  body.querySelectorAll('[data-mute]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-mute');
+      var m = memberById(id);
+      if (!m) return;
+      _ciPickMuteDuration('禁言「' + (m.name || '梦角') + '」', function (until, label) {
+        if (muteGroupMember(c, id, until, label)) {
+          toast('已禁言 ' + (m.name || '梦角') + '（' + label + '）');
+          if (_ciSub === 'members') renderContactInfo('members');
+        }
+      });
+    });
+  });
+
+  body.querySelectorAll('[data-unmute]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-unmute');
+      var m = memberById(id);
+      if (!m) return;
+      if (unmuteGroupMember(c, id)) {
+        toast('已解除 ' + (m.name || '梦角') + ' 的禁言');
+        if (_ciSub === 'members') renderContactInfo('members');
+      }
+    });
+  });
 
   body.querySelectorAll('[data-remove]').forEach(function (btn) {
     btn.addEventListener('click', function () {

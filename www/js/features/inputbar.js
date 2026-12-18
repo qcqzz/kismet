@@ -185,6 +185,15 @@ function doMyPoke(action, targetId) {
   addMessage(msg);
   playSound('my_poke');
 
+  // 群聊中目标成员被禁言 / 全员禁言：记录你的拍一拍，但 TA 不会回应
+  var activeC = getActiveContact();
+  var activeGroup = isGroupContact(activeC) ? activeC : null;
+  if (activeGroup && typeof isGroupMemberMuted === 'function' && isGroupMemberMuted(activeGroup, targetId || null)) {
+    var tm = targetId ? memberById(targetId) : null;
+    toast((tm && tm.name ? tm.name : '对方') + ' 正在禁言中，不会回应');
+    return;
+  }
+
   // 你拍完之后梦角怎么反应：
   //   20% 拍回来；其余 80% 正常接一句。
   // 接话走的是和发普通消息同一条回复链（正在输入 → 延迟 → 字卡/表情包/语音条、
@@ -210,8 +219,14 @@ function triggerContinue() {
   var chatId = activeContactId;   // 锁定发起时的会话，切走也不会发错地方
   var contact = getActiveContact();
   var group = isGroupContact(contact) ? contact : null;
-  var memberIds = group ? getGroupMemberIds(group) : [];
-  if (group && !memberIds.length) { toast('群里没有可说话的梦角'); return; }
+  var memberIds = [];
+  if (group) {
+    if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(group, true);
+    memberIds = getGroupMemberIds(group);
+    if (!memberIds.length) { toast('群里没有可说话的梦角'); return; }
+    memberIds = memberIds.filter(function (id) { return !isGroupMemberMuted(group, id); });
+    if (!memberIds.length) { toast('群成员都在禁言中，暂时无法回复'); return; }
+  }
   var senderId = group ? randomOf(memberIds) : null;
   showTyping(senderId ? memberById(senderId) : null);
   var shownTyping = true;
@@ -494,12 +509,15 @@ function hideReplyPreview() {
 function openMentionPicker() {
   var c = getActiveContact();
   if (!isGroupContact(c)) { toast('只有群聊可以 @ 成员'); return; }
+  if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(c, true);
   var ids = getGroupMemberIds(c);
   if (!ids.length) { toast('群里还没有可 @ 的成员'); return; }
   var items = ids.map(function (id) {
     var m = memberById(id);
     var nm = (m && m.name) || '梦角';
-    return { label: escapeHtml(avatarText(contactAvatar(m), '🌷')) + '  @' + escapeHtml(nm), act: 'mn_' + id };
+    var mutedTag = (typeof isGroupMemberMuted === 'function' && isGroupMemberMuted(c, id))
+      ? ' <span class="mention-muted-tag">（禁言中）</span>' : '';
+    return { label: escapeHtml(avatarText(contactAvatar(m), '🌷')) + '  @' + escapeHtml(nm) + mutedTag, act: 'mn_' + id };
   });
   items.push({ label: '取消', act: 'cancel', cancel: true });
   showSheet('@ 群成员', items, function (act) {
