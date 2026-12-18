@@ -1141,7 +1141,7 @@ function sendMessage(textOverride, type, contactIdOverride) {
 
   if (type === 'normal') {
     playSound('my_send');
-    triggerDelayedReply(true, cid, { targets: replyTargets, userMsg: msg });
+    triggerDelayedReply(true, cid, { targets: replyTargets, mentions: mentionIds, userMsg: msg });
     if (typeof toggleBatchMode === 'function' && isBatchMode) {
       // 批量模式下不清空逻辑已由 addToBatch 处理
     }
@@ -1171,9 +1171,18 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   // 群聊里被 @ 的成员 / 被引用消息的成员：必回，不走「已读不回」。
   // 只接受发起时仍在该群里的成员，避免期间被移出后还继续冒泡；
   // 被禁言（含全员禁言）的成员不回复，并给用户明确提示，不悄悄吞掉。
+  // 被 @ 的消息本身仍然按正常消息触发回复（随机成员照常回），
+  // 被 @ 的成员只是额外获得「一定会回复」的保证；纯引用仍由被引用成员指定回复。
   var replyContact = contacts.find(function (c) { return c.id === replyCid; }) || null;
   var replyGroup = isGroupContact(replyContact) ? replyContact : null;
   if (replyGroup) _pruneGroupMutes(replyGroup, true);
+  var hasMention = false;
+  if (isUserMessage && replyGroup) {
+    var mentionSource = (Array.isArray(opts.mentions) && opts.mentions.length)
+      ? opts.mentions
+      : ((opts.userMsg && Array.isArray(opts.userMsg.mentions)) ? opts.userMsg.mentions : []);
+    hasMention = mentionSource.length > 0;
+  }
   var targets = [];
   if (isUserMessage && replyGroup && Array.isArray(opts.targets)) {
     var memberIds = getGroupMemberIds(replyGroup);
@@ -1191,14 +1200,18 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
     if (mutedNames.length && replyCid === activeContactId) {
       toast(mutedNames.join('、') + ' 正在禁言中，不会回复');
     }
-    // 指定的成员全被禁言：本次不回复，也不要掉回随机成员回复
-    if (mutedNames.length && !targets.length) return false;
+    // 纯引用指定的成员全被禁言：本次指定回复作废，不掉回随机成员回复。
+    // 带 @ 的消息不受影响：被 @ 的成员不回复，但消息仍按正常消息触发回复。
+    if (mutedNames.length && !targets.length && !hasMention) return false;
   }
+  var queuedGuaranteed = false;
   if (targets.length) {
     targets.forEach(function (tid) {
       queueReply(function () { simulateReply(replyCid, tid, { userMsg: opts.userMsg || null }); });
     });
-    return true;
+    queuedGuaranteed = true;
+    // 纯引用：只让被引用成员回复；带 @：继续往下走正常消息的随机回复流程
+    if (!hasMention) return true;
   }
 
   // 群聊当前没有未禁言的成员（全员禁言 / 全部成员单独禁言）：不排队随机回复
@@ -1206,12 +1219,12 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
     var anyUnmuted = getGroupMemberIds(replyGroup).some(function (id) {
       return !isGroupMemberMuted(replyGroup, id);
     });
-    if (!anyUnmuted) return false;
+    if (!anyUnmuted) return queuedGuaranteed;
   }
 
   // 已读不回：概率为 0（或无效值）时必须进入回复队列，不能静默丢掉
   var skipChance = Math.max(0, Math.min(1, Number(settings.readNoReplyChance) || 0));
-  if (isUserMessage && skipChance > 0 && Math.random() < skipChance) return false;
+  if (isUserMessage && skipChance > 0 && Math.random() < skipChance) return queuedGuaranteed;
 
   queueReply(function () { simulateReply(replyCid, null, { userMsg: opts.userMsg || null }); });
   return true;
