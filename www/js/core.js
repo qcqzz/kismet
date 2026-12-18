@@ -282,6 +282,215 @@ function groupMemberNamesText(group) {
   }).filter(Boolean).join('、');
 }
 
+// ---------- 群聊 @ 与成员互相引用 ----------
+// 引用预览文本：文字优先，其次语音 / 图片 / 表情，和输入栏引用保持一致
+function quoteTextOf(msg) {
+  if (!msg) return '';
+  if (msg.recalled) return '（已撤回）';
+  if (msg.text) return msg.text;
+  if (msg.voice) return '[语音]';
+  if (msg.image) return msg.isSticker ? '[表情]' : '[图片]';
+  return '[消息]';
+}
+
+// 引用某条消息时记录发送者名字：群聊里要能看清引用的是哪位成员
+function quoteSenderNameOf(msg) {
+  if (!msg) return '';
+  if (msg.sender === 'user') return '我';
+  var m = msg.senderId ? memberById(msg.senderId) : null;
+  if (m && m.name) return m.name;
+  var c = getActiveContact();
+  if (isGroupContact(c)) return '梦角';
+  return (c && c.name) || '对方';
+}
+
+// 用户引用某条消息时存进 msg.replyTo 的引用对象
+function buildUserQuote(msg) {
+  if (!msg) return null;
+  return {
+    text: quoteTextOf(msg),
+    sender: msg.sender === 'user' ? 'user' : 'partner',
+    senderId: msg.senderId || null,
+    senderName: quoteSenderNameOf(msg)
+  };
+}
+
+// 用户引用群成员消息时，让被引用的那位成员优先回复
+function replyTargetsFor(cid, quote) {
+  var out = [];
+  if (!quote || quote.sender !== 'partner' || !quote.senderId) return out;
+  var g = contacts.find(function (c) { return c.id === cid; }) || null;
+  if (!isGroupContact(g)) return out;
+  if (getGroupMemberIds(g).indexOf(quote.senderId) !== -1) out.push(quote.senderId);
+  return out;
+}
+
+// 选图 / 录音是异步的：开始时就快照一份引用对象，避免中途切会话后丢发送者信息
+function snapshotReplyTarget(q) {
+  if (!q) return null;
+  var isRawMsg = !!(q.timestamp || q.voice || q.image || q.type || q.contactId);
+  if (isRawMsg) return buildUserQuote(q);
+  return {
+    text: q.text || (q.voice ? '[语音]' : (q.image ? '[图片]' : '[消息]')),
+    sender: q.sender,
+    senderId: q.senderId || null,
+    senderName: q.senderName || ''
+  };
+}
+
+// 输入栏引用预览里显示的名字
+function replyPreviewName(msg) {
+  if (!msg) return '';
+  if (msg.sender === 'user') return '我';
+  var m = msg.senderId ? memberById(msg.senderId) : null;
+  if (m && m.name) return m.name;
+  var c = getActiveContact();
+  return (c && c.name) || '对方';
+}
+
+// 从群聊文本里解析出被 @ 的成员 id（按出现顺序，去重）
+function extractMentionIds(text, group) {
+  var out = [];
+  if (!text || !isGroupContact(group)) return out;
+  var names = [];
+  getGroupMemberIds(group).forEach(function (id) {
+    var m = memberById(id);
+    var nm = m ? String(m.name || '').trim() : '';
+    if (nm) names.push({ id: id, name: nm });
+  });
+  names.sort(function (a, b) { return b.name.length - a.name.length; });
+  var i = 0;
+  while (i < text.length) {
+    var ch = text.charAt(i);
+    if (ch === '@' || ch === '＠') {
+      var hit = null;
+      for (var k = 0; k < names.length; k++) {
+        if (text.substr(i + 1, names[k].name.length) === names[k].name) { hit = names[k]; break; }
+      }
+      if (hit) {
+        if (out.indexOf(hit.id) === -1) out.push(hit.id);
+        i += 1 + hit.name.length;
+        continue;
+      }
+    }
+    i++;
+  }
+  return out;
+}
+
+// 渲染 @成员：命中当前群成员（或消息里记录的 mentions）就高亮
+function formatMentionHtml(text, contact, msg) {
+  text = text || '';
+  if (!isGroupContact(contact)) return escapeHtml(text);
+  var names = [];
+  var seen = {};
+  function addName(nm) {
+    nm = String(nm || '').trim();
+    if (!nm || seen[nm]) return;
+    seen[nm] = 1;
+    names.push(nm);
+  }
+  if (msg && Array.isArray(msg.mentions)) {
+    msg.mentions.forEach(function (id) {
+      var m = memberById(id);
+      if (m) addName(m.name);
+    });
+  }
+  getGroupMemberIds(contact).forEach(function (id) {
+    var m = memberById(id);
+    if (m) addName(m.name);
+  });
+  if (!names.length) return escapeHtml(text);
+  names.sort(function (a, b) { return b.length - a.length; });
+  var html = '';
+  var i = 0;
+  while (i < text.length) {
+    var ch = text.charAt(i);
+    if (ch === '@' || ch === '＠') {
+      var hit = '';
+      for (var k = 0; k < names.length; k++) {
+        if (text.substr(i + 1, names[k].length) === names[k]) { hit = names[k]; break; }
+      }
+      if (hit) {
+        html += '<span class="mention-tag">' + escapeHtml(ch + hit) + '</span>';
+        i += 1 + hit.length;
+        continue;
+      }
+    }
+    var c = text.charAt(i);
+    if (c === '&') html += '&amp;';
+    else if (c === '<') html += '&lt;';
+    else if (c === '>') html += '&gt;';
+    else if (c === '"') html += '&quot;';
+    else if (c === "'") html += '&#39;';
+    else html += c;
+    i++;
+  }
+  return html;
+}
+
+// 气泡顶部的引用框：带引用对象的名字，老消息没有名字时按旧样式只显示内容
+function quoteBoxHtml(msg, contact) {
+  var q = msg && msg.replyTo;
+  if (!q) return '';
+  var name = q.senderName || '';
+  if (!name) {
+    if (q.sender === 'user') name = '我';
+    else if (q.sender === 'partner' && !isGroupContact(contact)) name = (contact && contact.name) || '';
+  }
+  return '<div class="quote-box">' +
+    (name ? '<span class="quote-name">' + escapeHtml(name) + '：</span>' : '') +
+    escapeHtml(q.text || '') + '</div>';
+}
+
+function makePartnerQuote(target) {
+  if (!target) return null;
+  var name = '';
+  if (target.sender === 'user') name = '你';
+  else {
+    var m = target.senderId ? memberById(target.senderId) : null;
+    name = (m && m.name) || '梦角';
+  }
+  return {
+    text: quoteTextOf(target),
+    sender: target.sender === 'user' ? 'user' : 'partner',
+    senderId: target.senderId || null,
+    senderName: name
+  };
+}
+
+// 群聊里给某位成员挑一条可引用的最近消息（别人的文字 / 语音 / 图片消息）。
+// 被 @ 或被引用时，第一条回复优先引用触发它的那条消息。
+function pickPartnerQuote(chatId, senderId, opts) {
+  opts = opts || {};
+  var contact = contacts.find(function (c) { return c.id === chatId; });
+  if (!contact || !isGroupContact(contact)) return null;
+  var list = messagesByContact[chatId] || [];
+  var memberIds = getGroupMemberIds(contact);
+  function eligible(m) {
+    if (!m || m.type === 'system' || m.type === 'call' || m.recalled) return false;
+    if (m.type && m.type !== 'normal') return false;
+    if (!m.text && !m.voice && !m.image) return false;
+    if (senderId && m.sender === 'partner' && m.senderId === senderId) return false;
+    if (m.sender === 'partner' && m.senderId && memberIds.indexOf(m.senderId) === -1) return false;
+    return true;
+  }
+  if (opts.preferUserMsg && opts.userMsg && eligible(opts.userMsg)) {
+    var inList = list.some(function (m) {
+      return m === opts.userMsg || (m && opts.userMsg && m.id === opts.userMsg.id);
+    });
+    if (inList) return makePartnerQuote(opts.userMsg);
+  }
+  var chance = typeof opts.chance === 'number' ? opts.chance : 0.55;
+  if (Math.random() >= chance) return null;
+  var cands = [];
+  for (var i = list.length - 1; i >= 0 && i >= list.length - 12; i--) {
+    if (eligible(list[i])) cands.push(list[i]);
+  }
+  if (!cands.length) return null;
+  return makePartnerQuote(cands[Math.floor(Math.random() * cands.length)]);
+}
+
 // 双层字卡池：基础库（全员）+ 该梦角专属库，过滤掉被屏蔽的条目
 function poolFor(contactId) {
   var pool = replyPool.concat(contactReplyPools[contactId] || []);
@@ -531,7 +740,7 @@ function buildMsgRow(msg) {
   var body;
   var inner = '';
     if (msg.replyTo) {
-      inner += '<div class="quote-box">' + escapeHtml(msg.replyTo.text) + '</div>';
+      inner += quoteBoxHtml(msg, contact);
     }
     if (msg.type === 'redpacket') {
       inner += _redpacketCardHTML(msg);
@@ -544,7 +753,7 @@ function buildMsgRow(msg) {
     } else if (msg.voice) {
       inner += voiceHtml(msg);
     } else {
-      inner += escapeHtml(msg.text);
+      inner += formatMentionHtml(msg.text, contact, msg);
     }
     var bubbleCls = 'bubble';
     if (msg.type === 'redpacket') bubbleCls += ' rp-card-bubble';
@@ -725,6 +934,12 @@ function sendMessage(textOverride, type, contactIdOverride) {
     }
   }
 
+  var contactForMsg = contacts.find(function (c) { return c.id === cid; }) || null;
+  var groupForMsg = isGroupContact(contactForMsg) ? contactForMsg : null;
+  var mentionIds = groupForMsg ? extractMentionIds(text, groupForMsg) : [];
+  var replyTarget = (currentReplyTo && settings.quoteReplyEnabled !== false)
+    ? buildUserQuote(currentReplyTo) : null;
+
   DOMElements.messageInput.value = '';
   DOMElements.messageInput.style.height = 'auto';
 
@@ -739,10 +954,16 @@ function sendMessage(textOverride, type, contactIdOverride) {
     status: 'sent',
     favorited: false,
     recalled: false,
-    replyTo: (currentReplyTo && settings.quoteReplyEnabled !== false)
-      ? { text: currentReplyTo.text, sender: currentReplyTo.sender } : null,
+    mentions: mentionIds.length ? mentionIds : null,
+    replyTo: replyTarget,
     type: type
   };
+
+  // 群聊里被 @ 的成员必回；引用某位成员的消息时，也由被引用的成员来回
+  var replyTargets = mentionIds.slice();
+  replyTargetsFor(cid, replyTarget).forEach(function (id) {
+    if (replyTargets.indexOf(id) === -1) replyTargets.push(id);
+  });
 
   currentReplyTo = null;
   if (typeof hideReplyPreview === 'function') hideReplyPreview();
@@ -751,7 +972,7 @@ function sendMessage(textOverride, type, contactIdOverride) {
 
   if (type === 'normal') {
     playSound('my_send');
-    triggerDelayedReply(true, cid);
+    triggerDelayedReply(true, cid, { targets: replyTargets, userMsg: msg });
     if (typeof toggleBatchMode === 'function' && isBatchMode) {
       // 批量模式下不清空逻辑已由 addToBatch 处理
     }
@@ -759,8 +980,9 @@ function sendMessage(textOverride, type, contactIdOverride) {
 }
 
 // ---------- 延迟回复引擎（对齐 chat 的 _triggerDelayedReply / simulateReply） ----------
-function triggerDelayedReply(isUserMessage, contactIdOverride) {
+function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   if (!settings.replyEnabled) return false;
+  opts = opts || {};
   var replyCid = contactIdOverride || activeContactId;
   if (!replyCid) return false;
 
@@ -777,11 +999,28 @@ function triggerDelayedReply(isUserMessage, contactIdOverride) {
     }, randomBetween(1500, 4000));
   }
 
+  // 群聊里被 @ 的成员 / 被引用消息的成员：必回，不走「已读不回」。
+  // 只接受发起时仍在该群里的成员，避免期间被移出后还继续冒泡。
+  var replyContact = contacts.find(function (c) { return c.id === replyCid; }) || null;
+  var targets = [];
+  if (isUserMessage && isGroupContact(replyContact) && Array.isArray(opts.targets)) {
+    var memberIds = getGroupMemberIds(replyContact);
+    opts.targets.forEach(function (id) {
+      if (id && memberIds.indexOf(id) !== -1 && targets.indexOf(id) === -1) targets.push(id);
+    });
+  }
+  if (targets.length) {
+    targets.forEach(function (tid) {
+      queueReply(function () { simulateReply(replyCid, tid, { userMsg: opts.userMsg || null }); });
+    });
+    return true;
+  }
+
   // 已读不回：概率为 0（或无效值）时必须进入回复队列，不能静默丢掉
   var skipChance = Math.max(0, Math.min(1, Number(settings.readNoReplyChance) || 0));
   if (isUserMessage && skipChance > 0 && Math.random() < skipChance) return false;
 
-  queueReply(function () { simulateReply(replyCid); });
+  queueReply(function () { simulateReply(replyCid, null, { userMsg: opts.userMsg || null }); });
   return true;
 }
 window._triggerDelayedReply = triggerDelayedReply;  // 保留 chat 同名接口
@@ -803,7 +1042,8 @@ function drainReplyQueue() {
   fn();
 }
 
-window.simulateReply = function (forcedChatId) {
+window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
+  opts = opts || {};
   // 防抖锁 2s（chat 同款）
   var now = Date.now();
   if (window._simulateReplyLockUntil && now < window._simulateReplyLockUntil) {
@@ -819,11 +1059,18 @@ window.simulateReply = function (forcedChatId) {
   if (!contact) { drainReplyQueue(); return; }
   var group = isGroupContact(contact) ? contact : null;
   var memberIds = group ? getGroupMemberIds(group) : [];
+  // 指定了发送人（@点名 / 引用某位成员）时，只由这位成员回复；
+  // 如果 TA 期间被移出群聊，这次指定回复直接作废，不转给其他成员。
+  var forcedId = null;
+  if (group && forcedSenderId) {
+    if (memberIds.indexOf(forcedSenderId) === -1) { drainReplyQueue(); return; }
+    forcedId = forcedSenderId;
+  }
 
-  // 候选池：单聊=锁定会话的梦角（基础+专属）；群聊=各位成员
+  // 候选池：单聊=锁定会话的梦角（基础+专属）；群聊=各位成员（指定发送人时只有 TA）
   // 语音条也能撑起一次回复，所以"有没有内容"要把语音算进去，
   // 否则只配了语音条、没配字卡的梦角会被这里直接挡掉。
-  var candidates = group ? memberIds : [chatId];
+  var candidates = group ? (forcedId ? [forcedId] : memberIds) : [chatId];
   // 能真正产出内容的候选：只从有字卡 / 语音的成员里抽发送人。
   // 否则群聊里随机到一位没配字卡的成员时，pickReply 返回空串，
   // 消息只显示已读却没有回复，看起来和“已读不回”一样。
@@ -832,18 +1079,25 @@ window.simulateReply = function (forcedChatId) {
   });
   if (!replyCapable.length) {
     // 延迟回复的目标会话可能已经切走，别在当前页弹「字卡库为空」的提示
-    if (chatId === activeContactId) toast('字卡库和语音条都是空的，请到设置中添加');
+    if (chatId === activeContactId) {
+      if (forcedId) {
+        var fm = memberById(forcedId);
+        toast(((fm && fm.name) || '该成员') + ' 的字卡库和语音条都是空的，请到设置中添加');
+      } else {
+        toast('字卡库和语音条都是空的，请到设置中添加');
+      }
+    }
     drainReplyQueue(); return;
   }
   if (group && memberIds.length === 0) { drainReplyQueue(); return; }
 
-  // 梦角撤回：3% 概率（chat 同款）
-  if (settings.partnerRecallEnabled && Math.random() < 0.03) {
+  // 梦角撤回：3% 概率（chat 同款）；@点名 / 被引用时先保证回复
+  if (!forcedId && settings.partnerRecallEnabled && Math.random() < 0.03) {
     triggerPartnerRecall(chatId);
     drainReplyQueue(); return;
   }
-  // 拍一拍：3% 概率（群聊由随机成员拍）
-  if (settings.pokeEnabled && (pokesFor(chatId, 'partner').length || partnerPokes.length) && Math.random() < 0.03) {
+  // 拍一拍：3% 概率（群聊由随机成员拍）；@点名 / 被引用时先保证回复
+  if (!forcedId && settings.pokeEnabled && (pokesFor(chatId, 'partner').length || partnerPokes.length) && Math.random() < 0.03) {
     triggerPartnerPoke(null, chatId);
     drainReplyQueue(); return;
   }
@@ -855,7 +1109,7 @@ window.simulateReply = function (forcedChatId) {
   var totalDelay = 0;
   for (var i = 0; i < replyCount; i++) {
     totalDelay += Math.round(randomBetween(settings.replyDelayMin, settings.replyDelayMax));
-    var senderId = group ? randomOf(replyCapable) : null;
+    var senderId = forcedId || (group ? randomOf(replyCapable) : null);
     (function (index, delay, sId) {
       var target = sId || chatId;
 
@@ -881,11 +1135,20 @@ window.simulateReply = function (forcedChatId) {
         }
         setTimeout(function () {
           if (shownTyping && chatId === activeContactId) hideTyping();
+          // 群聊成员互相引用：回复时可以引用最近一条别人的消息；
+          // 被 @ / 被引用时，第一条回复优先引用触发它的那条消息。
+          var quote = null;
+          if (group) {
+            quote = pickPartnerQuote(chatId, sId, {
+              userMsg: opts.userMsg || null,
+              preferUserMsg: index === 0 && !!forcedId
+            });
+          }
           if (slotVoice) {
-            deliverPartnerVoice(slotVoice, sId, chatId);
+            deliverPartnerVoice(slotVoice, sId, chatId, quote);
           } else {
             var text = pickReply(target);
-            if (text) deliverPartnerMsg(text, sId, { contactId: chatId });
+            if (text) deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
           }
           if (slotSticker) {
             // 400~1000ms 后补一条纯图片消息
@@ -902,6 +1165,14 @@ window.simulateReply = function (forcedChatId) {
 
 function randomOf(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
+// 群成员被移出群聊后，已经排队但还没投递的消息不再以 TA 的身份发出来
+function _groupSenderRemoved(cid, senderId) {
+  if (!senderId) return false;
+  var c = contacts.find(function (x) { return x.id === cid; });
+  if (!c || !isGroupContact(c)) return false;
+  return getGroupMemberIds(c).indexOf(senderId) === -1;
+}
+
 // 投递梦角消息（含音效 + 后台通知）
 // opts.contactId 锁定这条消息属于哪个会话：回复是延迟投递的，
 // 用户可能中途切到别的聊天，不锁的话会落到别人的对话里
@@ -910,6 +1181,7 @@ function deliverPartnerMsg(text, senderId, opts) {
   opts = opts || {};
   var cid = opts.contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
+  if (_groupSenderRemoved(cid, senderId)) return;
   var msg = {
     id: newId(),
     contactId: cid,
@@ -922,7 +1194,7 @@ function deliverPartnerMsg(text, senderId, opts) {
     status: 'read',
     favorited: false,
     recalled: false,
-    replyTo: null,
+    replyTo: opts.replyTo || null,
     type: opts.type || 'normal'
   };
   addMessage(msg);
@@ -931,10 +1203,11 @@ function deliverPartnerMsg(text, senderId, opts) {
 
 // 投递语音条消息。消息里只存 audioId（指向 IndexedDB 里的音频），
 // 不存音频本体，否则 localStorage 5MB 会被音频迅速撑爆。
-function deliverPartnerVoice(vItem, senderId, contactId) {
+function deliverPartnerVoice(vItem, senderId, contactId, replyTo) {
   if (!vItem) return;
   var cid = contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
+  if (_groupSenderRemoved(cid, senderId)) return;
   var msg = {
     id: newId(),
     contactId: cid,
@@ -951,7 +1224,7 @@ function deliverPartnerVoice(vItem, senderId, contactId) {
     status: 'read',
     favorited: false,
     recalled: false,
-    replyTo: null,
+    replyTo: replyTo || null,
     type: 'normal'
   };
   addMessage(msg);
@@ -963,6 +1236,7 @@ function deliverPartnerSticker(sticker, senderId, contactId) {
   if (!sticker) return;
   var cid = contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
+  if (_groupSenderRemoved(cid, senderId)) return;
   var msg = {
     id: newId(),
     contactId: cid,

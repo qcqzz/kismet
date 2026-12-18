@@ -15,6 +15,10 @@ function initInputBar() {
   });
   input.addEventListener('input', autoGrow);
 
+  // ---- @群成员（仅群聊显示）----
+  var mentionBtn = document.getElementById('mention-btn');
+  if (mentionBtn) mentionBtn.addEventListener('click', openMentionPicker);
+
   // ---- ＋更多面板 ----
   if (moreBtn) moreBtn.addEventListener('click', toggleMorePanel);
 
@@ -51,12 +55,7 @@ function initInputBar() {
     if (file.size > MAX_IMAGE_SIZE) { toast('图片不能超过5MB'); return; }
     // 压缩是异步的：选图时就锁定会话和引用，中途切到别的梦角也不能发错人。
     var imageCid = activeContactId;
-    var imageReplyTo = currentReplyTo
-      ? {
-          text: currentReplyTo.text || (currentReplyTo.voice ? '[语音]' : '[消息]'),
-          sender: currentReplyTo.sender
-        }
-      : null;
+    var imageReplyTo = currentReplyTo ? snapshotReplyTarget(currentReplyTo) : null;
     optimizeImage(file).then(function (dataUrl) {
       sendImageMessage(dataUrl, imageCid, imageReplyTo);
     }).catch(function () { toast('图片处理失败'); });
@@ -125,14 +124,12 @@ function hideAllPopups() {
 // imageCid / imageReplyTo 由选图时锁定，避免异步压缩期间切会话导致发错人。
 function sendImageMessage(dataUrl, imageCid, imageReplyTo) {
   var cid = imageCid || activeContactId;
-  var quote = (imageReplyTo !== undefined) ? imageReplyTo : currentReplyTo;
+  var quote = (imageReplyTo !== undefined) ? imageReplyTo : snapshotReplyTarget(currentReplyTo);
   var msg = {
     id: newId(), contactId: cid, sender: 'user',
     text: '', image: dataUrl, voice: null,
     timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
-    replyTo: quote
-      ? { text: quote.text || (quote.voice ? '[语音]' : '[消息]'), sender: quote.sender }
-      : null,
+    replyTo: quote || null,
     type: 'normal'
   };
   // 只在还停在原会话时清引用，避免把用户已经切过去的新会话引用一起清掉。
@@ -142,7 +139,7 @@ function sendImageMessage(dataUrl, imageCid, imageReplyTo) {
   }
   addMessage(msg);
   playSound('my_send');
-  triggerDelayedReply(true, cid);
+  triggerDelayedReply(true, cid, { targets: replyTargetsFor(cid, quote), userMsg: msg });
 }
 
 // 我的拍一拍的选择入口：双击梦角消息旁的头像。
@@ -222,7 +219,8 @@ function triggerContinue() {
     if (shownTyping && chatId === activeContactId) hideTyping();
     var text = pickReply(senderId || chatId);
     if (!text) { if (chatId === activeContactId) toast('字卡库为空，请到设置中添加'); return; }
-    deliverPartnerMsg(text, senderId, { contactId: chatId });
+    var quote = group ? pickPartnerQuote(chatId, senderId, { chance: 0.7 }) : null;
+    deliverPartnerMsg(text, senderId, { contactId: chatId, replyTo: quote });
     // 表情混入：和正常回复一致，20% 概率补发一条字卡库表情包
     var sPool = stickersFor(senderId || chatId);
     if (settings.emojiMixEnabled && sPool.length && Math.random() < 0.2) {
@@ -307,12 +305,7 @@ function initVoiceHold() {
 
     // 录音开始就锁定会话和引用：松手前可能已经切到别的梦角。
     var voiceCid = activeContactId;
-    var voiceReplyTo = currentReplyTo
-      ? {
-          text: currentReplyTo.text || (currentReplyTo.voice ? '[语音]' : '[消息]'),
-          sender: currentReplyTo.sender
-        }
-      : null;
+    var voiceReplyTo = currentReplyTo ? snapshotReplyTarget(currentReplyTo) : null;
     var session = ++voiceSession;
     cancelRecord = false;
     voiceRequesting = true;
@@ -382,17 +375,18 @@ function initVoiceHold() {
         // 音频本体放 IndexedDB，消息里只留 audioId，和梦角语音条保持同一种格式
         AudioStore.put(audioId, blob).then(function () {
           if (!contactAlive(cid)) return;
-          addMessage({
+          var voiceMsg = {
             id: newId(), contactId: cid, sender: 'user',
             text: '', image: null,
             voice: { audioId: audioId, duration: dur, text: '' },
             timestamp: Date.now(), status: 'sent', favorited: false, recalled: false,
             replyTo: voiceReplyTo,
             type: 'normal'
-          });
+          };
+          addMessage(voiceMsg);
           // 只在还停在原会话时清引用，避免误清用户后来切过去的新会话引用。
           if (cid === activeContactId) hideReplyPreview();
-          triggerDelayedReply(true, cid);
+          triggerDelayedReply(true, cid, { targets: replyTargetsFor(cid, voiceReplyTo), userMsg: voiceMsg });
         }).catch(function (e) {
           toast('保存语音失败：' + ((e && e.message) || '存储空间可能不足'));
         });
@@ -479,9 +473,12 @@ function showReplyPreview(msg) {
   var box = document.getElementById('reply-preview');
   if (!box) return;
   box.style.display = 'flex';
+  var who = (typeof replyPreviewName === 'function')
+    ? replyPreviewName(msg)
+    : (msg.sender === 'user' ? '我' : (getActiveContact().name || '对方'));
   box.innerHTML =
-    '<div class="rp-text"><span class="rp-label">引用 ' + (msg.sender === 'user' ? '我' : (getActiveContact().name || '对方')) + '</span>' +
-    escapeHtml(msg.text || (msg.voice ? '[语音]' : (msg.image ? '[图片]' : '[消息]'))) + '</div>' +
+    '<div class="rp-text"><span class="rp-label">引用 ' + escapeHtml(who) + '</span>' +
+    escapeHtml(typeof quoteTextOf === 'function' ? quoteTextOf(msg) : (msg.text || (msg.voice ? '[语音]' : (msg.image ? '[图片]' : '[消息]')))) + '</div>' +
     '<button id="rp-close"><i class="fas fa-times"></i></button>';
   var close = document.getElementById('rp-close');
   if (close) close.onclick = hideReplyPreview;
@@ -491,6 +488,42 @@ function hideReplyPreview() {
   currentReplyTo = null;
   var box = document.getElementById('reply-preview');
   if (box) box.style.display = 'none';
+}
+
+// ---------- @ 群成员 ----------
+function openMentionPicker() {
+  var c = getActiveContact();
+  if (!isGroupContact(c)) { toast('只有群聊可以 @ 成员'); return; }
+  var ids = getGroupMemberIds(c);
+  if (!ids.length) { toast('群里还没有可 @ 的成员'); return; }
+  var items = ids.map(function (id) {
+    var m = memberById(id);
+    var nm = (m && m.name) || '梦角';
+    return { label: escapeHtml(avatarText(contactAvatar(m), '🌷')) + '  @' + escapeHtml(nm), act: 'mn_' + id };
+  });
+  items.push({ label: '取消', act: 'cancel', cancel: true });
+  showSheet('@ 群成员', items, function (act) {
+    if (act.indexOf('mn_') !== 0) return;
+    var m = memberById(act.slice(3));
+    if (!m) return;
+    if (typeof voiceMode !== 'undefined' && voiceMode) toggleVoiceMode();
+    insertMentionIntoInput(m.name || '');
+  });
+}
+
+// 把 @名字 插到输入框光标位置，用户也可以继续打字后直接发送
+function insertMentionIntoInput(name) {
+  var input = document.getElementById('message-input');
+  if (!input || !name) return;
+  var token = '@' + name + ' ';
+  var v = input.value || '';
+  var start = (typeof input.selectionStart === 'number') ? input.selectionStart : v.length;
+  var end = (typeof input.selectionEnd === 'number') ? input.selectionEnd : start;
+  input.value = v.slice(0, start) + token + v.slice(end);
+  var pos = start + token.length;
+  try { input.setSelectionRange(pos, pos); } catch (e) {}
+  input.focus();
+  if (typeof autoGrow === 'function') autoGrow.call(input);
 }
 
 // ---------- 图片工具 ----------

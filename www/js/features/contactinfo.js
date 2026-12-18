@@ -3,7 +3,7 @@
    → 图标行列表（图标 + 标题 + 宽字距副标题 + 箭头）
    聊天设置单独一栏，展开为三级页存放原 ⋯ ActionSheet 的全部操作            */
 
-var _ciSub = null;        // null=主列表 / 'settings' / 'history' / 'calls' / 'chatbg' / 'callbg' / 'ringtone'
+var _ciSub = null;        // null=主列表 / 'settings' / 'members' / 'history' / 'calls' / 'chatbg' / 'callbg' / 'ringtone'
 var _ciQuery = '';        // 历史聊天页的搜索词
 var RINGTONE_MAX_SIZE = 10 * 1024 * 1024;
 
@@ -45,6 +45,7 @@ function renderContactInfo(sub) {
   }
 
   if (_ciSub === 'settings') return renderCiSettings();
+  if (_ciSub === 'members')  return renderCiMembers();
   if (_ciSub === 'bubble')   return renderCiBubbleCss();
   if (_ciSub === 'avatarlib') return isGroupContact(c) ? renderCiGroupAvatar() : renderCiGallery('avatar');
   if (_ciSub === 'coverlib') return renderCiGallery('cover');
@@ -82,9 +83,12 @@ function renderCiMain() {
     sRow({ ico: '<i class="fas fa-sliders-h"></i>', label: '聊天设置', sub: '昵称 · 字卡库 · 记录', arrow: true, act: 'ci-settings' })
   ];
 
-  // 群聊名称也放在主页面，和头像一样一眼可见；点群名本身同样可以改名。
+  // 群聊名称和群成员也放在主页面，和头像一样一眼可见；点群名本身同样可以改名。
   if (group) {
-    mainRows.splice(1, 0, sRow({ ico: '<i class="fas fa-pen"></i>', label: '修改群聊名称', val: c.name, act: 'ci-rename' }));
+    mainRows.splice(1, 0,
+      sRow({ ico: '<i class="fas fa-pen"></i>', label: '修改群聊名称', val: c.name, act: 'ci-rename' }),
+      sRow({ ico: '<i class="fas fa-users"></i>', label: '群成员', sub: getGroupMemberIds(c).length + ' 位梦角 · 可增加或移出', arrow: true, act: 'ci-members' })
+    );
   }
 
   body.innerHTML = ciProfileHtml(c) + '<div class="ci-card">' + mainRows.join('') + '</div>';
@@ -156,6 +160,7 @@ function handleCiAct(act) {
       showView('moments');
       break;
     case 'ci-settings':  renderContactInfo('settings'); break;
+    case 'ci-members':   renderContactInfo('members'); break;
     case 'ci-bubble':    renderContactInfo('bubble'); break;
     case 'ci-avatarlib': renderContactInfo('avatarlib'); break;
     case 'ci-coverlib':  renderContactInfo('coverlib'); break;
@@ -165,7 +170,6 @@ function handleCiAct(act) {
     case 'ci-callbg':    renderContactInfo('callbg'); break;
     case 'ci-ringtone':  renderContactInfo('ringtone'); break;
     // 以下沿用原 ⋯ 弹层的动作
-    case 'ci-members': chatInfoAction('members'); break;
     case 'ci-rename':  chatInfoAction('rename'); break;
     case 'ci-handle':  chatInfoAction('handle'); break;
     case 'ci-pool':    chatInfoAction('pool'); break;
@@ -592,6 +596,80 @@ function renderCiBg(kind) {
     if (isChat && typeof applyChatBackground === 'function') applyChatBackground(c.id);
     renderContactInfo(kind);
     toast('已清除背景');
+  });
+}
+
+// ---------- 三级：群成员管理（增加 / 移出，保留历史消息，至少保留 1 位） ----------
+function renderCiMembers() {
+  var body = document.getElementById('contactinfo-body');
+  var c = getActiveContact();
+  if (!c) return;
+  if (!isGroupContact(c)) { renderCiMain(); return; }
+  setCiTitle('群成员');
+
+  var ids = getGroupMemberIds(c);
+  var canRemove = ids.length > 1;
+  var memberRows = ids.map(function (id) {
+    var m = memberById(id);
+    if (!m) return '';
+    var nm = escapeHtml(m.name || '梦角');
+    return '<div class="ci-member-row">' +
+      '<div class="ci-member-ava">' + avatarHtml(contactAvatar(m)) + '</div>' +
+      '<div class="ci-member-name">' + nm + '</div>' +
+      (canRemove
+        ? '<button class="row-btn ci-member-remove" data-remove="' + escapeHtml(id) + '">移出</button>'
+        : '<span class="ci-member-lock">至少保留 1 位</span>') +
+      '</div>';
+  }).join('');
+
+  var candidates = contacts.filter(function (x) {
+    return x && x.id !== c.id && !isGroupContact(x) && ids.indexOf(x.id) === -1;
+  });
+  var candidateRows = candidates.length
+    ? candidates.map(function (m) {
+        return '<div class="ci-member-row">' +
+          '<div class="ci-member-ava">' + avatarHtml(contactAvatar(m)) + '</div>' +
+          '<div class="ci-member-name">' + escapeHtml(m.name || '梦角') + '</div>' +
+          '<button class="row-btn ci-member-add" data-add="' + escapeHtml(m.id) + '"><i class="fas fa-plus"></i> 邀请</button>' +
+          '</div>';
+      }).join('')
+    : '<div class="ci-member-empty">没有可邀请的梦角，先去首页添加梦角吧。</div>';
+
+  body.innerHTML =
+    '<div class="ci-card">' +
+      '<div class="ci-member-head">当前成员（' + ids.length + '）</div>' +
+      memberRows +
+    '</div>' +
+    '<div class="ci-card">' +
+      '<div class="ci-member-head">邀请梦角入群</div>' +
+      candidateRows +
+    '</div>' +
+    '<div class="set-note">移出成员会保留 TA 在群里的历史消息；成员变动会自动插入一条系统提示。群聊至少保留 1 位成员。</div>';
+
+  body.querySelectorAll('[data-remove]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-remove');
+      var m = memberById(id);
+      if (!m) return;
+      confirmModal('移出群聊', '确定将「' + (m.name || '梦角') + '」移出群聊吗？TA 在群里的历史消息会保留。', function () {
+        if (removeGroupMember(c, id)) {
+          toast('已移出 ' + (m.name || '梦角'));
+          if (_ciSub === 'members') renderContactInfo('members');
+        }
+      }, { danger: true });
+    });
+  });
+
+  body.querySelectorAll('[data-add]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var id = btn.getAttribute('data-add');
+      var m = memberById(id);
+      if (!m) return;
+      if (addGroupMembers(c, [id])) {
+        toast('已邀请 ' + (m.name || '梦角') + ' 加入群聊');
+        if (_ciSub === 'members') renderContactInfo('members');
+      }
+    });
   });
 }
 

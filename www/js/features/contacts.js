@@ -120,6 +120,9 @@ function openChat(contactId) {
     DOMElements.chatHeadStatus.textContent = (typeof statusTextFor === 'function')
       ? statusTextFor(contactId) : '';
   }
+  // @ 群成员按钮只在群聊里显示
+  var mentionBtn = document.getElementById('mention-btn');
+  if (mentionBtn) mentionBtn.style.display = isGroupContact(contact) ? '' : 'none';
 
   showView('chat');
   // 每位梦角的气泡样式各自独立，切到谁就套谁的
@@ -244,6 +247,60 @@ function openGroupCreateModal() {
   };
 }
 
+// ---------- 群成员管理（增加 / 移出，保留历史消息，至少保留 1 位） ----------
+function addGroupSystemMessage(group, text) {
+  if (!group || !text) return;
+  addMessage({
+    id: newId(), contactId: group.id, sender: null, type: 'system',
+    text: text, timestamp: Date.now(), status: 'read',
+    favorited: false, recalled: false, replyTo: null
+  });
+}
+
+// 成员变动后同步聊天头部副标题和会话列表；正在输入中则更新结束后要恢复的原文
+function _refreshGroupUi(group) {
+  if (!group) return;
+  if (activeContactId === group.id && DOMElements.chatHeadStatus) {
+    var names = groupMemberNamesText(group);
+    if (typeof _typingSavedStatus !== 'undefined' && _typingSavedStatus !== null) {
+      _typingSavedStatus = names;
+    } else {
+      DOMElements.chatHeadStatus.textContent = names;
+    }
+  }
+  if (typeof renderContactList === 'function') renderContactList();
+}
+
+function addGroupMembers(group, ids) {
+  if (!isGroupContact(group) || !Array.isArray(ids) || !ids.length) return 0;
+  var current = getGroupMemberIds(group);
+  var added = [];
+  ids.forEach(function (id) {
+    var m = memberById(id);
+    if (!m || isGroupContact(m) || current.indexOf(id) !== -1) return;
+    current.push(id);
+    added.push(m);
+  });
+  if (!added.length) return 0;
+  group.members = current;
+  var names = added.map(function (m) { return m.name || '梦角'; }).join('、');
+  addGroupSystemMessage(group, '你邀请 ' + names + ' 加入了群聊');
+  _refreshGroupUi(group);
+  return added.length;
+}
+
+function removeGroupMember(group, id) {
+  if (!isGroupContact(group)) return false;
+  var current = getGroupMemberIds(group);
+  if (current.indexOf(id) === -1) return false;
+  if (current.length <= 1) { toast('群聊至少保留 1 位成员'); return false; }
+  var m = memberById(id);
+  group.members = current.filter(function (x) { return x !== id; });
+  addGroupSystemMessage(group, '你将 ' + ((m && m.name) || '成员') + ' 移出了群聊');
+  _refreshGroupUi(group);
+  return true;
+}
+
 // 梦角/群聊的操作集合（梦角资料页「聊天设置」分组逐行调用）
 function chatInfoAction(act) {
   var contact = getActiveContact();
@@ -263,13 +320,18 @@ function chatInfoAction(act) {
     showView('settings');
     renderSettings('pool:' + contact.id);
   } else if (act === 'members') {
-    var ids = getGroupMemberIds(contact);
-    showSheet('群成员（' + ids.length + '）', ids.map(function (id) {
-      var m = memberById(id);
-      return { label: m ? (avatarText(contactAvatar(m), ' ') + ' ' + m.name) : '已删除', act: 'm_' + id };
-    }).concat([{ label: '取消', act: 'cancel', cancel: true }]), function (ma) {
-      if (ma.indexOf('m_') === 0) openChat(ma.slice(2));
-    });
+    // 群成员管理页（资料页三级页）：可查看成员、邀请新成员、移出成员
+    if (typeof renderContactInfo === 'function') {
+      renderContactInfo('members');
+    } else {
+      var ids = getGroupMemberIds(contact);
+      showSheet('群成员（' + ids.length + '）', ids.map(function (id) {
+        var m = memberById(id);
+        return { label: m ? (avatarText(contactAvatar(m), ' ') + ' ' + m.name) : '已删除', act: 'm_' + id };
+      }).concat([{ label: '取消', act: 'cancel', cancel: true }]), function (ma) {
+        if (ma.indexOf('m_') === 0) openChat(ma.slice(2));
+      });
+    }
   } else if (act === 'rename') {
     promptModal(group ? '修改群聊名称' : '修改昵称', '', contact.name, function (v) {
       if (!v) return;
@@ -307,6 +369,12 @@ function chatInfoAction(act) {
         : '将删除「' + contact.name + '」、其全部聊天记录与专属字卡库，确定吗？',
       function () {
         contacts = contacts.filter(function (c) { return c.id !== contact.id; });
+        // 删除梦角后，把 TA 从所有群聊成员名单里清掉，避免留下失效成员
+        contacts.forEach(function (x) {
+          if (isGroupContact(x) && Array.isArray(x.members)) {
+            x.members = x.members.filter(function (mid) { return mid !== contact.id; });
+          }
+        });
         purgeContactData(contact.id, contact);
         saveData();
         activeContactId = null;
