@@ -834,7 +834,14 @@ function _questionCardHTML(msg) {
     var shown = isIdxAnswer
       ? msg.answer.map(function (idx) { return opts[idx] != null ? String(opts[idx]) : ''; }).join('、')
       : msg.answer.map(function (a) { return String(a); }).join('、');
-    answerLine = '<div class="question-answer-line"><span class="question-answer-label">TA 的选择</span><span class="question-answer-val">' + escapeHtml(shown) + '</span></div>';
+    // 群聊作答卡标明是哪位成员选的；单聊沿用「TA 的选择」
+    var answerWho = 'TA';
+    if (msg.sender !== 'user' && msg.senderId && typeof memberById === 'function') {
+      var answerMember = memberById(msg.senderId);
+      if (answerMember && answerMember.name) answerWho = answerMember.name;
+    }
+    var whoLabel = (answerWho === 'TA') ? 'TA 的选择' : (escapeHtml(answerWho) + '的选择');
+    answerLine = '<div class="question-answer-line"><span class="question-answer-label">' + whoLabel + '</span><span class="question-answer-val">' + escapeHtml(shown) + '</span></div>';
   }
   return '<div class="question-card' + (answered ? ' question-card-answer' : '') + '" data-id="' + msg.id + '">'
     + '<div class="question-card-q"><span class="question-card-icon">' + icon + '</span><span class="question-card-text">' + q + '</span>' + modeTag + '</div>'

@@ -219,6 +219,23 @@ function notifyDeliver(cid, title, body, kind) {
 function _nbMsgBody(msg, cid) {
   var t = '';
   if (msg.type === 'redpacket') t = '🧧 收到一个红包';
+  else if (msg.type === 'question') {
+    var qopts = Array.isArray(msg.options) ? msg.options : [];
+    var ans = Array.isArray(msg.answer) ? msg.answer : [];
+    if (ans.length) {
+      var isIdxAns = ans.every(function (a) {
+        var n = (typeof a === 'number') ? a : (typeof a === 'string' && a.trim() !== '' ? Number(a) : NaN);
+        return Number.isInteger(n) && n >= 0 && n < qopts.length;
+      });
+      var picks = ans.map(function (a) {
+        if (isIdxAns) return qopts[Number(a)] != null ? String(qopts[Number(a)]) : '';
+        return String(a);
+      }).filter(function (x) { return x !== ''; });
+      t = picks.length ? ('选择了 ' + picks.join('、')) : '回答了问题';
+    } else {
+      t = msg.text || msg.question || '';
+    }
+  }
   else if (msg.type === 'invite') {
     var inv = msg.inviteData || {};
     var subj = inv.subject || '';

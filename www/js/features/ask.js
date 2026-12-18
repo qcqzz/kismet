@@ -2,6 +2,8 @@
 /* 我发问题卡片 → 梦角随机延迟(10s~60s)作答卡片 */
 
 var _askChoiceMode = 'single';
+// 打开弹窗时锁定目标会话：弹窗期间切到别的会话（如点通知）也不会把问题发错群/发错人
+var _askTargetCid = null;
 
 function initAsk() {
   var addBtn = document.getElementById('ask-add-option');
@@ -79,6 +81,7 @@ window.addAskOption = addAskOption;
 
 function openAskModal() {
   if (window.dismissMorePanel) window.dismissMorePanel();
+  _askTargetCid = activeContactId || null;
   setAskMode('single');
   var c = document.getElementById('ask-options-container');
   if (c) {
@@ -96,6 +99,16 @@ window.openAskModal = openAskModal;
 function askQuestionSend() {
   var inp = document.getElementById('ask-question-input');
   if (!inp) return;
+  var targetCid = _askTargetCid || activeContactId;
+  if (!targetCid || !contactAlive(targetCid)) {
+    toast('会话已不存在，无法发送问题');
+    hideModal(document.getElementById('ask-modal'));
+    inp.value = '';
+    var gone = document.getElementById('ask-options-container');
+    if (gone) gone.innerHTML = '';
+    _askTargetCid = null;
+    return;
+  }
   var t = inp.value.trim();
   if (!t) { toast('先输入你想问的问题呀'); return; }
   var opts = _askOptionValues();
@@ -104,15 +117,19 @@ function askQuestionSend() {
   inp.value = '';
   var c = document.getElementById('ask-options-container');
   if (c) c.innerHTML = '';
+  _askTargetCid = null;
 
+  var targetContact = contacts.find(function (x) { return x.id === targetCid; }) || null;
+  var targetGroup = isGroupContact(targetContact) ? targetContact : null;
+  var mode = _askChoiceMode;
   addMessage({
     id: newId(),
-    contactId: activeContactId,
+    contactId: targetCid,
     sender: 'user',
     text: t,
     question: t,
     options: opts,
-    choiceMode: _askChoiceMode,
+    choiceMode: mode,
     answer: null,
     timestamp: Date.now(),
     status: 'sent',
@@ -122,14 +139,41 @@ function askQuestionSend() {
     type: 'question'
   });
   playSound('my_send');
-  var partner = _rpPartnerName_ask();
+
+  // 群聊：每位未禁言的成员各自独立排期、独立作答，各生成一张带发送人的作答卡
+  if (targetGroup) {
+    if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(targetGroup, true);
+    var memberIds = getGroupMemberIds(targetGroup);
+    var eligible = memberIds.filter(function (id) {
+      return !(typeof isGroupMemberMuted === 'function' && isGroupMemberMuted(targetGroup, id));
+    });
+    if (!eligible.length) {
+      toast(memberIds.length ? '群成员都在禁言中，暂时不会回答' : '群里没有可以回答的成员');
+      return;
+    }
+    eligible.forEach(function (id) {
+      _scheduleQuestionAnswer({
+        question: t,
+        options: opts,
+        choiceMode: mode,
+        contactId: targetCid,
+        senderId: id
+      });
+    });
+    var mutedCount = memberIds.length - eligible.length;
+    toast('已发到群里，' + eligible.length + ' 位成员正在思考…'
+      + (mutedCount ? '（' + mutedCount + ' 位禁言中不会回答）' : ''));
+    return;
+  }
+
+  var partner = _rpPartnerName_ask(targetContact);
   toast('已发给' + partner + '，TA 正在思考…');
-  _scheduleQuestionAnswer({ question: t, options: opts, choiceMode: _askChoiceMode, contactId: activeContactId });
+  _scheduleQuestionAnswer({ question: t, options: opts, choiceMode: mode, contactId: targetCid });
 }
 window.askQuestionSend = askQuestionSend;
 
-function _rpPartnerName_ask() {
-  var c = getActiveContact();
+function _rpPartnerName_ask(contact) {
+  var c = contact || getActiveContact();
   return (c && c.name) ? c.name : '对方';
 }
 
@@ -137,12 +181,22 @@ function _scheduleQuestionAnswer(data) {
   var opts = Array.isArray(data.options) ? data.options.slice() : [];
   if (!opts.length) return;
   var chatId = data.contactId || activeContactId;   // 问题发给谁，答案就回给谁
+  var senderId = data.senderId || null;             // 群聊：这张作答卡属于哪位成员
   var mode = data.choiceMode === 'multiple' ? 'multiple' : 'single';
   var amin = Number(settings.askDelayMin) || 10000;
   var amax = Number(settings.askDelayMax) || 60000;
   if (amax < amin) amax = amin;
   var delay = amin + Math.random() * (amax - amin);
   setTimeout(function () {
+    if (!contactAlive(chatId)) return;   // 梦角 / 群聊已删
+    var targetContact = contacts.find(function (x) { return x.id === chatId; }) || null;
+    if (senderId) {
+      // 群聊成员作答：期间被移出群聊或被禁言（含全员禁言）就不再作答
+      if (!targetContact || !isGroupContact(targetContact)) return;
+      if (getGroupMemberIds(targetContact).indexOf(senderId) === -1) return;
+      if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(targetContact, true);
+      if (typeof isGroupMemberMuted === 'function' && isGroupMemberMuted(targetContact, senderId)) return;
+    }
     var idx = [];
     for (var i = 0; i < opts.length; i++) idx.push(i);
     for (var n = idx.length - 1; n > 0; n--) {
@@ -161,11 +215,11 @@ function _scheduleQuestionAnswer(data) {
     }
     var answer = plan.slice();
 
-    if (!contactAlive(chatId)) return;   // 梦角已删
     addMessage({
       id: newId(),
       contactId: chatId,
       sender: 'partner',
+      senderId: senderId,
       text: data.question,
       question: data.question,
       options: opts,
