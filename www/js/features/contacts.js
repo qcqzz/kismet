@@ -312,21 +312,29 @@ function removeGroupMember(group, id) {
   if (current.length <= 1) { toast('群聊至少保留 1 位成员'); return false; }
   var m = memberById(id);
   group.members = current.filter(function (x) { return x !== id; });
-  // 移出群聊时自动清除该成员的禁言状态
+  // 移出群聊时自动清除该成员的禁言状态与管理员身份
   if (group.mutedMembers && typeof group.mutedMembers === 'object') delete group.mutedMembers[id];
+  if (group.adminMuted && typeof group.adminMuted === 'object') delete group.adminMuted[id];
+  if (Array.isArray(group.adminIds)) group.adminIds = group.adminIds.filter(function (x) { return x !== id; });
   addGroupSystemMessage(group, '你将 ' + ((m && m.name) || '成员') + ' 移出了群聊');
   _refreshGroupUi(group);
   return true;
 }
 
-// ---------- 群聊禁言操作（单个成员 / 全员；0 = 直到手动解除） ----------
+// ---------- 群聊禁言操作（单个成员 / 全员；管理员禁言） ----------
 function muteGroupMember(group, id, until, label) {
   if (!isGroupContact(group)) return false;
   if (getGroupMemberIds(group).indexOf(id) === -1) return false;
   if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(group, true);
+  // 管理员施加的禁言不能通过重新禁言覆盖成可手动解除
+  if (isGroupMemberMutedByAdmin(group, id) && _isMuteActive(getMemberMuteUntil(group, id))) return false;
   var u = _muteUntilOf(until);
   if (u === null) u = 0;
   _groupMutedMap(group)[id] = u;
+  if (group.adminMuted && typeof group.adminMuted === 'object') {
+    delete group.adminMuted[id];
+    if (!Object.keys(group.adminMuted).length) delete group.adminMuted;
+  }
   var m = memberById(id);
   var name = (m && m.name) || '成员';
   addGroupSystemMessage(group, '你将 ' + name + ' 禁言了 ' + (label || _muteUntilText(u)));
@@ -338,7 +346,10 @@ function unmuteGroupMember(group, id) {
   if (!isGroupContact(group)) return false;
   var map = _groupMutedMap(group);
   if (!Object.prototype.hasOwnProperty.call(map, id)) return false;
+  // 管理员施加的禁言不能手动解除，只能到期自动恢复
+  if (isGroupMemberMutedByAdmin(group, id) && _isMuteActive(getMemberMuteUntil(group, id))) return false;
   delete map[id];
+  if (group.adminMuted && Object.prototype.hasOwnProperty.call(group.adminMuted, id)) delete group.adminMuted[id];
   var m = memberById(id);
   addGroupSystemMessage(group, ((m && m.name) || '成员') + ' 的禁言已解除');
   _refreshGroupUi(group);
@@ -363,6 +374,115 @@ function clearGroupAllMute(group) {
   addGroupSystemMessage(group, '全员禁言已解除');
   _refreshGroupUi(group);
   return true;
+}
+
+// ---------- 群内管理员身份 ----------
+function setGroupAdmin(group, id, makeAdmin) {
+  if (!isGroupContact(group)) return false;
+  if (!id || getGroupMemberIds(group).indexOf(id) === -1) return false;
+  var list = groupAdminIds(group);
+  var has = list.indexOf(id) !== -1;
+  var next = !!makeAdmin;
+  if (has === next) return false;
+  if (next) list.push(id);
+  else list = list.filter(function (x) { return x !== id; });
+  group.adminIds = list;
+  var m = memberById(id);
+  var name = (m && m.name) || '成员';
+  addGroupSystemMessage(group, next ? ('你将 ' + name + ' 设为管理员') : ('你取消了 ' + name + ' 的管理员身份'));
+  _refreshGroupUi(group);
+  return true;
+}
+
+// 管理员禁言其他成员：写入与手动禁言相同的 mutedMembers，并用 adminMuted 标记不可手动解除
+function adminMuteGroupMember(group, adminId, targetId, until, label) {
+  if (!isGroupContact(group)) return false;
+  if (!isGroupAdmin(group, adminId)) return false;
+  var memberIds = getGroupMemberIds(group);
+  if (memberIds.indexOf(adminId) === -1) return false;
+  if (isGroupMemberMuted(group, adminId)) return false;
+  if (!targetId || targetId === adminId || memberIds.indexOf(targetId) === -1) return false;
+  if (isGroupMemberMuted(group, targetId)) return false;
+  var u = _muteUntilOf(until);
+  if (u === null || u <= Date.now()) return false;
+  _groupMutedMap(group)[targetId] = u;
+  _groupAdminMutedMap(group)[targetId] = true;
+  var admin = memberById(adminId);
+  var target = memberById(targetId);
+  addGroupSystemMessage(group, ((admin && admin.name) || '管理员') + ' 将 ' +
+    ((target && target.name) || '成员') + ' 禁言了 ' + (label || _muteUntilText(u)));
+  _refreshGroupUi(group);
+  return true;
+}
+
+// 管理员禁言用户：只对所在群生效，不能手动解除，到期自动恢复
+function adminMuteGroupUser(group, adminId, until, label) {
+  if (!isGroupContact(group)) return false;
+  if (!isGroupAdmin(group, adminId)) return false;
+  if (getGroupMemberIds(group).indexOf(adminId) === -1) return false;
+  if (isGroupMemberMuted(group, adminId)) return false;
+  if (isGroupUserMuted(group)) return false;
+  var u = _muteUntilOf(until);
+  if (u === null || u <= Date.now()) return false;
+  group.userMuteUntil = u;
+  group.userMutedBy = adminId;
+  var admin = memberById(adminId);
+  addGroupSystemMessage(group, ((admin && admin.name) || '管理员') + ' 将你禁言了 ' + (label || _muteUntilText(u)));
+  _refreshGroupUi(group);
+  return true;
+}
+
+function _groupAdminMuteTargets(group, adminId) {
+  var targets = [];
+  getGroupMemberIds(group).forEach(function (id) {
+    if (id === adminId) return;
+    if (isGroupMemberMuted(group, id)) return;
+    targets.push({ kind: 'member', id: id });
+  });
+  if (!isGroupUserMuted(group)) targets.push({ kind: 'user' });
+  return targets;
+}
+
+// 管理员回复互动后的概率触发：每次机会在 3%~10% 之间随机取本次概率，
+// 命中后随机禁言一位其他未禁言成员或用户，时长从 10 分钟~6 小时中随机。
+function _maybeGroupAdminMute(group, adminId, chatId) {
+  if (!isGroupContact(group) || !adminId) return false;
+  if (!contacts.some(function (c) { return c && c.id === group.id; })) return false;
+  if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(group, true);
+  if (!isGroupAdmin(group, adminId)) return false;
+  if (getGroupMemberIds(group).indexOf(adminId) === -1) return false;
+  if (isGroupMemberMuted(group, adminId)) return false;
+  var targets = _groupAdminMuteTargets(group, adminId);
+  if (!targets.length) return false;
+  var chance = randomBetween(GROUP_ADMIN_MUTE_CHANCE_MIN, GROUP_ADMIN_MUTE_CHANCE_MAX);
+  if (Math.random() * 100 >= chance) return false;
+  var target = randomOf(targets);
+  var dur = randomOf(GROUP_MUTE_DURATIONS);
+  if (!dur) return false;
+  var until = Date.now() + dur.minutes * 60000;
+  var admin = memberById(adminId);
+  var adminName = (admin && admin.name) || '管理员';
+  var ok = false;
+  if (target.kind === 'user') {
+    ok = adminMuteGroupUser(group, adminId, until, dur.label);
+    if (ok && activeContactId === group.id) {
+      toast(adminName + ' 将你禁言了（' + dur.label + '）');
+    }
+  } else {
+    ok = adminMuteGroupMember(group, adminId, target.id, until, dur.label);
+    if (ok && activeContactId === group.id) {
+      var tm = memberById(target.id);
+      toast(adminName + ' 将 ' + ((tm && tm.name) || '成员') + ' 禁言了（' + dur.label + '）');
+    }
+  }
+  if (ok) {
+    var ciView = document.getElementById('view-contactinfo');
+    if (activeContactId === group.id && typeof _ciSub !== 'undefined' && _ciSub === 'members'
+        && ciView && ciView.classList.contains('active') && typeof renderContactInfo === 'function') {
+      renderContactInfo('members');
+    }
+  }
+  return ok;
 }
 
 // 梦角/群聊的操作集合（梦角资料页「聊天设置」分组逐行调用）
@@ -440,6 +560,12 @@ function chatInfoAction(act) {
           }
           if (isGroupContact(x) && x.mutedMembers && typeof x.mutedMembers === 'object') {
             delete x.mutedMembers[contact.id];
+          }
+          if (isGroupContact(x) && x.adminMuted && typeof x.adminMuted === 'object') {
+            delete x.adminMuted[contact.id];
+          }
+          if (isGroupContact(x) && Array.isArray(x.adminIds)) {
+            x.adminIds = x.adminIds.filter(function (mid) { return mid !== contact.id; });
           }
         });
         purgeContactData(contact.id, contact);

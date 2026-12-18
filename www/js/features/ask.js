@@ -80,6 +80,8 @@ function addAskOption() {
 window.addAskOption = addAskOption;
 
 function openAskModal() {
+  var askActive = getActiveContact();
+  if (isGroupContact(askActive) && typeof blockGroupUserAction === 'function' && blockGroupUserAction(askActive)) return;
   if (window.dismissMorePanel) window.dismissMorePanel();
   _askTargetCid = activeContactId || null;
   setAskMode('single');
@@ -109,6 +111,9 @@ function askQuestionSend() {
     _askTargetCid = null;
     return;
   }
+  var targetContact = contacts.find(function (x) { return x.id === targetCid; }) || null;
+  var targetGroup = isGroupContact(targetContact) ? targetContact : null;
+  if (targetGroup && typeof blockGroupUserAction === 'function' && blockGroupUserAction(targetGroup)) return;
   var t = inp.value.trim();
   if (!t) { toast('先输入你想问的问题呀'); return; }
   var opts = _askOptionValues();
@@ -119,8 +124,6 @@ function askQuestionSend() {
   if (c) c.innerHTML = '';
   _askTargetCid = null;
 
-  var targetContact = contacts.find(function (x) { return x.id === targetCid; }) || null;
-  var targetGroup = isGroupContact(targetContact) ? targetContact : null;
   var mode = _askChoiceMode;
   addMessage({
     id: newId(),
@@ -233,6 +236,13 @@ function _scheduleQuestionAnswer(data) {
       type: 'question'
     });
     playSound('partner_message');
+
+    // 群聊管理员作答也算一次互动：按概率触发禁言
+    if (senderId && targetContact && isGroupContact(targetContact)
+        && typeof isGroupAdmin === 'function' && isGroupAdmin(targetContact, senderId)
+        && typeof _maybeGroupAdminMute === 'function') {
+      _maybeGroupAdminMute(targetContact, senderId, chatId);
+    }
 
     // 梦角作答后，把未读消息标记为已读（只处理当前正在看的那一段会话）
     if (chatId === activeContactId) {

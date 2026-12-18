@@ -34,6 +34,8 @@ function initInputBar() {
     } else if (act === 'ask') {
       if (window.openAskModal) window.openAskModal();
     } else if (act === 'image') {
+      var imgC = getActiveContact();
+      if (isGroupContact(imgC) && typeof blockGroupUserAction === 'function' && blockGroupUserAction(imgC)) return;
       document.getElementById('image-input').click();
     }
   });
@@ -53,6 +55,8 @@ function initInputBar() {
     this.value = '';
     if (!file) return;
     if (file.size > MAX_IMAGE_SIZE) { toast('图片不能超过5MB'); return; }
+    var pickContact = contacts.find(function (x) { return x.id === activeContactId; }) || null;
+    if (pickContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(pickContact)) return;
     // 压缩是异步的：选图时就锁定会话和引用，中途切到别的梦角也不能发错人。
     var imageCid = activeContactId;
     var imageReplyTo = currentReplyTo ? snapshotReplyTarget(currentReplyTo) : null;
@@ -124,6 +128,8 @@ function hideAllPopups() {
 // imageCid / imageReplyTo 由选图时锁定，避免异步压缩期间切会话导致发错人。
 function sendImageMessage(dataUrl, imageCid, imageReplyTo) {
   var cid = imageCid || activeContactId;
+  var targetContact = contacts.find(function (x) { return x.id === cid; }) || null;
+  if (targetContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(targetContact)) return;
   var quote = (imageReplyTo !== undefined) ? imageReplyTo : snapshotReplyTarget(currentReplyTo);
   var msg = {
     id: newId(), contactId: cid, sender: 'user',
@@ -172,6 +178,9 @@ function doMyPoke(action, targetId) {
     toast('还没有「我的拍一拍」动作，去设置里添加');
     return;
   }
+  var activeC = getActiveContact();
+  var activeGroup = isGroupContact(activeC) ? activeC : null;
+  if (activeGroup && typeof blockGroupUserAction === 'function' && blockGroupUserAction(activeGroup)) return;
   var act = action || randomOf(pool);
   // 只带发起人前缀，不带接收人后缀；前缀用用户自己设置的昵称
   var who = (homeProfile && homeProfile.name) || '我';
@@ -186,8 +195,6 @@ function doMyPoke(action, targetId) {
   playSound('my_poke');
 
   // 群聊中目标成员被禁言 / 全员禁言：记录你的拍一拍，但 TA 不会回应
-  var activeC = getActiveContact();
-  var activeGroup = isGroupContact(activeC) ? activeC : null;
   if (activeGroup && typeof isGroupMemberMuted === 'function' && isGroupMemberMuted(activeGroup, targetId || null)) {
     var tm = targetId ? memberById(targetId) : null;
     toast((tm && tm.name ? tm.name : '对方') + ' 正在禁言中，不会回应');
@@ -219,6 +226,7 @@ function triggerContinue() {
   var chatId = activeContactId;   // 锁定发起时的会话，切走也不会发错地方
   var contact = getActiveContact();
   var group = isGroupContact(contact) ? contact : null;
+  if (group && typeof blockGroupUserAction === 'function' && blockGroupUserAction(group)) return;
   var memberIds = [];
   if (group) {
     if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(group, true);
@@ -236,6 +244,10 @@ function triggerContinue() {
     if (!text) { if (chatId === activeContactId) toast('字卡库为空，请到设置中添加'); return; }
     var quote = group ? pickPartnerQuote(chatId, senderId, { chance: 0.7 }) : null;
     deliverPartnerMsg(text, senderId, { contactId: chatId, replyTo: quote });
+    if (group && senderId && typeof _maybeGroupAdminMute === 'function'
+        && typeof isGroupAdmin === 'function' && isGroupAdmin(group, senderId)) {
+      _maybeGroupAdminMute(group, senderId, chatId);
+    }
     // 表情混入：和正常回复一致，20% 概率补发一条字卡库表情包
     var sPool = stickersFor(senderId || chatId);
     if (settings.emojiMixEnabled && sPool.length && Math.random() < 0.2) {
@@ -317,6 +329,8 @@ function initVoiceHold() {
     e.preventDefault();
     if (!activeContactId) return;
     if (voiceRequesting || (mediaRecorder && mediaRecorder.state === 'recording')) return;
+    var startContact = contacts.find(function (x) { return x.id === activeContactId; }) || null;
+    if (startContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(startContact)) return;
 
     // 录音开始就锁定会话和引用：松手前可能已经切到别的梦角。
     var voiceCid = activeContactId;
@@ -379,6 +393,9 @@ function initVoiceHold() {
         voiceChunks = [];
         if (recordFailed || cancelRecord || session !== voiceSession) return;
         if (!chunks.length) { toast('没有录到声音'); return; }
+        // 录音期间若被管理员禁言，松手后也不再发出语音
+        var voiceTarget = contacts.find(function (x) { return x.id === voiceCid; }) || null;
+        if (voiceTarget && typeof blockGroupUserAction === 'function' && blockGroupUserAction(voiceTarget)) return;
         var dur = Math.max(1, Math.round((Date.now() - recordStartTs) / 1000));
         var blob = new Blob(chunks, { type: type });
         if (typeof AudioStore === 'undefined' || !AudioStore.put) {
@@ -540,9 +557,11 @@ function openMentionPicker(anchor) {
   var items = ids.map(function (id) {
     var m = memberById(id);
     var nm = (m && m.name) || '梦角';
+    var adminTag = (typeof isGroupAdmin === 'function' && isGroupAdmin(c, id))
+      ? ' <span class="mention-admin-tag">（管理员）</span>' : '';
     var mutedTag = (typeof isGroupMemberMuted === 'function' && isGroupMemberMuted(c, id))
       ? ' <span class="mention-muted-tag">（禁言中）</span>' : '';
-    return { label: escapeHtml(avatarText(contactAvatar(m), '🌷')) + '  @' + escapeHtml(nm) + mutedTag, act: 'mn_' + id };
+    return { label: escapeHtml(avatarText(contactAvatar(m), '🌷')) + '  @' + escapeHtml(nm) + adminTag + mutedTag, act: 'mn_' + id };
   });
   items.push({ label: '取消', act: 'cancel', cancel: true });
   showSheet('@ 群成员', items, function (act) {

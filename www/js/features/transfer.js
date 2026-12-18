@@ -116,6 +116,8 @@ function _pushRedpacket(sender, greeting, amount, contactId) {
 function openTransfer() {
   var modal = document.getElementById('transfer-modal');
   if (!modal) return;
+  var tfContact = contacts.find(function (x) { return x.id === activeContactId; }) || null;
+  if (tfContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(tfContact)) return;
   var amountInput = document.getElementById('transfer-amount-input');
   if (amountInput) { amountInput.value = ''; amountInput.classList.remove('correct'); }
   showModal(modal);
@@ -149,6 +151,8 @@ function _markPreset(el) {
 }
 
 function doUserTransfer() {
+  var tfContact = contacts.find(function (x) { return x.id === activeContactId; }) || null;
+  if (tfContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(tfContact)) return;
   var amt = _parseAmount();
   if (amt == null) { _setTransferHint('请输入大于 0 的金额', true); return; }
 

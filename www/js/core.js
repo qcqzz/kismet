@@ -283,15 +283,64 @@ function groupMemberNamesText(group) {
 }
 
 // ---------- 群聊禁言（单个成员 / 全员；支持定时与手动解除） ----------
-// 数据结构：group.mutedMembers = { contactId: untilTs }（0 = 直到手动解除）
-// group.muteAllUntil = untilTs（字段不存在 = 未开启；0 = 直到手动解除）
+// 数据结构：
+//   group.mutedMembers = { contactId: untilTs }（0 = 直到手动解除，旧存档兼容）
+//   group.adminMuted   = { contactId: true }（管理员施加的禁言，不能手动解除）
+//   group.muteAllUntil = untilTs（字段不存在 = 未开启；0 = 直到手动解除，旧存档兼容）
+//   group.userMuteUntil = untilTs（管理员禁言用户，只对所在群生效，不能手动解除）
+//   group.userMutedBy  = adminContactId
+//   group.adminIds     = [contactId]（群内管理员，可概率禁言其他成员或用户）
 // 到期后自动恢复；到期与解除都会插入系统提示并随存档/备份持久化。
+var GROUP_MUTE_DURATIONS = [
+  { minutes: 10, label: '10 分钟' },
+  { minutes: 20, label: '20 分钟' },
+  { minutes: 30, label: '30 分钟' },
+  { minutes: 60, label: '1 小时' },
+  { minutes: 120, label: '2 小时' },
+  { minutes: 180, label: '3 小时' },
+  { minutes: 240, label: '4 小时' },
+  { minutes: 300, label: '5 小时' },
+  { minutes: 360, label: '6 小时' }
+];
+// 管理员在群里回复互动时，每次获得一次出手机会，本次概率在 3%~10% 之间随机
+var GROUP_ADMIN_MUTE_CHANCE_MIN = 3;
+var GROUP_ADMIN_MUTE_CHANCE_MAX = 10;
+
 function _groupMutedMap(group) {
   if (!group) return {};
   if (!group.mutedMembers || typeof group.mutedMembers !== 'object' || Array.isArray(group.mutedMembers)) {
     group.mutedMembers = {};
   }
   return group.mutedMembers;
+}
+
+function _groupAdminMutedMap(group) {
+  if (!group) return {};
+  if (!group.adminMuted || typeof group.adminMuted !== 'object' || Array.isArray(group.adminMuted)) {
+    group.adminMuted = {};
+  }
+  return group.adminMuted;
+}
+
+function isGroupMemberMutedByAdmin(group, id) {
+  if (!isGroupContact(group) || !id) return false;
+  var m = group.adminMuted;
+  return !!(m && typeof m === 'object' && !Array.isArray(m) && m[id]);
+}
+
+// 群内管理员身份：只认仍在群里的成员
+function groupAdminIds(group) {
+  if (!isGroupContact(group) || !Array.isArray(group.adminIds)) return [];
+  var memberIds = getGroupMemberIds(group);
+  var out = [];
+  group.adminIds.forEach(function (id) {
+    if (id && memberIds.indexOf(id) !== -1 && out.indexOf(id) === -1) out.push(id);
+  });
+  return out;
+}
+
+function isGroupAdmin(group, id) {
+  return !!id && groupAdminIds(group).indexOf(id) !== -1;
 }
 
 function _muteUntilOf(v) {
@@ -314,6 +363,15 @@ function getGroupAllMuteUntil(group) {
   return _muteUntilOf(group.muteAllUntil);
 }
 
+function getGroupUserMuteUntil(group) {
+  if (!isGroupContact(group) || !Object.prototype.hasOwnProperty.call(group, 'userMuteUntil')) return null;
+  return _muteUntilOf(group.userMuteUntil);
+}
+
+function isGroupUserMuted(group, now) {
+  return _isMuteActive(getGroupUserMuteUntil(group), now);
+}
+
 function _isMuteActive(until, now) {
   if (until === null) return false;
   now = (typeof now === 'number') ? now : Date.now();
@@ -330,6 +388,16 @@ function isGroupMemberMuted(group, id, now) {
   if (isGroupAllMuted(group, now)) return true;
   if (!id) return false;
   return _isMuteActive(getMemberMuteUntil(group, id), now);
+}
+
+// 用户在群聊里被管理员禁言时的统一拦截：提示解禁时间并返回 true。
+// 只影响该群聊的发言/互动，其他会话不受影响。
+function blockGroupUserAction(group) {
+  if (!isGroupContact(group)) return false;
+  _pruneGroupMutes(group, true);
+  if (!isGroupUserMuted(group)) return false;
+  toast('你正在禁言中，' + _muteUntilText(getGroupUserMuteUntil(group)) + ' 才能发言');
+  return true;
 }
 
 function _muteClock(ts) {
@@ -350,15 +418,19 @@ function _pruneGroupMutes(group, withSystemMsg) {
   var now = Date.now();
   var changed = false;
   var map = _groupMutedMap(group);
+  var adminMap = (group.adminMuted && typeof group.adminMuted === 'object' && !Array.isArray(group.adminMuted))
+    ? group.adminMuted : null;
   Object.keys(map).forEach(function (id) {
     var until = _muteUntilOf(map[id]);
     if (until === null) {
       delete map[id];
+      if (adminMap && Object.prototype.hasOwnProperty.call(adminMap, id)) delete adminMap[id];
       changed = true;
       return;
     }
     if (until > 0 && until <= now) {
       delete map[id];
+      if (adminMap && Object.prototype.hasOwnProperty.call(adminMap, id)) delete adminMap[id];
       changed = true;
       if (withSystemMsg && typeof addGroupSystemMessage === 'function') {
         var m = memberById(id);
@@ -366,12 +438,43 @@ function _pruneGroupMutes(group, withSystemMsg) {
       }
     }
   });
+  if (adminMap) {
+    var orphan = false;
+    Object.keys(adminMap).forEach(function (id) {
+      if (!Object.prototype.hasOwnProperty.call(map, id)) {
+        delete adminMap[id];
+        orphan = true;
+      }
+    });
+    if (orphan) {
+      changed = true;
+      if (!Object.keys(adminMap).length) delete group.adminMuted;
+    }
+  }
   var allUntil = getGroupAllMuteUntil(group);
   if (allUntil !== null && allUntil > 0 && allUntil <= now) {
     delete group.muteAllUntil;
     changed = true;
     if (withSystemMsg && typeof addGroupSystemMessage === 'function') {
       addGroupSystemMessage(group, '全员禁言已解除');
+    }
+  }
+  // 用户被管理员禁言到期：自动恢复该群发言并提示
+  if (Object.prototype.hasOwnProperty.call(group, 'userMuteUntil')) {
+    var userUntil = _muteUntilOf(group.userMuteUntil);
+    var userExpired = userUntil !== null && userUntil > 0 && userUntil <= now;
+    if (userUntil === null || userExpired) {
+      delete group.userMuteUntil;
+      if (Object.prototype.hasOwnProperty.call(group, 'userMutedBy')) delete group.userMutedBy;
+      changed = true;
+      if (userExpired) {
+        if (withSystemMsg && typeof addGroupSystemMessage === 'function') {
+          addGroupSystemMessage(group, '你的禁言已解除');
+        }
+        if (activeContactId === group.id && typeof toast === 'function') {
+          toast('你的禁言已解除，可以发言了');
+        }
+      }
     }
   }
   if (changed && typeof saveData === 'function') saveData();
@@ -389,26 +492,37 @@ function _nextGroupMuteExpiry(group) {
   });
   var allUntil = getGroupAllMuteUntil(group);
   if (allUntil !== null && allUntil > now && (next === 0 || allUntil < next)) next = allUntil;
+  var userUntil = getGroupUserMuteUntil(group);
+  if (userUntil !== null && userUntil > now && (next === 0 || userUntil < next)) next = userUntil;
   return next;
 }
 
 function _groupMuteBannerText(group) {
   if (!isGroupContact(group)) return '';
   var now = Date.now();
+  var parts = [];
+  var userUntil = getGroupUserMuteUntil(group);
+  if (_isMuteActive(userUntil, now)) {
+    parts.push('你被禁言中 · ' + _muteUntilText(userUntil));
+  }
   var allUntil = getGroupAllMuteUntil(group);
   if (_isMuteActive(allUntil, now)) {
-    return '全员禁言中 · ' + _muteUntilText(allUntil) + ' · 点击管理';
+    parts.push('全员禁言中 · ' + _muteUntilText(allUntil));
+  } else {
+    var names = [];
+    getGroupMemberIds(group).forEach(function (id) {
+      var until = getMemberMuteUntil(group, id);
+      if (!_isMuteActive(until, now)) return;
+      var m = memberById(id);
+      names.push((m && m.name ? m.name : '成员') + '（' + _muteUntilText(until) + '）');
+    });
+    if (names.length) {
+      var shown = names.length > 2 ? (names.slice(0, 2).join('、') + ' 等 ' + names.length + ' 人') : names.join('、');
+      parts.push('禁言中：' + shown);
+    }
   }
-  var names = [];
-  getGroupMemberIds(group).forEach(function (id) {
-    var until = getMemberMuteUntil(group, id);
-    if (!_isMuteActive(until, now)) return;
-    var m = memberById(id);
-    names.push((m && m.name ? m.name : '成员') + '（' + _muteUntilText(until) + '）');
-  });
-  if (!names.length) return '';
-  var shown = names.length > 2 ? (names.slice(0, 2).join('、') + ' 等 ' + names.length + ' 人') : names.join('、');
-  return '禁言中：' + shown + ' · 点击管理';
+  if (!parts.length) return '';
+  return parts.join(' · ') + ' · 点击管理';
 }
 
 // 聊天页顶部的禁言提示条 + 到期自动恢复定时器（只跟踪当前打开的群聊）
@@ -1089,6 +1203,11 @@ function sendMessage(textOverride, type, contactIdOverride) {
   if (!text && type === 'normal') return;
   if (!cid) return;
 
+  // 用户在群聊里被管理员禁言：该群禁止发言（草稿保留，不移除输入内容）
+  var contactForMsg = contacts.find(function (c) { return c.id === cid; }) || null;
+  var groupForMsg = isGroupContact(contactForMsg) ? contactForMsg : null;
+  if (groupForMsg && blockGroupUserAction(groupForMsg)) return;
+
   // 斜杠指令（chat 同款）
   if (text && text.startsWith('/') && type === 'normal') {
     var cmd = text.replace(/\s+/g, '').toLowerCase();
@@ -1109,9 +1228,6 @@ function sendMessage(textOverride, type, contactIdOverride) {
     }
   }
 
-  var contactForMsg = contacts.find(function (c) { return c.id === cid; }) || null;
-  var groupForMsg = isGroupContact(contactForMsg) ? contactForMsg : null;
-  if (groupForMsg) _pruneGroupMutes(groupForMsg, true);
   var mentionIds = groupForMsg ? extractMentionIds(text, groupForMsg) : [];
   var replyTarget = (currentReplyTo && settings.quoteReplyEnabled !== false)
     ? buildUserQuote(currentReplyTo) : null;
@@ -1328,6 +1444,7 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   var replyCount = Math.random() < 0.75 ? 1 : (Math.random() < 0.95 ? 2 : 3);
 
   var totalDelay = 0;
+  var adminRolled = {};
   for (var i = 0; i < replyCount; i++) {
     totalDelay += Math.round(randomBetween(settings.replyDelayMin, settings.replyDelayMax));
     var senderId = forcedId || (group ? randomOf(replyCapable) : null);
@@ -1365,11 +1482,23 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
               preferUserMsg: index === 0 && !!forcedId
             });
           }
+          var delivered = false;
           if (slotVoice) {
             deliverPartnerVoice(slotVoice, sId, chatId, quote);
+            delivered = true;
           } else {
             var text = pickReply(target);
-            if (text) deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
+            if (text) {
+              deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
+              delivered = true;
+            }
+          }
+          // 管理员梦角回复互动后，按 3%~10% 随机概率禁言一位未禁言成员或你
+          if (delivered && group && sId && !adminRolled[sId]) {
+            adminRolled[sId] = true;
+            if (typeof _maybeGroupAdminMute === 'function' && isGroupAdmin(group, sId)) {
+              _maybeGroupAdminMute(group, sId, chatId);
+            }
           }
           if (slotSticker) {
             // 400~1000ms 后补一条纯图片消息

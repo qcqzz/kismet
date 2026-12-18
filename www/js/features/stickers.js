@@ -157,6 +157,8 @@ function _sendStickerById(id) {
   var s = myStickerLibrary.find(function (x) { return x.id === id; });
   if (!s) return;
   var cid = activeContactId;
+  var stickerTarget = contacts.find(function (x) { return x.id === cid; }) || null;
+  if (stickerTarget && typeof blockGroupUserAction === 'function' && blockGroupUserAction(stickerTarget)) return;
   var msg = {
     id: newId(), contactId: cid, sender: 'user',
     text: '', image: s.src, voice: null,
