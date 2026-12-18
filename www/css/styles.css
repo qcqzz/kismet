@@ -3279,7 +3279,6 @@ body[data-theme="mono"] .notify-banner { background: rgba(32, 32, 34, .97); bord
 .retention-btn:active { transform: scale(0.98); }
 
 /* 群聊 @ 与成员互相引用 */
-#mention-btn { order: 1; }
 .mention-tag { color: var(--accent-color, #e0698a); font-weight: 600; }
 .bubble .quote-name { font-weight: 600; color: var(--ink-3); }
 .ci-member-head { font-size: 12px; color: var(--ink-3); font-weight: 600; padding: 11px 14px 6px; }

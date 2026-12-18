@@ -14,10 +14,10 @@ function initInputBar() {
     }
   });
   input.addEventListener('input', autoGrow);
-
-  // ---- @群成员（仅群聊显示）----
-  var mentionBtn = document.getElementById('mention-btn');
-  if (mentionBtn) mentionBtn.addEventListener('click', openMentionPicker);
+  // 群聊里直接在输入框键入 @ 弹出成员选择（不再放 @ 按钮）
+  input.addEventListener('input', _handleMentionTyping);
+  input.addEventListener('compositionstart', function () { _mentionComposing = true; });
+  input.addEventListener('compositionend', function () { _mentionComposing = false; });
 
   // ---- ＋更多面板 ----
   if (moreBtn) moreBtn.addEventListener('click', toggleMorePanel);
@@ -505,13 +505,38 @@ function hideReplyPreview() {
   if (box) box.style.display = 'none';
 }
 
-// ---------- @ 群成员 ----------
-function openMentionPicker() {
+// ---------- @ 群成员：输入框直接键入 @ 触发 ----------
+var _mentionComposing = false;
+var _mentionPickAnchor = null;   // { cid, start, end }：刚键入的 @ 位置，选中成员后替换它
+
+function _handleMentionTyping(e) {
+  if (_mentionComposing || (e && e.isComposing)) return;
+  if (typeof voiceMode !== 'undefined' && voiceMode) return;
+  var input = (e && e.target) || document.getElementById('message-input');
+  if (!input) return;
   var c = getActiveContact();
-  if (!isGroupContact(c)) { toast('只有群聊可以 @ 成员'); return; }
+  if (!isGroupContact(c)) return;
+  var caret = (typeof input.selectionStart === 'number') ? input.selectionStart : input.value.length;
+  if (caret <= 0) return;
+  var ch = input.value.charAt(caret - 1);
+  if (ch !== '@' && ch !== '＠') return;
+  var data = (e && typeof e.data === 'string') ? e.data : null;
+  if (data !== null) {
+    var last = data.charAt(data.length - 1);
+    if (last !== '@' && last !== '＠') return;
+  } else if (!e || e.inputType !== 'insertText') {
+    return;
+  }
+  openMentionPicker({ cid: c.id, start: caret - 1, end: caret });
+}
+
+function openMentionPicker(anchor) {
+  _mentionPickAnchor = anchor || null;
+  var c = getActiveContact();
+  if (!isGroupContact(c)) { _mentionPickAnchor = null; toast('只有群聊可以 @ 成员'); return; }
   if (typeof _pruneGroupMutes === 'function') _pruneGroupMutes(c, true);
   var ids = getGroupMemberIds(c);
-  if (!ids.length) { toast('群里还没有可 @ 的成员'); return; }
+  if (!ids.length) { _mentionPickAnchor = null; toast('群里还没有可 @ 的成员'); return; }
   var items = ids.map(function (id) {
     var m = memberById(id);
     var nm = (m && m.name) || '梦角';
@@ -521,22 +546,34 @@ function openMentionPicker() {
   });
   items.push({ label: '取消', act: 'cancel', cancel: true });
   showSheet('@ 群成员', items, function (act) {
+    var pending = _mentionPickAnchor;
+    _mentionPickAnchor = null;
     if (act.indexOf('mn_') !== 0) return;
     var m = memberById(act.slice(3));
     if (!m) return;
     if (typeof voiceMode !== 'undefined' && voiceMode) toggleVoiceMode();
-    insertMentionIntoInput(m.name || '');
+    insertMentionIntoInput(m.name || '', pending);
   });
 }
 
-// 把 @名字 插到输入框光标位置，用户也可以继续打字后直接发送
-function insertMentionIntoInput(name) {
+// 把 @名字 插到输入框光标位置；由键入 @ 触发时替换刚键入的那个 @，用户也可以继续打字后直接发送
+function insertMentionIntoInput(name, anchor) {
   var input = document.getElementById('message-input');
   if (!input || !name) return;
   var token = '@' + name + ' ';
   var v = input.value || '';
-  var start = (typeof input.selectionStart === 'number') ? input.selectionStart : v.length;
-  var end = (typeof input.selectionEnd === 'number') ? input.selectionEnd : start;
+  var start, end;
+  if (anchor) {
+    if (anchor.cid !== activeContactId) return;
+    if (!(anchor.start >= 0 && anchor.end > anchor.start && anchor.end <= v.length)) return;
+    var atChar = v.slice(anchor.start, anchor.end);
+    if (atChar !== '@' && atChar !== '＠') return;
+    start = anchor.start;
+    end = anchor.end;
+  } else {
+    start = (typeof input.selectionStart === 'number') ? input.selectionStart : v.length;
+    end = (typeof input.selectionEnd === 'number') ? input.selectionEnd : start;
+  }
   input.value = v.slice(0, start) + token + v.slice(end);
   var pos = start + token.length;
   try { input.setSelectionRange(pos, pos); } catch (e) {}

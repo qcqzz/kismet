@@ -124,10 +124,6 @@ function openChat(contactId) {
     DOMElements.chatHeadStatus.textContent = (typeof statusTextFor === 'function')
       ? statusTextFor(contactId) : '';
   }
-  // @ 群成员按钮只在群聊里显示
-  var mentionBtn = document.getElementById('mention-btn');
-  if (mentionBtn) mentionBtn.style.display = isGroupContact(contact) ? '' : 'none';
-
   showView('chat');
   // 群聊禁言提示条（全员禁言 / 个别成员禁言）与到期自动恢复定时器
   if (typeof syncGroupMuteUi === 'function') {
