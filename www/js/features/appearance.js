@@ -50,9 +50,7 @@ function applyAppearance() {
   root.dataset.theme = (s.theme === 'dark') ? 'dark' : 'light';
 
   // 2) 强调色 → --accent-color / --accent-color-rgb / --accent-color-dark
-  // 没单独设过（或仍是默认纯黑）时跟随主题：浅色用墨黑，深色用银白，否则深色下图标/强调色会看不见
-  var accent = s.appearanceAccent || '';
-  if (!accent || /^#111(111)?$/i.test(accent)) accent = (s.theme === 'dark') ? '#e6e6e6' : '#111111';
+  var accent = s.appearanceAccent || '#111111';
   var rgb = _apHexToRgb(accent);
   if (rgb) {
     root.style.setProperty('--accent-color', accent);
