@@ -1587,8 +1587,9 @@ html[data-theme="dark"] {
   border-top: 1px solid var(--border-color);
 }
 
-/* flex order：＋(默认0) ｜ 📹(1) ｜ 输入框(2) ｜ 😀(3) ｜ 🖼隐藏(4) ｜ 🎤⋯(5) */
-#videocall-btn { order: 1; }
+/* flex order：＋(0) ｜ 语音切换(1) ｜ 输入框/按住说话(2) ｜ 😀表情(3) ｜ 隐藏图片(4) ｜ 发送(5) */
+#more-btn { order: 0; }
+#voice-mic-btn { order: 1; }
 .message-input { order: 2; }
 #combo-btn { order: 3; }
 #attachment-btn { order: 4; }
@@ -1616,8 +1617,14 @@ html[data-theme="dark"] {
 .more-btn i { transition: transform 0.22s ease; }
 .more-btn.open i { transform: rotate(45deg); }
 
-/* 发送图片入口移入更多面板 → 隐藏原图片/批量/发送按钮 */
+/* 图片/批量入口已收进更多面板 → 始终隐藏；发送键平时隐藏，输入框有文字时出现在最右侧 */
 #attachment-btn, #batch-btn, #send-btn { display: none !important; }
+#chat-input-area.has-text:not(.voice-mode) #send-btn { display: flex !important; }
+#send-btn {
+  background: var(--send-btn-bg, var(--ink));
+  color: var(--send-btn-icon-color, #fff);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
+}
 
 /* 输入框（胶囊） */
 .message-input {
@@ -1737,8 +1744,10 @@ html[data-theme="dark"] {
 }
 .more-panel-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 14px 10px;
+  max-width: 420px;
+  margin: 0 auto;
 }
 .more-item {
   display: flex;

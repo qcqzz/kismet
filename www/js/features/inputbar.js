@@ -1,5 +1,5 @@
 /* ============ 字卡传讯 · 输入栏（布局与功能对齐 chat） ============ */
-/* 左侧：＋更多 / 📹视频通话   中间：输入框（可切换按住说话）   右侧：😀表情 / 🎤语音 / ⋯继续说 */
+/* 左侧：＋更多 / 切换语音   中间：输入框（可切换按住说话）   右侧：😀表情 / 发送 */
 
 function initInputBar() {
   var input = document.getElementById('message-input');
@@ -14,6 +14,7 @@ function initInputBar() {
     }
   });
   input.addEventListener('input', autoGrow);
+  input.addEventListener('input', updateSendBtnState);
   // 群聊里直接在输入框键入 @ 弹出成员选择（不再放 @ 按钮）
   input.addEventListener('input', _handleMentionTyping);
   input.addEventListener('compositionstart', function () { _mentionComposing = true; });
@@ -39,16 +40,18 @@ function initInputBar() {
       var imgC = getActiveContact();
       if (isGroupContact(imgC) && typeof blockGroupUserAction === 'function' && blockGroupUserAction(imgC)) return;
       document.getElementById('image-input').click();
+    } else if (act === 'video') {
+      if (window.CallFeature) window.CallFeature.start();
+    } else if (act === 'continue') {
+      triggerContinue();
     }
   });
 
-  // ---- 📹 视频通话（规则照搬 chat/features/call.js：35% 对方拒接等）----
-  var videocallBtn = document.getElementById('videocall-btn');
-  if (videocallBtn) videocallBtn.addEventListener('click', function () {
-    if (window.CallFeature) window.CallFeature.start();
-  });
+  // ---- 发送按钮（有文字时在输入框右侧出现）----
+  var sendBtn = document.getElementById('send-btn');
+  if (sendBtn) sendBtn.addEventListener('click', function () { sendMessage(); });
 
-  // ---- 🖼 发送图片（更多面板与隐藏的 attachment-btn 均触发）----
+  // ---- 发送图片（更多面板与隐藏的 attachment-btn 均触发）----
   var imageInput = document.getElementById('image-input');
   var attachmentBtn = document.getElementById('attachment-btn');
   if (attachmentBtn) attachmentBtn.addEventListener('click', function () { imageInput.click(); });
@@ -70,12 +73,10 @@ function initInputBar() {
   // ---- 😊 表情 & 我的表情面板 ----
   document.getElementById('combo-btn').addEventListener('click', toggleStickerPanel);
 
-  // ---- 🎤 语音模式（按住说话）----
+  // ---- 语音模式（按住说话）----
   document.getElementById('voice-mic-btn').addEventListener('click', toggleVoiceMode);
   initVoiceHold();
-
-  // ---- ⋯ 让对方继续说 ----
-  document.getElementById('continue-btn').addEventListener('click', triggerContinue);
+  updateSendBtnState();
 
   // ---- 图片查看器关闭 ----
   var viewer = document.getElementById('img-viewer');
@@ -332,6 +333,8 @@ function toggleVoiceMode() {
   var input = document.getElementById('message-input');
   var wrap = document.getElementById('voice-hold-wrap');
   var micBtn = document.getElementById('voice-mic-btn');
+  var area = document.getElementById('chat-input-area');
+  if (area) area.classList.toggle('voice-mode', voiceMode);
   if (voiceMode) {
     if (input) input.style.display = 'none';
     if (wrap) wrap.style.display = 'flex';
@@ -341,7 +344,18 @@ function toggleVoiceMode() {
     if (wrap) wrap.style.display = 'none';
     if (micBtn) micBtn.classList.remove('active');
   }
+  updateSendBtnState();
 }
+
+// 输入框有内容时，右侧才出现发送键（微信式）
+function updateSendBtnState() {
+  var area = document.getElementById('chat-input-area');
+  var input = document.getElementById('message-input');
+  if (!area || !input) return;
+  var hasText = !!(input.value && input.value.trim());
+  area.classList.toggle('has-text', hasText);
+}
+window.updateSendBtnState = updateSendBtnState;
 
 var mediaRecorder = null, voiceChunks = [], recordStartTs = 0, cancelRecord = false;
 var voiceStream = null, voiceRequesting = false, voiceSession = 0;
@@ -563,6 +577,7 @@ function initVoiceHold() {
 function autoGrow() {
   this.style.height = 'auto';
   this.style.height = Math.min(this.scrollHeight, 96) + 'px';
+  updateSendBtnState();
 }
 
 // ---------- 引用预览 ----------

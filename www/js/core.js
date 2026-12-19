@@ -1213,16 +1213,19 @@ function sendMessage(textOverride, type, contactIdOverride) {
     var cmd = text.replace(/\s+/g, '').toLowerCase();
     if (cmd === '/测试拍一拍' || cmd === '/testpoke') {
       DOMElements.messageInput.value = '';
+      if (typeof updateSendBtnState === 'function') updateSendBtnState();
       triggerPartnerPoke(null, cid);
       return;
     }
     if (cmd === '/测试状态更新' || cmd === '/teststatus') {
       DOMElements.messageInput.value = '';
+      if (typeof updateSendBtnState === 'function') updateSendBtnState();
       changePartnerStatus();
       return;
     }
     if (cmd === '/测试撤回' || cmd === '/testrecall') {
       DOMElements.messageInput.value = '';
+      if (typeof updateSendBtnState === 'function') updateSendBtnState();
       triggerPartnerRecall(cid);
       return;
     }
@@ -1234,6 +1237,7 @@ function sendMessage(textOverride, type, contactIdOverride) {
 
   DOMElements.messageInput.value = '';
   DOMElements.messageInput.style.height = 'auto';
+  if (typeof updateSendBtnState === 'function') updateSendBtnState();
 
   var msg = {
     id: newId(),
