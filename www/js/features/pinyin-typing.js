@@ -1,7 +1,10 @@
 /* ============ 字卡传讯 · 拼音打字 ============ */
 /* 梦角发来的文字消息可以带拼音注音：
-   - 内置「拼音 → 汉字」字典（词组优先、单字兜底）+ 中性日常短句拼音语料；
-   - 发送前先打出一段拼音，再按字典最长匹配查出汉字与逐字带调拼音；
+   - 内置「拼音 → 汉字」字典：单字字典覆盖《通用规范汉字表》一级字表 3500 字
+     （正常成年人常用识字量，数据见 pinyin-dict.js；按字频排序，多音字保留全部读音）；
+     检索时优先逐音节单字匹配（同音字取更常用字），只有多音字、轻声词、常见词才查词组表；
+   - 不内置句子语料：可发送内容只到词组 / 短短语一级（PINYIN_TYPING_BANK），
+     每一条都是「先打出一段拼音，再检索字典匹配出汉字」；
    - 消息正文 text 始终是纯汉字（复制 / 搜索 / 会话预览 / 通知都用它），
      拼音注音只作为 pinyinRuby 随消息保存，并且只在聊天气泡里用 <ruby> 展示；
    - 开关：全局 settings.pinyinTypingEnabled + 单个梦角的 c.pinyinTyping
@@ -10,185 +13,275 @@
 
 var PINYIN_TYPING_REPLY_CHANCE = 30;    // 普通文字回复被替换成拼音打字的概率（%）
 var PINYIN_TYPING_ACTIVITY_CHANCE = 45; // 主动活动到点后真正触发的概率（%）
-var PINYIN_TYPING_MAX_PHRASE = 4;       // 字典最长词组音节数
+var PINYIN_TYPING_MAX_PHRASE = 6;       // 词组表最长音节数
 
-// ---------- 内置字典：词组（key=空格分隔的无调拼音） ----------
+// ---------- 内置词组表：只收词组 / 短短语（没有句子） ----------
+// key = 空格分隔的无调拼音；用于多音字、轻声词和常见词确定汉字与读音。
+// 词组表里没有的拼音，一律交给 pinyin-dict.js 的 3500 字单字字典逐音节匹配。
 var PINYIN_PHRASE_DICT = {
-  'ni hao': ['你好', ['nǐ', 'hǎo']],
+  // 常见词 / 多音字 / 轻声词
   'jin tian': ['今天', ['jīn', 'tiān']],
   'guo de': ['过得', ['guò', 'de']],
-  'zen me yang': ['怎么样', ['zěn', 'me', 'yàng']],
   'tian qi': ['天气', ['tiān', 'qì']],
-  'bu cuo': ['不错', ['bù', 'cuò']],
   'chi fan': ['吃饭', ['chī', 'fàn']],
   'yi bei': ['一杯', ['yī', 'bēi']],
   're cha': ['热茶', ['rè', 'chá']],
-  'wai mian': ['外面', ['wài', 'miàn']],
   'hao xiang': ['好像', ['hǎo', 'xiàng']],
   'xia yu': ['下雨', ['xià', 'yǔ']],
   'wan dian': ['晚点', ['wǎn', 'diǎn']],
   'zai liao': ['再聊', ['zài', 'liáo']],
-  'yi ben': ['一本', ['yī', 'běn']],
   'you qu': ['有趣', ['yǒu', 'qù']],
   'shi jian': ['时间', ['shí', 'jiān']],
-  'xin qing': ['心情', ['xīn', 'qíng']],
   'na bian': ['那边', ['nà', 'biān']],
   'ji de': ['记得', ['jì', 'de']],
   'zao dian': ['早点', ['zǎo', 'diǎn']],
   'xiu xi': ['休息', ['xiū', 'xi']],
   'zhou mo': ['周末', ['zhōu', 'mò']],
-  'shen me': ['什么', ['shén', 'me']],
   'an pai': ['安排', ['ān', 'pái']],
   'ka fei': ['咖啡', ['kā', 'fēi']],
-  'you dian': ['有点', ['yǒu', 'diǎn']],
   'lu bian': ['路边', ['lù', 'biān']],
   'xiao hua': ['小花', ['xiǎo', 'huā']],
-  'gang gang': ['刚刚', ['gāng', 'gāng']],
-  'kan dao': ['看到', ['kàn', 'dào']],
   'yi zhi': ['一只', ['yī', 'zhī']],
   'xiao mao': ['小猫', ['xiǎo', 'māo']],
-  'xian zai': ['现在', ['xiàn', 'zài']],
-  'ting shuo': ['听说', ['tīng', 'shuō']],
-  'ming tian': ['明天', ['míng', 'tiān']],
   'jiang wen': ['降温', ['jiàng', 'wēn']],
   'zhun bei': ['准备', ['zhǔn', 'bèi']],
   'san bu': ['散步', ['sàn', 'bù']],
   'wan xia': ['晚霞', ['wǎn', 'xiá']],
-  'hao kan': ['好看', ['hǎo', 'kàn']],
-  'deng hui': ['等会', ['děng', 'huì']],
   'zai lai': ['再来', ['zài', 'lái']],
-  'gang cai': ['刚才', ['gāng', 'cái']],
   'yi wan': ['一碗', ['yī', 'wǎn']],
   'zao qi': ['早起', ['zǎo', 'qǐ']],
   'shou ge': ['首歌', ['shǒu', 'gē']],
-  'hao ting': ['好听', ['hǎo', 'tīng']],
   'you kong': ['有空', ['yǒu', 'kòng']],
   'hui ge xin': ['回个信', ['huí', 'gè', 'xìn']],
-  'dao jia': ['到家', ['dào', 'jiā']],
   'xia wu': ['下午', ['xià', 'wǔ']],
   'shui guo': ['水果', ['shuǐ', 'guǒ']],
   'piao liang': ['漂亮', ['piào', 'liang']],
-  'xue hui': ['学会', ['xué', 'huì']],
   'yi dao': ['一道', ['yī', 'dào']],
   'zao shang': ['早上', ['zǎo', 'shang']],
   'kong qi': ['空气', ['kōng', 'qì']],
   'xin xian': ['新鲜', ['xīn', 'xiān']],
-  'zhou yi': ['周一', ['zhōu', 'yī']],
   'wan shang': ['晚上', ['wǎn', 'shang']],
   'yi zhen': ['一阵', ['yī', 'zhèn']],
-  'tian hei': ['天黑', ['tiān', 'hēi']],
-  'hui jia': ['回家', ['huí', 'jiā']]
+  'hui jia': ['回家', ['huí', 'jiā']],
+  'xi huan': ['喜欢', ['xǐ', 'huan']],
+  'peng you': ['朋友', ['péng', 'you']],
+  'kuai le': ['快乐', ['kuài', 'lè']],
+  'shen ti': ['身体', ['shēn', 'tǐ']],
+  'xue xi': ['学习', ['xué', 'xí']],
+  'shui jiao': ['睡觉', ['shuì', 'jiào']],
+  'qi chuang': ['起床', ['qǐ', 'chuáng']],
+  'shang ban': ['上班', ['shàng', 'bān']],
+  'xia ban': ['下班', ['xià', 'bān']],
+  'zuo tian': ['昨天', ['zuó', 'tiān']],
+  'xing qi': ['星期', ['xīng', 'qī']],
+  'ying gai': ['应该', ['yīng', 'gāi']],
+  'ke yi': ['可以', ['kě', 'yǐ']],
+  'zhi dao': ['知道', ['zhī', 'dào']],
+  'ren shi': ['认识', ['rèn', 'shi']],
+  'jue de': ['觉得', ['jué', 'de']],
+  'gao su': ['告诉', ['gào', 'su']],
+  'xi wang': ['希望', ['xī', 'wàng']],
+  'kai shi': ['开始', ['kāi', 'shǐ']],
+  'jie shu': ['结束', ['jié', 'shù']],
+  'bang zhu': ['帮助', ['bāng', 'zhù']],
+  'mei tian': ['每天', ['měi', 'tiān']],
+  // 日常短短语（可发送词组里需要词组表确定汉字 / 读音的部分）
+  'zao an': ['早安', ['zǎo', 'ān']],
+  'zao shang hao': ['早上好', ['zǎo', 'shang', 'hǎo']],
+  'xia wu hao': ['下午好', ['xià', 'wǔ', 'hǎo']],
+  'wan shang hao': ['晚上好', ['wǎn', 'shang', 'hǎo']],
+  'wan an': ['晚安', ['wǎn', 'ān']],
+  'wan an hao meng': ['晚安好梦', ['wǎn', 'ān', 'hǎo', 'mèng']],
+  'hao jiu bu jian': ['好久不见', ['hǎo', 'jiǔ', 'bù', 'jiàn']],
+  'ming tian jian': ['明天见', ['míng', 'tiān', 'jiàn']],
+  'zhou mo yu kuai': ['周末愉快', ['zhōu', 'mò', 'yú', 'kuài']],
+  'sheng ri kuai le': ['生日快乐', ['shēng', 'rì', 'kuài', 'lè']],
+  'yi qie shun li': ['一切顺利', ['yī', 'qiè', 'shùn', 'lì']],
+  'wan shi ru yi': ['万事如意', ['wàn', 'shì', 'rú', 'yì']],
+  'xin xiang shi cheng': ['心想事成', ['xīn', 'xiǎng', 'shì', 'chéng']],
+  'duo he re shui': ['多喝热水', ['duō', 'hē', 'rè', 'shuǐ']],
+  'zhu yi xiu xi': ['注意休息', ['zhù', 'yì', 'xiū', 'xi']],
+  'zao dian xiu xi': ['早点休息', ['zǎo', 'diǎn', 'xiū', 'xi']],
+  'ji de chi fan': ['记得吃饭', ['jì', 'de', 'chī', 'fàn']],
+  'an shi chi fan': ['按时吃饭', ['àn', 'shí', 'chī', 'fàn']],
+  'zhao gu hao zi ji': ['照顾好自己', ['zhào', 'gù', 'hǎo', 'zì', 'jǐ']],
+  'bao zhong': ['保重', ['bǎo', 'zhòng']],
+  'lu shang xiao xin': ['路上小心', ['lù', 'shang', 'xiǎo', 'xīn']],
+  'chu men dai san': ['出门带伞', ['chū', 'mén', 'dài', 'sǎn']],
+  'zhu yi bao nuan': ['注意保暖', ['zhù', 'yì', 'bǎo', 'nuǎn']],
+  'shui ge hao jiao': ['睡个好觉', ['shuì', 'ge', 'hǎo', 'jiào']],
+  'zao shui zao qi': ['早睡早起', ['zǎo', 'shuì', 'zǎo', 'qǐ']],
+  'fang qing song': ['放轻松', ['fàng', 'qīng', 'sōng']],
+  'man man lai': ['慢慢来', ['màn', 'màn', 'lái']],
+  'jia you': ['加油', ['jiā', 'yóu']],
+  'xin ku le': ['辛苦了', ['xīn', 'kǔ', 'le']],
+  'shen ti jian kang': ['身体健康', ['shēn', 'tǐ', 'jiàn', 'kāng']],
+  'mei wen ti': ['没问题', ['méi', 'wèn', 'tí']],
+  'bu ke qi': ['不客气', ['bù', 'kè', 'qi']],
+  'xie xie': ['谢谢', ['xiè', 'xie']],
+  'xie xie ni': ['谢谢你', ['xiè', 'xie', 'nǐ']],
+  'shou dao': ['收到', ['shōu', 'dào']],
+  'zhi dao le': ['知道了', ['zhī', 'dào', 'le']],
+  'tai bang le': ['太棒了', ['tài', 'bàng', 'le']],
+  'fang xin': ['放心', ['fàng', 'xīn']],
+  'bie ji': ['别急', ['bié', 'jí']],
+  'you kong zai liao': ['有空再聊', ['yǒu', 'kòng', 'zài', 'liáo']],
+  'deng hui zai liao': ['等会再聊', ['děng', 'huì', 'zài', 'liáo']],
+  'gan xie': ['感谢', ['gǎn', 'xiè']]
 };
 
-// ---------- 内置字典：单字兜底 ----------
-var PINYIN_CHAR_DICT = {
-  'wo': ['我', 'wǒ'],
-  'ni': ['你', 'nǐ'],
-  'ya': ['呀', 'ya'],
-  'zhen': ['真', 'zhēn'],
-  'le': ['了', 'le'],
-  'ma': ['吗', 'ma'],
-  'gang': ['刚', 'gāng'],
-  'he': ['喝', 'hē'],
-  'yao': ['要', 'yào'],
-  'zai': ['在', 'zài'],
-  'kan': ['看', 'kàn'],
-  'de': ['的', 'de'],
-  'shu': ['书', 'shū'],
-  'kuai': ['快', 'kuài'],
-  'hai': ['还', 'hái'],
-  'you': ['有', 'yǒu'],
-  'zhe': ['这', 'zhè'],
-  'bei': ['杯', 'bēi'],
-  'ku': ['苦', 'kǔ'],
-  'kai': ['开', 'kāi'],
-  'kun': ['困', 'kùn'],
-  'hui': ['会', 'huì'],
-  'qu': ['去', 'qù'],
-  'dao': ['道', 'dào'],
-  'ti': ['题', 'tí'],
-  'nan': ['难', 'nán'],
-  'hen': ['很', 'hěn'],
-  'xian': ['先', 'xiān'],
-  'mang': ['忙', 'máng'],
-  'ba': ['吧', 'ba'],
-  'zhao': ['找', 'zhǎo'],
-  'chi': ['吃', 'chī'],
-  'mian': ['面', 'miàn'],
-  'feng': ['风', 'fēng'],
-  'da': ['大', 'dà'],
-  'ting': ['挺', 'tǐng'],
-  'hua': ['话', 'huà'],
-  'ge': ['个', 'gè'],
-  'xin': ['信', 'xìn'],
-  'mai': ['买', 'mǎi'],
-  'dian': ['点', 'diǎn'],
-  'yun': ['云', 'yún'],
-  'zuo': ['做', 'zuò'],
-  'cai': ['菜', 'cài'],
-  'shui': ['水', 'shuǐ'],
-  'tang': ['烫', 'tàng'],
-  'hao': ['好', 'hǎo'],
-  'ne': ['呢', 'ne'],
-  'xia': ['下', 'xià'],
-  'yu': ['雨', 'yǔ']
-};
-
-// ---------- 中性日常短句拼音语料（梦角“打出的拼音”） ----------
-// 只收日常、通用、不预设人设/关系/口吻的句子；真正发送的汉字由字典检索得出。
-var PINYIN_SENTENCE_CORPUS = [
-  'ni hao ya',
-  'jin tian guo de zen me yang',
-  'jin tian tian qi zhen bu cuo',
-  'ni chi fan le ma',
-  'wo gang he le yi bei re cha',
-  'wai mian hao xiang yao xia yu le',
-  'wan dian zai liao',
-  'wo zai kan yi ben you qu de shu',
-  'shi jian guo de zhen kuai',
-  'jin tian xin qing hai bu cuo',
-  'ni na bian tian qi zen me yang',
-  'ji de zao dian xiu xi',
-  'zhou mo you shen me an pai ma',
-  'zhe bei ka fei you dian ku',
-  'lu bian de xiao hua kai le',
-  'gang gang kan dao yi zhi xiao mao',
-  'xian zai you dian kun le',
-  'ting shuo ming tian hui jiang wen',
-  'wo zhun bei qu san bu le',
-  'zhe dao ti you dian nan',
-  'jin tian de wan xia hen hao kan',
-  'ni xian mang ba',
-  'wo deng hui zai lai zhao ni',
-  'gang cai chi le yi wan mian',
-  'wai mian de feng you dian da',
-  'wo jin tian zao qi le',
-  'zhe shou ge hai ting hao ting',
-  'ni you kong de hua hui ge xin',
-  'wo gang dao jia',
-  'xia wu qu mai dian shui guo',
-  'jin tian de yun hen piao liang',
-  'wo gang xue hui zuo yi dao cai',
-  'zao shang de kong qi zhen xin xian',
-  'ming tian zhou yi le',
-  'zhe bei shui hai you dian tang',
-  'wo zhun bei qu kan shu',
-  'jin tian you dian mang',
-  'wan shang chi shen me hao ne',
-  'gang gang xia le yi zhen yu',
-  'tian hei le zao dian hui jia'
+// ---------- 可发送内容：中性词组 / 短短语的拼音（不是句子语料） ----------
+// 只表达日常问候 / 关心 / 应答，不预设人设、关系或口吻；
+// 发送前先“打出”这里的拼音，再由 pinyinLookup 检索字典得到汉字正文与逐字拼音。
+var PINYIN_TYPING_BANK = [
+  'ni hao',
+  'ni men hao',
+  'hao de',
+  'zao an',
+  'zao shang hao',
+  'xia wu hao',
+  'wan shang hao',
+  'wan an',
+  'wan an hao meng',
+  'hao jiu bu jian',
+  'ming tian jian',
+  'zhou mo yu kuai',
+  'sheng ri kuai le',
+  'yi qie shun li',
+  'yi lu ping an',
+  'wan shi ru yi',
+  'xin xiang shi cheng',
+  'tian tian kai xin',
+  'duo he re shui',
+  'zhu yi xiu xi',
+  'zao dian xiu xi',
+  'ji de chi fan',
+  'an shi chi fan',
+  'zhao gu hao zi ji',
+  'bao zhong',
+  'lu shang xiao xin',
+  'chu men dai san',
+  'zhu yi bao nuan',
+  'shui ge hao jiao',
+  'zao shui zao qi',
+  'fang qing song',
+  'man man lai',
+  'jia you',
+  'xin ku le',
+  'shen ti jian kang',
+  'mei wen ti',
+  'mei guan xi',
+  'dui bu qi',
+  'bu ke qi',
+  'xie xie',
+  'xie xie ni',
+  'shou dao',
+  'zhi dao le',
+  'tai hao le',
+  'tai bang le',
+  'bu cuo',
+  'mei cuo',
+  'zhen hao',
+  'hen hao',
+  'ming bai',
+  'you kong',
+  'you kong zai liao',
+  'deng hui zai liao',
+  'fang xin',
+  'bie ji',
+  'gan xie',
+  'hao chi',
+  'hao kan',
+  'hao ting',
+  'ke ai'
 ];
 
-// ---------- 查字典 ----------
-function _pinyinNormalizeInput(input) {
-  var s = Array.isArray(input) ? input.join(' ') : String(input == null ? '' : input);
-  s = s.toLowerCase()
-    .replace(/u:/g, 'ü')
-    .replace(/[^a-zü\s]/g, ' ');
-  return s.replace(/\s+/g, ' ').trim();
+// ---------- 拼音规范化 / 单字索引（来自 pinyin-dict.js 的 3500 字） ----------
+var _PINYIN_TONE_MAP = {
+  'ā': 'a', 'á': 'a', 'ǎ': 'a', 'à': 'a',
+  'ē': 'e', 'é': 'e', 'ě': 'e', 'è': 'e',
+  'ī': 'i', 'í': 'i', 'ǐ': 'i', 'ì': 'i',
+  'ō': 'o', 'ó': 'o', 'ǒ': 'o', 'ò': 'o',
+  'ū': 'u', 'ú': 'u', 'ǔ': 'u', 'ù': 'u',
+  'ǖ': 'v', 'ǘ': 'v', 'ǚ': 'v', 'ǜ': 'v', 'ü': 'v',
+  'ń': 'n', 'ň': 'n', 'ǹ': 'n', 'ḿ': 'm'
+};
+
+function _pinyinNfc(s) {
+  return (s && typeof s.normalize === 'function') ? s.normalize('NFC') : s;
 }
 
-// 输入一段拼音（字符串或音节数组），按最长词组优先检索字典：
+function _pinyinStripTone(py) {
+  return _pinyinNfc(String(py == null ? '' : py)).toLowerCase()
+    .replace(/u:/g, 'v')
+    .replace(/[üǖǘǚǜ]/g, 'v')
+    .replace(/[āáǎàēéěèīíǐìōóǒòūúǔùńňǹḿ]/g, function (ch) {
+      return _PINYIN_TONE_MAP[ch] || ch;
+    })
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z]/g, '');
+}
+
+function _pinyinNormalizeInput(input) {
+  var s = Array.isArray(input) ? input.join(' ') : String(input == null ? '' : input);
+  s = _pinyinNfc(s).toLowerCase().replace(/u:/g, 'v').replace(/[üǖǘǚǜ]/g, 'v');
+  s = s.replace(/[āáǎàēéěèīíǐìōóǒòūúǔùńňǹḿ]/g, function (ch) {
+    return _PINYIN_TONE_MAP[ch] || ch;
+  }).replace(/[\u0300-\u036f]/g, '');
+  return s.replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+var _pinyinCharIndex = null;
+var _pinyinCharCount = 0;
+
+// 逐字解析 PINYIN_CHAR_DATA（数据已按字频从高到低排好）：
+// 每个音节 -> 同音字候选 [汉字, 带调拼音]，先列该字常用读音，再按字频排序。
+function _pinyinBuildCharIndex() {
+  if (_pinyinCharIndex) return _pinyinCharIndex;
+  var index = {};
+  var data = (typeof PINYIN_CHAR_DATA === 'string') ? PINYIN_CHAR_DATA : '';
+  var list = data ? data.split('|') : [];
+  _pinyinCharCount = 0;
+  for (var order = 0; order < list.length; order++) {
+    var item = list[order];
+    if (!item) continue;
+    var ch = item.charAt(0);
+    var readings = item.slice(1).split(',');
+    var seen = {};
+    for (var ri = 0; ri < readings.length; ri++) {
+      var py = readings[ri];
+      var key = _pinyinStripTone(py);
+      if (!key || seen[key]) continue;
+      seen[key] = true;
+      var bucket = index[key] || (index[key] = []);
+      bucket.push({ c: ch, p: py, primary: ri === 0, o: order });
+    }
+    _pinyinCharCount++;
+  }
+  for (var k in index) {
+    if (!Object.prototype.hasOwnProperty.call(index, k)) continue;
+    index[k].sort(function (a, b) {
+      if (a.primary !== b.primary) return a.primary ? -1 : 1;
+      return a.o - b.o;
+    });
+    index[k] = index[k].map(function (it) { return [it.c, it.p]; });
+  }
+  _pinyinCharIndex = index;
+  return index;
+}
+
+// 单个音节查字典：取该音节下最常用的汉字；兼容 lue/nue 这类 ü 省略写法
+function _pinyinSingleEntry(token) {
+  var index = _pinyinBuildCharIndex();
+  var cand = index[token];
+  if ((!cand || !cand.length) && /^[ln]ue$/.test(token)) {
+    cand = index[token.replace(/ue$/, 've')];
+  }
+  return (cand && cand.length) ? cand[0] : null;
+}
+
+// ---------- 查字典 ----------
+// 输入一段拼音（字符串或音节数组）：先尝试最长词组匹配，再逐音节查 3500 字单字字典。
 // 返回 { text: '汉字正文', ruby: [{ char, pinyin }], tokens, missing }
 function pinyinLookup(input) {
   var norm = _pinyinNormalizeInput(input);
@@ -203,14 +296,14 @@ function pinyinLookup(input) {
     var maxLen = Math.min(PINYIN_TYPING_MAX_PHRASE, tokens.length - i);
     for (var len = maxLen; len >= 1; len--) {
       var key = tokens.slice(i, i + len).join(' ');
-      if (PINYIN_PHRASE_DICT[key]) {
+      if (Object.prototype.hasOwnProperty.call(PINYIN_PHRASE_DICT, key)) {
         entry = PINYIN_PHRASE_DICT[key];
         used = len;
         break;
       }
     }
     if (!entry) {
-      var single = PINYIN_CHAR_DICT[tokens[i]];
+      var single = _pinyinSingleEntry(tokens[i]);
       if (single) {
         entry = [single[0], [single[1]]];
         used = 1;
@@ -232,24 +325,24 @@ function pinyinLookup(input) {
   return { text: text, ruby: ruby, tokens: tokens, missing: missing };
 }
 
-var _pinyinLastSentence = '';
-function pinyinPickSentence() {
-  var list = PINYIN_SENTENCE_CORPUS || [];
+var _pinyinLastBank = '';
+function pinyinPickBankPhrase() {
+  var list = PINYIN_TYPING_BANK || [];
   if (!list.length) return '';
-  if (list.length === 1) return list[0];
-  var picked = _pinyinLastSentence;
-  var guard = 0;
-  while (picked === _pinyinLastSentence && guard++ < 20) {
-    picked = list[Math.floor(Math.random() * list.length)];
+  var pool = list;
+  if (list.length > 1) {
+    pool = list.filter(function (x) { return x !== _pinyinLastBank; });
+    if (!pool.length) pool = list;
   }
-  _pinyinLastSentence = picked;
+  var picked = pool[Math.floor(Math.random() * pool.length)];
+  _pinyinLastBank = picked;
   return picked;
 }
 
-// “打出一段拼音 → 检索字典匹配汉字”的完整内容生成；有未收录音节就换一句重试。
+// “打出一段拼音 → 检索字典匹配汉字”的完整内容生成；有未收录音节就换一条重试。
 function pinyinGenerateTypedContent() {
   for (var tries = 0; tries < 8; tries++) {
-    var raw = pinyinPickSentence();
+    var raw = pinyinPickBankPhrase();
     if (!raw) return null;
     var res = pinyinLookup(raw);
     if (res && res.text && res.ruby.length && !res.missing.length) {
@@ -424,17 +517,22 @@ registerPartnerActivity({
   }
 });
 
-// 调试 / 自检接口（也便于确认字典是否覆盖完整语料）
-window.PinyinTyping = {
-  corpus: PINYIN_SENTENCE_CORPUS,
-  phraseDict: PINYIN_PHRASE_DICT,
-  charDict: PINYIN_CHAR_DICT,
-  replyChance: PINYIN_TYPING_REPLY_CHANCE,
-  activityChance: PINYIN_TYPING_ACTIVITY_CHANCE,
-  lookup: pinyinLookup,
-  generate: pinyinGenerateTypedContent,
-  renderRuby: pinyinRubyHtml,
-  modeFor: pinyinTypingModeForContact,
-  enabledFor: pinyinTypingEnabledFor,
-  postMessage: postPartnerPinyinMessage
-};
+// 调试 / 自检接口（也便于确认单字字典覆盖与可发送词组是否都能查出汉字）
+window.PinyinTyping = (function () {
+  var index = _pinyinBuildCharIndex();
+  return {
+    bank: PINYIN_TYPING_BANK,
+    phraseDict: PINYIN_PHRASE_DICT,
+    charDict: index,
+    charCount: _pinyinCharCount,
+    syllableCount: Object.keys(index).length,
+    replyChance: PINYIN_TYPING_REPLY_CHANCE,
+    activityChance: PINYIN_TYPING_ACTIVITY_CHANCE,
+    lookup: pinyinLookup,
+    generate: pinyinGenerateTypedContent,
+    renderRuby: pinyinRubyHtml,
+    modeFor: pinyinTypingModeForContact,
+    enabledFor: pinyinTypingEnabledFor,
+    postMessage: postPartnerPinyinMessage
+  };
+})();
