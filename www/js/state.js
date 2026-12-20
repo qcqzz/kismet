@@ -62,6 +62,9 @@ var autoSwapNext = {};        // 梦角下次自主更换的时间 { contactId: 
 // 每位梦角各自独立的概率活动排期 { contactId: { 活动key: 下次触发时间戳 } }
 // key 统一由 registerPartnerActivity 登记，新增活动只需注册，自动按梦角隔离
 var partnerActivities = {};
+// 用户自定义的反向问卷模板 [{ id, title, questions: [{ type, title, options? }], updatedAt }]
+// type: single 单选 / multiple 多选 / text 填空 / rating 打分(1~10)
+var reverseQuestionnaires = [];
 var _settingsReturnView = null; // 从梦角资料页跳进设置时的返回目标（'contactinfo'），走完返回要回原处
 
 var DOMElements = {};

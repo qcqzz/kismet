@@ -141,6 +141,10 @@
               <span class="more-item-ico"><i class="fas fa-question-circle"></i></span>
               <span class="more-item-label">问问你</span>
             </button>
+            <button class="more-item" data-more="reverse-questionnaire">
+              <span class="more-item-ico"><i class="fas fa-clipboard-question"></i></span>
+              <span class="more-item-label">反向问卷</span>
+            </button>
             <button class="more-item" data-more="image">
               <span class="more-item-ico"><i class="fas fa-image"></i></span>
               <span class="more-item-label">发送图片</span>
@@ -280,6 +284,14 @@
         <button class="modal-btn modal-btn-secondary" id="ask-cancel-btn">取消</button>
         <button class="modal-btn modal-btn-primary" id="ask-send-btn">发送问题</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ===== 反向问卷弹窗（梦角向用户发问卷：自定义问卷 / 聊天记录随机生成） ===== -->
+  <div class="modal" id="rq-modal">
+    <div class="modal-content rq-modal-content">
+      <div class="modal-title"><i class="fas fa-clipboard-question"></i><span>反向问卷</span></div>
+      <div id="rq-modal-body"></div>
     </div>
   </div>
 
@@ -625,6 +637,7 @@
   <script src="js/features/cropper.js"></script>
   <script src="js/features/letters.js"></script>
   <script src="js/features/ask.js"></script>
+  <script src="js/features/reverse-questionnaire.js"></script>
   <script src="js/features/call.js"></script>
   <script src="js/features/inputbar.js"></script>
   <script src="js/features/cards.js"></script>

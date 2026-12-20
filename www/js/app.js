@@ -120,6 +120,7 @@
     initMoments();
     initTransfer();
     initAsk();
+    initReverseQuestionnaire();
     initInputBar();
 
     // 主动发送定时器（设置里开启时生效）

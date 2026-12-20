@@ -45,6 +45,8 @@ function renderContactList() {
         var _id = last.inviteData || {};
         preview = who + '[' + (_id.kind === 'cinema' ? '观影邀请' : (_id.kind === 'music' ? '一起听' : '游戏邀请')) + ']';
       }
+      else if (last.type === 'reverse-questionnaire') preview = who + '[反向问卷] ' + (last.rqTitle || last.text || '');
+      else if (last.type === 'reverse-result') preview = '我: [问卷结果] ' + (last.rqTitle || last.text || '');
       else if (last.image) preview = who + '[图片]';
       else if (last.voice) preview = who + '[语音]';
       else preview = (last.sender === 'user' ? '我: ' : who) + last.text;

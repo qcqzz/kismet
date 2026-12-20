@@ -219,6 +219,11 @@ function notifyDeliver(cid, title, body, kind) {
 function _nbMsgBody(msg, cid) {
   var t = '';
   if (msg.type === 'redpacket') t = '🧧 收到一个红包';
+  else if (msg.type === 'reverse-questionnaire') {
+    var rqCount = Array.isArray(msg.rqQuestions) ? msg.rqQuestions.length : 0;
+    t = '📋 发来一份反向问卷：' + (msg.rqTitle || msg.text || '') +
+      (rqCount ? '（' + rqCount + ' 道题）' : '');
+  }
   else if (msg.type === 'question') {
     var qopts = Array.isArray(msg.options) ? msg.options : [];
     var ans = Array.isArray(msg.answer) ? msg.answer : [];
@@ -452,6 +457,7 @@ function _naActivitySpec(key) {
   if (key === 'write-letter') return { kind: 'letter', text: '给你写了一封信，快去信箱看看吧', payload: { activity: true } };
   if (key === 'incoming-call') return { kind: 'call', text: '想和你视频通话', payload: {} };
   if (key === 'redpacket') return { kind: 'redpacket', text: '给你发了一个红包', payload: {} };
+  if (key === 'reverse-questionnaire') return { kind: 'reverse-questionnaire', text: '给你发来一份反向问卷，快去填写吧', payload: {} };
   if (key === 'companion-invite') return { kind: 'companion', text: '想和你一起待一会儿', payload: { companionInvite: true } };
   return null;
 }
@@ -824,6 +830,15 @@ function notifyDrainNativeAlarms() {
               }
             } catch (e) {}
             _naAdvanceActivity(it.cid, 'redpacket', at);
+            return;
+          }
+          if (kind === 'reverse-questionnaire') {
+            try {
+              if (typeof receivePartnerReverseQuestionnaire === 'function') {
+                receivePartnerReverseQuestionnaire(it.cid, at || Date.now());
+              }
+            } catch (e) {}
+            _naAdvanceActivity(it.cid, 'reverse-questionnaire', at);
             return;
           }
           if (kind === 'companion') {

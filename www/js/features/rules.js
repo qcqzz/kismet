@@ -1203,7 +1203,8 @@ function renderReplySettings() {
       sRow({ ico: '<i class="fas fa-reply"></i>', label: '梦角撤回消息', sub: '偶尔撤回刚发的消息', toggle: settings.partnerRecallEnabled, key: 'partnerRecallEnabled' }),
       sRow({ ico: '<i class="fas fa-hand-paper"></i>', label: '拍一拍', sub: '偶尔触发拍一拍', toggle: settings.pokeEnabled, key: 'pokeEnabled' }),
       sRow({ ico: '<i class="fas fa-moon"></i>', label: '状态变化', sub: '梦角的状态偶尔自动变化', toggle: settings.statusChangeEnabled, key: 'statusChangeEnabled' }),
-      sRow({ ico: '<i class="fas fa-gift"></i>', label: '梦角主动发红包', sub: '开启后偶尔给你发红包，点气泡拆开', toggle: settings.redPacketEnabled, key: 'redPacketEnabled' })
+      sRow({ ico: '<i class="fas fa-gift"></i>', label: '梦角主动发红包', sub: '开启后偶尔给你发红包，点气泡拆开', toggle: settings.redPacketEnabled, key: 'redPacketEnabled' }),
+      sRow({ ico: '<i class="fas fa-clipboard-question"></i>', label: '梦角主动发问卷', sub: '开启后偶尔发来一份反向问卷，由你来填写', toggle: settings.reverseQuestionnaireEnabled !== false, key: 'reverseQuestionnaireEnabled' })
     ].join('')) +
 
     sGroup('时间戳', '<div class="ts-grid">' + tsBtns + '</div>') +
@@ -2445,7 +2446,7 @@ var BACKUP_TOP_KEYS = [
   'disabledPoolReplies', 'homeProfile', 'anniversaries', 'musicTracks', 'photoWall',
   'homeBoxBg', 'weatherNow', 'momentsData', 'momentsCover', 'momentsCovers',
   'contactAvatars', 'contactCovers', 'contactBubbles', 'autoSwapNext',
-  'partnerActivities', 'callLogs'
+  'partnerActivities', 'callLogs', 'reverseQuestionnaires'
 ];
 
 function _snapshotAllStorage() {
@@ -2650,7 +2651,8 @@ async function buildBackupData() {
       contactBubbles: contactBubbles,
       autoSwapNext: autoSwapNext,
       partnerActivities: partnerActivities,
-      callLogs: callLogs
+      callLogs: callLogs,
+      reverseQuestionnaires: reverseQuestionnaires
     };
 
     // 其余所有模块的键（游戏、经期、日程、邀请中心、通话窗口位置等）也一并带上，

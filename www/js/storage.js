@@ -1395,6 +1395,12 @@ function loadAllData() {
   var savedActs = Storage.get('partnerActivities');
   partnerActivities = (savedActs && typeof savedActs === 'object') ? savedActs : {};
 
+  // 反向问卷：用户自定义问卷模板（聊天记录生成的题目不落模板，只随消息保存）
+  var savedRqs = Storage.get('reverseQuestionnaires');
+  reverseQuestionnaires = (typeof normalizeReverseQuestionnaires === 'function')
+    ? normalizeReverseQuestionnaires(savedRqs)
+    : (Array.isArray(savedRqs) ? savedRqs : []);
+
   contacts = Array.isArray(savedContacts) ? savedContacts : [];
 
   // 老版本把聊天 / 通话背景存在全局 settings 里，所有梦角共用一张。
@@ -1592,6 +1598,7 @@ function _writeAllData() {
   _put('contactBubbles', contactBubbles);
   _put('autoSwapNext', autoSwapNext);
   _put('partnerActivities', partnerActivities);
+  _put('reverseQuestionnaires', reverseQuestionnaires);
   // 表情包另有一份独立保存逻辑；这里一起写，避免某些路径只改了内存
   if (typeof myStickerLibrary !== 'undefined') _put('myStickerLibrary', myStickerLibrary);
   if (typeof myStickerGroups !== 'undefined') _put('myStickerGroups', myStickerGroups);

@@ -472,6 +472,8 @@ function ciMsgText(m) {
   if (m.recalled) return (m.sender === 'user' ? '你' : '对方') + '撤回了一条消息';
   if (m.type === 'redpacket') return '红包 ' + (m.text || '');
   if (m.type === 'question') return '问问你 ' + (m.question || m.text || '');
+  if (m.type === 'reverse-questionnaire') return '反向问卷 ' + (m.rqTitle || m.text || '');
+  if (m.type === 'reverse-result') return '问卷结果 ' + (m.rqTitle || m.text || '');
   if (m.image) return '[图片]';
   if (m.voice) {
     var v = m.voice;

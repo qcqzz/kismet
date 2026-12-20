@@ -997,7 +997,9 @@ function buildMsgRow(msg) {
   }
 
   row.className = 'msg-row ' + (isUser ? 'user' : 'partner')
-    + (msg.type === 'redpacket' ? ' rp-row' : (msg.type === 'question' ? ' question-row' : ''));
+    + (msg.type === 'redpacket' ? ' rp-row'
+      : (msg.type === 'question' ? ' question-row'
+        : ((msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') ? ' rq-row' : '')));
   row.dataset.id = msg.id;
 
   // 群聊中伙伴消息带发送者（头像 + 昵称行，微信群样式）
@@ -1035,6 +1037,10 @@ function buildMsgRow(msg) {
       inner += _redpacketCardHTML(msg);
     } else if (msg.type === 'question') {
       inner += _questionCardHTML(msg);
+    } else if (msg.type === 'reverse-questionnaire') {
+      inner += (typeof window.reverseQuestionnaireCardHTML === 'function') ? window.reverseQuestionnaireCardHTML(msg) : '';
+    } else if (msg.type === 'reverse-result') {
+      inner += (typeof window.reverseResultCardHTML === 'function') ? window.reverseResultCardHTML(msg) : '';
     } else if (msg.type === 'invite') {
       inner += (window.InviteCenter && InviteCenter.renderCard) ? InviteCenter.renderCard(msg) : '';
     } else if (msg.image) {
@@ -1047,6 +1053,7 @@ function buildMsgRow(msg) {
     var bubbleCls = 'bubble';
     if (msg.type === 'redpacket') bubbleCls += ' rp-card-bubble';
     else if (msg.type === 'question') bubbleCls += ' question-bubble';
+    else if (msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') bubbleCls += ' rq-card-bubble';
     else if (msg.type === 'invite') bubbleCls += ' invite-card-bubble';
     // 表情包：微信式，不要气泡外框（见 styles.css 的 .sticker-bubble）
     else if (msg.image && isStickerMsg(msg)) bubbleCls += ' sticker-bubble';
@@ -1081,8 +1088,8 @@ function buildMsgRow(msg) {
   var bubble = row.querySelector('.bubble');
   if (bubble) {
     bubble.addEventListener('click', function (e) {
-      // 邀请卡：按钮自己处理，点空白处不弹消息操作菜单
-      if (msg.type === 'invite') return;
+      // 邀请卡 / 反向问卷卡片：按钮自己处理，点空白处不弹消息操作菜单
+      if (msg.type === 'invite' || msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') return;
       if (msg.type === 'redpacket' && !msg.recalled) {
         e.stopPropagation();
         if (window.TransferFeature && typeof window.TransferFeature.openRedpacket === 'function') {

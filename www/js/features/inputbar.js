@@ -36,6 +36,8 @@ function initInputBar() {
       if (window.TransferFeature) window.TransferFeature.openRecord();
     } else if (act === 'ask') {
       if (window.openAskModal) window.openAskModal();
+    } else if (act === 'reverse-questionnaire') {
+      if (window.openReverseQuestionnaireModal) window.openReverseQuestionnaireModal();
     } else if (act === 'image') {
       var imgC = getActiveContact();
       if (isGroupContact(imgC) && typeof blockGroupUserAction === 'function' && blockGroupUserAction(imgC)) return;
