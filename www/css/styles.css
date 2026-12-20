@@ -3739,3 +3739,45 @@ html[data-theme="dark"] #rq-modal {
 .rq-modal-buttons .modal-btn { flex: 1; padding: 10px 10px; font-size: 13.5px; }
 .rq-modal-buttons .modal-btn.modal-btn-primary { background-color: var(--rq-accent); color: var(--rq-on-accent); }
 .rq-modal-buttons .modal-btn:disabled { opacity: 0.42; }
+
+/* ============ 拼音打字 ============ */
+/* 聊天气泡内：每个汉字上方逐字标注拼音（只在气泡里出现，复制/搜索/通知/预览仍读 msg.text 汉字） */
+.bubble .py-ruby-text { display: inline; line-height: 1.9; }
+.bubble ruby.py-ruby {
+  ruby-align: center;
+  ruby-position: over;
+  -webkit-ruby-position: before;
+  /* 留一点横向余量，避免相邻汉字的长拼音挤在一起 */
+  margin: 0 0.04em;
+}
+.bubble ruby.py-ruby > rt {
+  font-family: inherit;
+  font-size: 0.6em;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: 0;
+  color: inherit;
+  opacity: 0.62;
+  /* 注音不参与选中复制：手动复制气泡时只带走汉字 */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 梦角资料页 · 聊天设置：拼音打字三态（跟随全局 / 开启 / 关闭） */
+.ci-py-row { flex-wrap: wrap; row-gap: 10px; }
+.ci-py-mode-wrap { flex: 1 1 100%; padding-left: 44px; box-sizing: border-box; }
+.ci-py-mode {
+  display: flex; gap: 3px; padding: 3px; border-radius: 10px;
+  background: var(--primary-bg); border: 1px solid var(--border-color);
+}
+.ci-py-btn {
+  flex: 1; min-width: 0; border: none; border-radius: 7px;
+  background: transparent; color: var(--text-secondary);
+  font-family: inherit; font-size: 12px; line-height: 1.2; font-weight: 500;
+  padding: 7px 6px; cursor: pointer; white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.ci-py-btn.active {
+  background: var(--text-primary); color: var(--primary-bg); font-weight: 600;
+}
+.ci-py-btn:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }

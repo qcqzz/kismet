@@ -12,6 +12,10 @@ function openContactInfo() {
   if (!getActiveContact()) { toast('还没有梦角'); return; }
   _ciSub = null;
   _ciQuery = '';
+  // 记下聊天页当前滚动位置：资料页里如果改了拼音打字开关，返回时会重绘气泡并还原位置
+  var stream = DOMElements.chatStream;
+  window.__kismetChatScrollBeforeCI = stream ? stream.scrollTop : 0;
+  window.__kismetPinyinDirty = false;
   renderContactInfo();
   showView('contactinfo');
 }
@@ -19,7 +23,17 @@ function openContactInfo() {
 // 返回：三级页先回二级页，否则回聊天页
 function contactInfoBack() {
   if (_ciSub) { renderContactInfo(null); return; }   // 显式传 null 才会退回主列表
+  var keep = (typeof window.__kismetChatScrollBeforeCI === 'number')
+    ? window.__kismetChatScrollBeforeCI : null;
   showView('chat');
+  // 资料页里改过拼音打字开关：按当前开关重绘气泡（保持原滚动位置，原本在底部就继续贴底）
+  if (window.__kismetPinyinDirty && typeof renderAllMessages === 'function') {
+    window.__kismetPinyinDirty = false;
+    var stream = DOMElements.chatStream;
+    if (!stream) return;
+    var near = keep === null || (stream.scrollHeight - keep - stream.clientHeight < 180);
+    renderAllMessages(near ? undefined : { keepScroll: keep });
+  }
 }
 
 function setCiTitle(t) {
@@ -119,6 +133,35 @@ function ciProfileHtml(c) {
 }
 
 // ---------- 三级：聊天设置（原 ⋯ 弹层的全部内容） ----------
+// 拼音打字：单聊梦角各自的三态开关（跟随全局 / 开启 / 关闭），存在 contact.pinyinTyping
+function ciPinyinModeRow(c) {
+  var mode = (typeof pinyinTypingModeForContact === 'function')
+    ? pinyinTypingModeForContact(c)
+    : (c && c.pinyinTyping === true ? 'on' : (c && c.pinyinTyping === false ? 'off' : 'inherit'));
+  var globalOn = settings.pinyinTypingEnabled !== false;
+  var sub = mode === 'on'
+    ? '单独开启 · 气泡里汉字上方标注拼音'
+    : (mode === 'off'
+      ? '单独关闭 · 气泡只显示汉字'
+      : '跟随全局（当前' + (globalOn ? '开启' : '关闭') + '）');
+  function btn(val, label) {
+    return '<button type="button" class="ci-py-btn' + (mode === val ? ' active' : '') +
+      '" data-ci-py="' + val + '">' + label + '</button>';
+  }
+  return '<div class="set-row ci-py-row">' +
+    '<span class="row-ico"><i class="fas fa-keyboard"></i></span>' +
+    '<span class="row-txt">' +
+      '<span class="row-label">拼音打字</span>' +
+      '<span class="row-sub">' + escapeHtml(sub) + '</span>' +
+    '</span>' +
+    '<div class="ci-py-mode-wrap">' +
+      '<div class="ci-py-mode" role="group" aria-label="拼音打字">' +
+        btn('inherit', '跟随全局') + btn('on', '开启') + btn('off', '关闭') +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
 function renderCiSettings() {
   var body = document.getElementById('contactinfo-body');
   var c = getActiveContact();
@@ -135,6 +178,7 @@ function renderCiSettings() {
     rows.push(sRow({ ico: '<i class="fas fa-book"></i>', label: '专属字卡库', sub: (contactReplyPools[c.id] || []).length + ' 条专属字卡', arrow: true, act: 'ci-pool' }));
     rows.push(sRow({ ico: '<i class="fas fa-pen"></i>', label: '修改昵称', val: c.name, act: 'ci-rename' }));
     rows.push(sRow({ ico: '<i class="fas fa-at"></i>', label: '修改用户名', val: '@' + (c.handle || c.name), act: 'ci-handle' }));
+    rows.push(ciPinyinModeRow(c));
   }
   rows.push(sRow({ ico: '<i class="fas fa-folder"></i>', label: '收藏的字卡', sub: favCount + ' 条', arrow: true, act: 'ci-favs' }));
   rows.push(sRow({ ico: '<i class="fas fa-broom"></i>', label: '清空此聊天记录', sub: '共 ' + msgs.length + ' 条', arrow: true, act: 'ci-clear' }));
@@ -149,6 +193,23 @@ function bindCiActs(body) {
   body.querySelectorAll('[data-act]').forEach(function (el) {
     if (el.dataset.act === 'none') return;
     el.addEventListener('click', function () { handleCiAct(el.dataset.act); });
+  });
+  // 拼音打字三态：跟随全局 / 开启 / 关闭（只对单聊梦角；群聊没有这一行）
+  body.querySelectorAll('[data-ci-py]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var c = getActiveContact();
+      if (!c || isGroupContact(c)) return;
+      var mode = btn.getAttribute('data-ci-py');
+      if (mode === 'on') c.pinyinTyping = true;
+      else if (mode === 'off') c.pinyinTyping = false;
+      else delete c.pinyinTyping;
+      saveData();
+      // 聊天页此时被资料页盖住：等返回聊天页后再重绘气泡，避免把隐藏中的滚动位置重置
+      window.__kismetPinyinDirty = true;
+      renderContactInfo('settings');
+      toast(mode === 'on' ? '已为 TA 开启拼音打字'
+        : (mode === 'off' ? '已为 TA 关闭拼音打字' : '拼音打字已跟随全局'));
+    });
   });
 }
 

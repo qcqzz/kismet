@@ -1048,7 +1048,13 @@ function buildMsgRow(msg) {
     } else if (msg.voice) {
       inner += voiceHtml(msg);
     } else {
-      inner += formatMentionHtml(msg.text, contact, msg);
+      // 拼音打字：只在聊天气泡里给梦角的文字消息渲染逐字拼音注音；
+      // 实际复制 / 搜索 / 会话预览 / 通知 / 存储仍使用 msg.text 的纯汉字
+      var pinyinHtml = '';
+      if (!isUser && msg.pinyinTyping && senderContact && typeof pinyinRubyHtml === 'function') {
+        pinyinHtml = pinyinRubyHtml(msg, senderContact);
+      }
+      inner += pinyinHtml || formatMentionHtml(msg.text, contact, msg);
     }
     var bubbleCls = 'bubble';
     if (msg.type === 'redpacket') bubbleCls += ' rp-card-bubble';
@@ -1500,8 +1506,15 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
           } else {
             var text = pickReply(target);
             if (text) {
-              deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
-              delivered = true;
+              // 拼音打字：用户发言后的普通字卡回复有概率被替换成「拼音查字典打出汉字」
+              var pinyinMsg = (typeof pinyinTypingReplaceReply === 'function')
+                ? pinyinTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
+              if (pinyinMsg) {
+                delivered = true;
+              } else {
+                deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
+                delivered = true;
+              }
             }
           }
           // 管理员梦角回复互动后，按 3%~10% 随机概率禁言一位未禁言成员或你

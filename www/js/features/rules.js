@@ -1204,7 +1204,8 @@ function renderReplySettings() {
       sRow({ ico: '<i class="fas fa-hand-paper"></i>', label: '拍一拍', sub: '偶尔触发拍一拍', toggle: settings.pokeEnabled, key: 'pokeEnabled' }),
       sRow({ ico: '<i class="fas fa-moon"></i>', label: '状态变化', sub: '梦角的状态偶尔自动变化', toggle: settings.statusChangeEnabled, key: 'statusChangeEnabled' }),
       sRow({ ico: '<i class="fas fa-gift"></i>', label: '梦角主动发红包', sub: '开启后偶尔给你发红包，点气泡拆开', toggle: settings.redPacketEnabled, key: 'redPacketEnabled' }),
-      sRow({ ico: '<i class="fas fa-clipboard-question"></i>', label: '梦角主动发问卷', sub: '开启后偶尔发来一份反向问卷，由你来填写', toggle: settings.reverseQuestionnaireEnabled !== false, key: 'reverseQuestionnaireEnabled' })
+      sRow({ ico: '<i class="fas fa-clipboard-question"></i>', label: '梦角主动发问卷', sub: '开启后偶尔发来一份反向问卷，由你来填写', toggle: settings.reverseQuestionnaireEnabled !== false, key: 'reverseQuestionnaireEnabled' }),
+      sRow({ ico: '<i class="fas fa-keyboard"></i>', label: '拼音打字', sub: '梦角用拼音查字典打出汉字，气泡里逐字标拼音；单个梦角可在资料页单独设置', toggle: settings.pinyinTypingEnabled !== false, key: 'pinyinTypingEnabled' })
     ].join('')) +
 
     sGroup('时间戳', '<div class="ts-grid">' + tsBtns + '</div>') +
