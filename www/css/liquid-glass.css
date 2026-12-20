@@ -1,165 +1,163 @@
 /* ============================================================
-   𝓚𝓲𝓼𝓶𝓮𝓽 · 控件液态玻璃（浅色银白 / 深色烟灰）
+   𝓚𝓲𝓼𝓶𝓮𝓽 · 控件毛玻璃（浅色银白 / 深色烟灰）
    只作用于按键、输入框等交互控件；页面背景、卡片、弹层、聊天气泡
    全部沿用原主题，不在这里改。浅色 / 深色随 html[data-theme] 切换。
    加载顺序在 styles.css / apps.css / companion*.css 之后。
    ============================================================ */
 
-/* ---------- 1. 玻璃变量：浅色（银白） ---------- */
+/* ---------- 1. 毛玻璃变量：浅色（银白半透明） ---------- */
 :root {
-  --lg-blur: blur(20px) saturate(180%);
-  --lg-ink: #14171e;
-  --lg-ink-soft: #3c4350;
-  --lg-ring: rgba(22, 30, 46, 0.10);
+  --lg-blur: blur(24px) saturate(180%);
+  --lg-blur-sheet: blur(30px) saturate(180%);
+  --lg-ink: #16181d;
+  --lg-ink-soft: #3f4655;
+  --lg-ring: rgba(20, 27, 40, 0.08);
 
-  --lg-btn-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.97) 0%, rgba(242, 245, 251, 0.84) 46%, rgba(214, 221, 235, 0.80) 100%);
-  --lg-btn-bg-press: linear-gradient(155deg, rgba(248, 250, 254, 0.98) 0%, rgba(224, 231, 244, 0.92) 100%);
-  --lg-btn-border: rgba(255, 255, 255, 0.95);
+  /* 按钮：半透明白 + 模糊；只保留很轻的顶部高光和一枚柔和投影 */
+  --lg-btn-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.66) 0%, rgba(255, 255, 255, 0.36) 100%);
+  --lg-btn-bg-press: rgba(255, 255, 255, 0.74);
+  --lg-btn-border: rgba(255, 255, 255, 0.78);
   --lg-btn-shadow:
     0 0 0 1px var(--lg-ring),
-    0 10px 24px rgba(24, 34, 54, 0.16),
-    0 2px 6px rgba(24, 34, 54, 0.10),
-    inset 0 1px 1px rgba(255, 255, 255, 1),
-    inset 0 -2px 5px rgba(112, 128, 160, 0.20);
+    0 8px 22px rgba(20, 27, 40, 0.13),
+    0 1px 3px rgba(20, 27, 40, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
   --lg-btn-shadow-sm:
-    0 0 0 1px rgba(22, 30, 46, 0.08),
-    0 6px 16px rgba(24, 34, 54, 0.13),
-    0 1px 3px rgba(24, 34, 54, 0.10),
-    inset 0 1px 1px rgba(255, 255, 255, 1),
-    inset 0 -2px 4px rgba(112, 128, 160, 0.16);
-  --lg-sheen:
-    radial-gradient(120% 95% at 27% 0%, rgba(255, 255, 255, 0.98) 0%, rgba(255, 255, 255, 0) 48%),
-    radial-gradient(90% 80% at 82% 104%, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0) 58%);
+    0 0 0 1px rgba(20, 27, 40, 0.07),
+    0 6px 16px rgba(20, 27, 40, 0.10),
+    0 1px 2px rgba(20, 27, 40, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.80);
 
-  --lg-input-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.96) 0%, rgba(244, 247, 252, 0.82) 52%, rgba(224, 230, 242, 0.78) 100%);
-  --lg-input-border: rgba(255, 255, 255, 0.95);
+  /* 输入框：比按钮略实一点，保证文字清楚，但仍是半透明磨砂 */
+  --lg-input-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.48) 100%);
+  --lg-input-border: rgba(255, 255, 255, 0.82);
   --lg-input-shadow:
     0 0 0 1px var(--lg-ring),
-    0 12px 28px rgba(24, 34, 54, 0.15),
-    0 3px 8px rgba(24, 34, 54, 0.09),
-    inset 0 1px 2px rgba(255, 255, 255, 1),
-    inset 0 -3px 8px rgba(128, 144, 174, 0.16);
-  --lg-input-focus-bg: linear-gradient(160deg, rgba(255, 255, 255, 1) 0%, rgba(247, 249, 253, 0.90) 55%, rgba(230, 236, 246, 0.86) 100%);
-  --lg-input-focus-border: rgba(20, 23, 30, 0.30);
+    0 10px 26px rgba(20, 27, 40, 0.14),
+    0 2px 6px rgba(20, 27, 40, 0.07),
+    inset 0 1px 0 rgba(255, 255, 255, 0.86);
+  --lg-input-focus-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.84) 0%, rgba(255, 255, 255, 0.62) 100%);
+  --lg-input-focus-border: rgba(20, 23, 30, 0.22);
   --lg-input-focus-shadow:
-    0 0 0 1px rgba(22, 30, 46, 0.14),
-    0 14px 32px rgba(24, 34, 54, 0.17),
-    0 3px 9px rgba(24, 34, 54, 0.10),
-    inset 0 1px 2px rgba(255, 255, 255, 1),
-    inset 0 -3px 8px rgba(128, 144, 174, 0.14);
+    0 0 0 1px rgba(20, 27, 40, 0.12),
+    0 12px 30px rgba(20, 27, 40, 0.16),
+    0 0 0 3px rgba(20, 27, 40, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.90);
 
-  --lg-send-bg: linear-gradient(155deg, #3d4453 0%, #191c24 52%, #06070a 100%);
-  --lg-send-border: rgba(255, 255, 255, 0.24);
-  --lg-send-ink: #ffffff;
-  --lg-send-shadow:
-    0 0 0 1px rgba(6, 8, 12, 0.30),
-    0 10px 22px rgba(8, 11, 18, 0.36),
-    0 2px 5px rgba(8, 11, 18, 0.26),
-    inset 0 1px 1px rgba(255, 255, 255, 0.55),
-    inset 0 -2px 5px rgba(0, 0, 0, 0.55);
-  --lg-send-sheen:
-    radial-gradient(120% 95% at 27% 0%, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0) 50%),
-    radial-gradient(90% 80% at 82% 104%, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 58%);
+  /* 反色磨砂：发送键、展开态按钮（浅色下是深色烟玻璃） */
+  --lg-inv-bg: linear-gradient(160deg, rgba(40, 45, 57, 0.86) 0%, rgba(14, 16, 22, 0.80) 100%);
+  --lg-inv-border: rgba(255, 255, 255, 0.20);
+  --lg-inv-ink: #ffffff;
+  --lg-inv-shadow:
+    0 0 0 1px rgba(10, 13, 20, 0.20),
+    0 8px 20px rgba(10, 13, 20, 0.30),
+    0 1px 3px rgba(10, 13, 20, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
 
-  --lg-card-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, rgba(238, 242, 249, 0.80) 100%);
+  /* 浮在聊天上的磨砂面板：更多面板 / 表情面板 / 引用预览 */
+  --lg-panel-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 255, 255, 0.50) 100%);
+  --lg-panel-border: rgba(255, 255, 255, 0.72);
+  --lg-panel-shadow:
+    0 14px 38px rgba(20, 27, 40, 0.18),
+    0 2px 8px rgba(20, 27, 40, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  --lg-sheet-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.80) 0%, rgba(255, 255, 255, 0.62) 100%);
+  --lg-chip-bg: rgba(255, 255, 255, 0.42);
+  --lg-chip-border: rgba(255, 255, 255, 0.72);
 }
 
-/* ---------- 2. 玻璃变量：深色（烟灰） ---------- */
+/* ---------- 2. 毛玻璃变量：深色（烟灰半透明） ---------- */
 html[data-theme="dark"] {
   --lg-ink: #f2f4f9;
-  --lg-ink-soft: #c7cdd9;
-  --lg-ring: rgba(0, 0, 0, 0.55);
+  --lg-ink-soft: #c6ccd8;
+  --lg-ring: rgba(0, 0, 0, 0.38);
 
-  --lg-btn-bg: linear-gradient(155deg, rgba(126, 136, 158, 0.46) 0%, rgba(70, 77, 94, 0.38) 46%, rgba(30, 33, 43, 0.54) 100%);
-  --lg-btn-bg-press: linear-gradient(155deg, rgba(96, 104, 124, 0.60) 0%, rgba(44, 49, 62, 0.64) 100%);
-  --lg-btn-border: rgba(255, 255, 255, 0.22);
+  --lg-btn-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.06) 100%);
+  --lg-btn-bg-press: rgba(255, 255, 255, 0.22);
+  --lg-btn-border: rgba(255, 255, 255, 0.17);
   --lg-btn-shadow:
     0 0 0 1px var(--lg-ring),
-    0 12px 26px rgba(0, 0, 0, 0.52),
-    0 2px 6px rgba(0, 0, 0, 0.38),
-    inset 0 1px 1px rgba(255, 255, 255, 0.32),
-    inset 0 -2px 5px rgba(0, 0, 0, 0.42);
+    0 8px 22px rgba(0, 0, 0, 0.48),
+    0 1px 3px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15);
   --lg-btn-shadow-sm:
-    0 0 0 1px rgba(0, 0, 0, 0.45),
-    0 8px 18px rgba(0, 0, 0, 0.46),
-    0 1px 4px rgba(0, 0, 0, 0.34),
-    inset 0 1px 1px rgba(255, 255, 255, 0.26),
-    inset 0 -2px 5px rgba(0, 0, 0, 0.38);
-  --lg-sheen:
-    radial-gradient(120% 95% at 27% 0%, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0) 52%),
-    radial-gradient(90% 80% at 82% 104%, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 60%);
+    0 0 0 1px rgba(0, 0, 0, 0.36),
+    0 6px 16px rgba(0, 0, 0, 0.42),
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13);
 
-  --lg-input-bg: linear-gradient(160deg, rgba(102, 110, 130, 0.46) 0%, rgba(58, 63, 78, 0.42) 52%, rgba(26, 29, 38, 0.56) 100%);
-  --lg-input-border: rgba(255, 255, 255, 0.20);
+  --lg-input-bg: linear-gradient(160deg, rgba(54, 59, 74, 0.62) 0%, rgba(26, 29, 39, 0.58) 100%);
+  --lg-input-border: rgba(255, 255, 255, 0.16);
   --lg-input-shadow:
     0 0 0 1px var(--lg-ring),
-    0 14px 30px rgba(0, 0, 0, 0.50),
-    0 3px 8px rgba(0, 0, 0, 0.34),
-    inset 0 1px 1px rgba(255, 255, 255, 0.28),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.38);
-  --lg-input-focus-bg: linear-gradient(160deg, rgba(114, 123, 146, 0.54) 0%, rgba(66, 72, 90, 0.50) 52%, rgba(32, 35, 46, 0.62) 100%);
-  --lg-input-focus-border: rgba(255, 255, 255, 0.42);
+    0 10px 26px rgba(0, 0, 0, 0.52),
+    0 2px 6px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  --lg-input-focus-bg: linear-gradient(160deg, rgba(66, 72, 90, 0.70) 0%, rgba(34, 38, 50, 0.64) 100%);
+  --lg-input-focus-border: rgba(255, 255, 255, 0.32);
   --lg-input-focus-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.18),
-    0 16px 34px rgba(0, 0, 0, 0.54),
-    0 3px 9px rgba(0, 0, 0, 0.38),
-    inset 0 1px 1px rgba(255, 255, 255, 0.34),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.34);
+    0 0 0 1px rgba(255, 255, 255, 0.10),
+    0 12px 30px rgba(0, 0, 0, 0.56),
+    0 0 0 3px rgba(255, 255, 255, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20);
 
-  --lg-send-bg: linear-gradient(155deg, #ffffff 0%, #e2e7f0 48%, #b6bfce 100%);
-  --lg-send-border: rgba(255, 255, 255, 0.86);
-  --lg-send-ink: #101318;
-  --lg-send-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.40),
-    0 12px 26px rgba(0, 0, 0, 0.54),
-    0 2px 6px rgba(0, 0, 0, 0.38),
-    inset 0 1px 1px rgba(255, 255, 255, 0.98),
-    inset 0 -2px 5px rgba(86, 98, 122, 0.42);
-  --lg-send-sheen:
-    radial-gradient(120% 95% at 27% 0%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0) 52%),
-    radial-gradient(90% 80% at 82% 104%, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 60%);
+  --lg-inv-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.90) 0%, rgba(226, 231, 240, 0.76) 100%);
+  --lg-inv-border: rgba(255, 255, 255, 0.42);
+  --lg-inv-ink: #101318;
+  --lg-inv-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.38),
+    0 8px 22px rgba(0, 0, 0, 0.52),
+    0 1px 3px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.70);
 
-  --lg-card-bg: linear-gradient(155deg, rgba(96, 104, 124, 0.42) 0%, rgba(28, 31, 40, 0.52) 100%);
+  --lg-panel-bg: linear-gradient(160deg, rgba(40, 44, 56, 0.74) 0%, rgba(22, 25, 34, 0.66) 100%);
+  --lg-panel-border: rgba(255, 255, 255, 0.14);
+  --lg-panel-shadow:
+    0 16px 42px rgba(0, 0, 0, 0.58),
+    0 2px 8px rgba(0, 0, 0, 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --lg-sheet-bg: linear-gradient(160deg, rgba(42, 46, 58, 0.80) 0%, rgba(22, 25, 34, 0.74) 100%);
+  --lg-chip-bg: rgba(255, 255, 255, 0.08);
+  --lg-chip-border: rgba(255, 255, 255, 0.14);
 }
 
-/* ---------- 3. 输入栏：去掉整条垫底矩形，控件各自悬浮 ---------- */
+/* ---------- 3. 输入栏：整条悬浮在聊天流上方，无垫底矩形 ---------- */
+#view-chat { position: relative; }
 .input-area-wrapper {
-  position: relative;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 6;
-  margin-top: -14px;
   padding-bottom: var(--safe-bottom);
   background: transparent;
   border-top: 0;
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  /* 空白处不挡聊天滚动，控件本身可点 */
+  /* 空白处透传，聊天流仍可滚动 / 点按 */
   pointer-events: none;
 }
 .input-area-wrapper > .reply-preview,
 .input-area-wrapper > .batch-preview,
 .input-area-wrapper > .sticker-picker-popover.active { pointer-events: auto; }
-/* 输入栏整行也不挡聊天流：只有按钮 / 输入框这些控件本身可点，空隙透传 */
-.input-area { pointer-events: none; }
-.input-area > * { pointer-events: auto; }
 
-/* 悬浮栏压在聊天流底部一点：给消息留出可滚到控件上方的空间 */
-#view-chat .chat-stream { padding-bottom: 96px; }
+/* 给消息留出底部空间：最后一条能滚到悬浮输入栏上方 */
+#view-chat .chat-stream { padding-bottom: calc(88px + var(--safe-bottom)); }
 
 .input-area {
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   padding: 8px 12px 10px;
   border-top: 0;
   background: transparent;
+  pointer-events: none;
 }
-.input-buttons { gap: 7px; }
+.input-area > * { pointer-events: auto; }
+.input-buttons { gap: 8px; }
 
-/* ---------- 4. 输入栏控件：液态玻璃 ---------- */
+/* ---------- 4. 输入栏控件：半透明磨砂玻璃 ---------- */
 .input-btn {
-  position: relative;
-  overflow: hidden;
-  isolation: isolate;
   width: 38px;
   height: 38px;
   border-radius: 50%;
@@ -170,60 +168,44 @@ html[data-theme="dark"] {
   box-shadow: var(--lg-btn-shadow);
   -webkit-backdrop-filter: var(--lg-blur);
   backdrop-filter: var(--lg-blur);
-  transition: transform 0.14s cubic-bezier(0.22, 0.8, 0.24, 1), box-shadow 0.16s ease, background 0.16s ease, color 0.16s ease;
+  transition: transform 0.14s cubic-bezier(0.22, 0.8, 0.24, 1), background 0.16s ease, box-shadow 0.16s ease, color 0.16s ease;
 }
 .input-btn i { font-size: 16px; }
-.input-btn::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-  background: var(--lg-sheen);
-}
 .input-btn:active {
   transform: scale(0.92);
   background: var(--lg-btn-bg-press);
   filter: none;
-  box-shadow:
-    0 0 0 1px var(--lg-ring),
-    0 4px 10px rgba(24, 34, 54, 0.16),
-    inset 0 2px 5px rgba(60, 75, 105, 0.20);
+  box-shadow: var(--lg-btn-shadow-sm);
 }
 
-/* 更多（＋）：图标颜色走玻璃墨色，面板展开时和内嵌语音键一样反色高亮 */
 .more-btn { color: var(--lg-ink); }
 #combo-btn { color: var(--lg-ink-soft); }
 
+/* 展开 / 激活态：反色半透明玻璃 */
 #voice-mic-btn.active,
 .more-btn.open,
 #combo-btn.open {
-  background: var(--lg-send-bg) !important;
-  color: var(--lg-send-ink);
-  border-color: var(--lg-send-border);
-  box-shadow: var(--lg-send-shadow);
+  background: var(--lg-inv-bg) !important;
+  color: var(--lg-inv-ink);
+  border-color: var(--lg-inv-border);
+  box-shadow: var(--lg-inv-shadow);
 }
-#voice-mic-btn.active::before,
-.more-btn.open::before,
-#combo-btn.open::before { background: var(--lg-send-sheen); }
 
-/* 发送键：浅色墨黑玻璃、深色银白玻璃，只在输入框有字时出现 */
+/* 发送键：只在输入框有字时出现 */
 #send-btn {
-  background: var(--lg-send-bg);
-  color: var(--lg-send-ink);
-  border-color: var(--lg-send-border);
-  box-shadow: var(--lg-send-shadow);
+  background: var(--lg-inv-bg);
+  color: var(--lg-inv-ink);
+  border-color: var(--lg-inv-border);
+  box-shadow: var(--lg-inv-shadow);
 }
-#send-btn::before { background: var(--lg-send-sheen); }
 #send-btn:active {
   transform: scale(0.90);
   filter: none;
-  background: var(--lg-send-bg);
-  opacity: 0.9;
+  background: var(--lg-inv-bg);
+  opacity: 0.88;
 }
 
-/* 输入框：独立悬浮的液态玻璃胶囊 */
+/* 输入框：独立悬浮的磨砂胶囊 */
 .message-input {
   min-height: 38px;
   padding: 8px 15px;
@@ -257,87 +239,87 @@ html[data-theme="dark"] {
   backdrop-filter: var(--lg-blur);
 }
 .voice-hold-wrap.recording .voice-hold-btn {
-  background: var(--lg-send-bg);
-  color: var(--lg-send-ink);
-  border-color: var(--lg-send-border);
-  box-shadow: var(--lg-send-shadow);
+  background: var(--lg-inv-bg);
+  color: var(--lg-inv-ink);
+  border-color: var(--lg-inv-border);
+  box-shadow: var(--lg-inv-shadow);
 }
 .voice-hold-wrap.cancelling .voice-hold-btn {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(255, 92, 92, 0.34) 100%);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.60) 0%, rgba(255, 100, 100, 0.34) 100%);
   color: #c62828;
-  border-color: rgba(255, 120, 120, 0.55);
+  border-color: rgba(255, 140, 140, 0.60);
 }
 html[data-theme="dark"] .voice-hold-wrap.cancelling .voice-hold-btn {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 70, 70, 0.36) 100%);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 80, 80, 0.32) 100%);
   color: #ffb3b3;
-  border-color: rgba(255, 130, 130, 0.45);
+  border-color: rgba(255, 130, 130, 0.40);
 }
 .voice-rec-hint {
   background: rgba(18, 20, 26, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.30);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
 }
 
-/* 引用 / 批量预览：悬浮玻璃卡片，带圆角和边距，不再整条铺底 */
+/* 引用 / 批量预览：浮在聊天上的磨砂圆角卡片 */
 .reply-preview,
 .batch-preview {
   margin: 0 12px 8px;
-  border: 1px solid var(--lg-btn-border);
-  border-radius: 18px;
-  background: var(--lg-card-bg);
-  box-shadow: var(--lg-btn-shadow-sm);
+  border: 1px solid var(--lg-panel-border);
+  border-radius: 22px;
+  background: var(--lg-panel-bg);
+  box-shadow: var(--lg-panel-shadow);
+  -webkit-backdrop-filter: var(--lg-blur-sheet);
+  backdrop-filter: var(--lg-blur-sheet);
+}
+.bp-item {
+  background: var(--lg-chip-bg);
+  border: 1px solid var(--lg-chip-border);
+  border-radius: 12px;
+}
+.bp-actions button {
+  background: var(--lg-chip-bg);
+  border: 1px solid var(--lg-chip-border);
+  border-radius: 12px;
+  color: var(--lg-ink);
   -webkit-backdrop-filter: var(--lg-blur);
   backdrop-filter: var(--lg-blur);
 }
-.bp-item {
-  background: rgba(255, 255, 255, 0.42);
-  border: 1px solid var(--lg-btn-border);
-  border-radius: 10px;
-}
-html[data-theme="dark"] .bp-item {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.12);
-}
 .bp-actions .bp-send {
-  background: var(--lg-send-bg);
-  color: var(--lg-send-ink);
-  border-color: var(--lg-send-border);
-  box-shadow: var(--lg-btn-shadow-sm);
+  background: var(--lg-inv-bg);
+  color: var(--lg-inv-ink);
+  border-color: var(--lg-inv-border);
+  box-shadow: var(--lg-inv-shadow);
 }
 
-/* ---------- 5. 更多面板（＋）：透明底，图标键各自悬浮 ---------- */
-.more-panel { background: transparent; }
+/* ---------- 5. 更多面板（＋）：悬浮磨砂圆角面板 + 玻璃图标键 ---------- */
+.more-panel {
+  margin: 0 12px 6px;
+  background: transparent;
+}
 .more-panel-inner {
-  padding: 8px 12px 12px;
-  border-top: 0;
+  padding: 14px 10px 12px;
+  border: 1px solid var(--lg-panel-border);
+  border-radius: 24px;
+  background: var(--lg-panel-bg);
+  box-shadow: var(--lg-panel-shadow);
+  -webkit-backdrop-filter: var(--lg-blur-sheet);
+  backdrop-filter: var(--lg-blur-sheet);
 }
 .more-panel-grid { gap: 16px 10px; }
 .more-item-ico {
-  position: relative;
-  overflow: hidden;
-  isolation: isolate;
   width: 54px;
   height: 54px;
-  border-radius: 19px;
+  border-radius: 18px;
   border: 1px solid var(--lg-btn-border);
   background: var(--lg-btn-bg);
   color: var(--lg-ink);
   font-size: 20px;
-  box-shadow: var(--lg-btn-shadow);
+  box-shadow: var(--lg-btn-shadow-sm);
   -webkit-backdrop-filter: var(--lg-blur);
   backdrop-filter: var(--lg-blur);
-  transition: transform 0.15s cubic-bezier(0.22, 0.8, 0.24, 1), box-shadow 0.16s ease, background 0.16s ease;
-}
-.more-item-ico::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-  background: var(--lg-sheen);
+  transition: transform 0.15s cubic-bezier(0.22, 0.8, 0.24, 1), background 0.16s ease, box-shadow 0.16s ease;
 }
 .more-item-ico i { font-size: 20px; }
 .more-item-label { color: var(--ink-2); font-weight: 500; }
@@ -346,14 +328,31 @@ html[data-theme="dark"] .bp-item {
   background: var(--lg-btn-bg-press);
 }
 
-/* ---------- 6. 表情面板：面板底沿用原主题，只给按钮做玻璃 ---------- */
+/* ---------- 6. 表情面板：磨砂浮层，按钮同为半透明玻璃 ---------- */
+.sticker-picker-popover {
+  width: auto;
+  margin: 0 10px 8px;
+  border: 1px solid var(--lg-panel-border);
+  border-radius: 24px;
+  background: var(--lg-sheet-bg);
+  box-shadow: var(--lg-panel-shadow);
+  -webkit-backdrop-filter: var(--lg-blur-sheet);
+  backdrop-filter: var(--lg-blur-sheet);
+}
+.sticker-picker-popover .combo-tabs-header,
+.sticker-picker-popover .combo-content-area { background-color: transparent; }
 .sticker-group-chip {
-  background: var(--lg-btn-bg);
-  border: 1px solid var(--lg-btn-border);
+  background: var(--lg-chip-bg);
+  border: 1px solid var(--lg-chip-border);
   color: var(--lg-ink-soft);
-  box-shadow: var(--lg-btn-shadow-sm);
   -webkit-backdrop-filter: var(--lg-blur);
   backdrop-filter: var(--lg-blur);
+}
+.sticker-group-chip.active {
+  background: var(--lg-inv-bg);
+  color: var(--lg-inv-ink);
+  border-color: var(--lg-inv-border);
+  box-shadow: var(--lg-inv-shadow);
 }
 #sticker-manage-btn {
   width: 32px;
@@ -372,11 +371,15 @@ html[data-theme="dark"] .bp-item {
 }
 #sticker-manage-btn:active { background: var(--lg-btn-bg-press); color: var(--lg-ink); }
 #sticker-add-btn {
-  background: var(--lg-send-bg);
-  color: var(--lg-send-ink);
-  box-shadow: var(--lg-send-shadow);
+  background: var(--lg-inv-bg);
+  color: var(--lg-inv-ink);
+  box-shadow: var(--lg-inv-shadow);
   -webkit-backdrop-filter: var(--lg-blur);
   backdrop-filter: var(--lg-blur);
+}
+.sticker-grid-item {
+  background-color: var(--lg-chip-bg);
+  border-color: var(--lg-chip-border);
 }
 .sticker-grid-add {
   background: var(--lg-btn-bg);
@@ -387,13 +390,15 @@ html[data-theme="dark"] .bp-item {
   -webkit-backdrop-filter: var(--lg-blur);
   backdrop-filter: var(--lg-blur);
 }
+.sticker-grid-add:active {
+  border-color: var(--lg-input-focus-border);
+  color: var(--lg-ink);
+  background: var(--lg-btn-bg-press);
+}
 
-/* ---------- 7. 顶栏返回 / 更多键：圆形玻璃按键 ---------- */
+/* ---------- 7. 顶栏返回 / 更多键：圆形磨砂按键 ---------- */
 .wx-back,
 .wx-btn {
-  position: relative;
-  overflow: hidden;
-  isolation: isolate;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -406,21 +411,12 @@ html[data-theme="dark"] .bp-item {
   backdrop-filter: var(--lg-blur);
   transition: transform 0.14s cubic-bezier(0.22, 0.8, 0.24, 1), background 0.16s ease, box-shadow 0.16s ease;
 }
-.wx-back::before,
-.wx-btn::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-  background: var(--lg-sheen);
-}
 .wx-back { line-height: 1; }
 .wx-back:active,
 .wx-btn:active {
   transform: scale(0.92);
   background: var(--lg-btn-bg-press);
+  box-shadow: var(--lg-btn-shadow-sm);
 }
 
 /* 深色主题下默认强调色仍是墨黑，首页链接状态的爱心在深色卡片上看不清：沿用玻璃墨色 */
