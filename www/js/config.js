@@ -48,6 +48,7 @@ var DEFAULT_SETTINGS = {
   replyDelayMax: 7000,
   autoSendEnabled: false,      // 梦角主动发消息给我
   autoSendInterval: 5,         // 主动发送间隔（分钟，1~180）
+  autoSendNextAt: 0,           // 下一次主动发送的截止时间戳（内部调度用，跨前后台/重启保持节奏）
   emojiMixEnabled: true,       // 梦角发消息时补发一条字卡库表情包（20% 概率）
   combineCardsEnabled: false,  // 回复拼接字卡（单条消息拼接多张）
   combineCardsMax: 3,          // 最多拼接几句话

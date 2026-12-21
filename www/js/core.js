@@ -827,7 +827,10 @@ function addMessage(msg, opts) {
   // 更新会话列表元数据
   var contact = contacts.find(function (c) { return c.id === cid; });
   if (contact) {
-    contact.lastTime = msg.timestamp;
+    // 补投递的离线 / 后台消息时间可能早于现有最后一条，lastTime 只前进不后退，
+    // 否则会话列表会因此把最近聊过的梦角排到后面。
+    var msgTs = Number(msg.timestamp) || Date.now();
+    if (!(Number(contact.lastTime) >= msgTs)) contact.lastTime = msgTs;
     if (msg.sender === 'partner' && cid !== activeContactId && !opts.silent) {
       contact.unread = (contact.unread || 0) + 1;
       if (typeof renderContactList === 'function') renderContactList();
@@ -2033,27 +2036,173 @@ function hideTyping() {
 }
 
 // ---------- 主动发送（chat 节奏：开启后梦角按间隔主动找你） ----------
+// 用「持久化的下一次截止时间 + 短 setTimeout 重新对齐」代替 setInterval：
+//   - startAutoSend() 只是按已有截止时间重新挂定时器，不会重置倒计时；
+//   - 回前台 / 启动 / 其它设置变化都不会把下一次主动消息往后推；
+//   - 定时器被后台冻结、错过截止时间时，回到前台立刻补发一次，再对齐到后续整点节奏；
+//   - 截止时间同时交给原生闹钟排期（见 notify.js buildNativeAlarmItems），前后台共享同一节奏。
 var _autoSendTimer = null;
 
-function startAutoSend() {
-  if (_autoSendTimer) { clearInterval(_autoSendTimer); _autoSendTimer = null; }
-  if (!settings.autoSendEnabled) return;
-  var minutes = Math.max(1, Math.min(180, Number(settings.autoSendInterval) || 5));
-  _autoSendTimer = setInterval(runAutoSend, minutes * 60000);
+function _autoSendIntervalMs() {
+  var minutes = Number(settings && settings.autoSendInterval);
+  if (!isFinite(minutes) || minutes <= 0) minutes = 5;
+  minutes = Math.max(1, Math.min(180, minutes));
+  return Math.round(minutes * 60000);
 }
+
+function _persistAutoSendSettings() {
+  try {
+    if (window.__kismetDataReady && typeof saveData === 'function') saveData();
+  } catch (e) {}
+}
+
+function _armAutoSendTimer() {
+  if (_autoSendTimer) { clearTimeout(_autoSendTimer); _autoSendTimer = null; }
+  if (!settings || !settings.autoSendEnabled) return;
+  var due = Number(settings.autoSendNextAt) || 0;
+  if (!(due > 0)) return;
+  var delay = Math.max(0, due - Date.now());
+  // setTimeout 的上限约 24.8 天；主动发送间隔最长 3 小时，这里仍做一次保护
+  if (delay > 2147483647) delay = 2147483647;
+  _autoSendTimer = setTimeout(_onAutoSendTimer, delay);
+}
+
+function _onAutoSendTimer() {
+  _autoSendTimer = null;
+  if (!settings || !settings.autoSendEnabled) return;
+  // 原生待补队列正在补投递：等它先落地（里面可能已有后台闹钟发出的主动消息），
+  // 避免同一次到点既补原生消息又由页面重复发一条。
+  if ((Number(window.__kisDrainingNative) || 0) > 0) {
+    _autoSendTimer = setTimeout(_onAutoSendTimer, 100);
+    return;
+  }
+  var now = Date.now();
+  var interval = _autoSendIntervalMs();
+  var due = Number(settings.autoSendNextAt) || 0;
+  if (!(due > 0) || due > now + interval + 1000) {
+    settings.autoSendNextAt = now + interval;
+    _persistAutoSendSettings();
+    _armAutoSendTimer();
+    return;
+  }
+  // 浏览器偶尔会提前几毫秒触发定时器：等到真正到点再发
+  if (now + 250 < due) {
+    _armAutoSendTimer();
+    return;
+  }
+
+  // 以原定截止时间为基准推算下一次，避免执行耗时/短暂卡顿让间隔越拖越长；
+  // 若已经错过多个周期（例如页面被冻结），只补发这一次，下一次直接对齐到未来的整点节奏。
+  var next = due + interval;
+  if (next <= now) {
+    next = due + (Math.floor((now - due) / interval) + 1) * interval;
+  }
+  settings.autoSendNextAt = next;
+
+  try { runAutoSend(); } catch (e) { console.warn('[autoSend] 主动发送失败:', e); }
+  _persistAutoSendSettings();
+  _armAutoSendTimer();
+  // 页面在前台时通知原生把下一格挪到新的截止时间（带前台保护间隔），
+  // 防止旧的闹钟在页面刚发完后又触发一次。即使这一轮没有可发字卡，
+  // 截止时间也已经推进，同样要同步，避免原生仍按旧时间排期。
+  try {
+    if (window.PushBridge && typeof PushBridge.isNative === 'function' && PushBridge.isNative()
+        && typeof notifySyncNativeAlarms === 'function') {
+      notifySyncNativeAlarms();
+    }
+  } catch (e) {}
+}
+
+function startAutoSend(reset) {
+  if (_autoSendTimer) { clearTimeout(_autoSendTimer); _autoSendTimer = null; }
+  if (!settings) return;
+  if (!settings.autoSendEnabled) {
+    if (settings.autoSendNextAt) {
+      settings.autoSendNextAt = 0;
+      _persistAutoSendSettings();
+    }
+    return;
+  }
+  var now = Date.now();
+  var interval = _autoSendIntervalMs();
+  var due = Number(settings.autoSendNextAt) || 0;
+  // 首次开启 / 旧版本没有截止时间 / 时钟大幅回拨导致截止时间异常偏远：从现在起算一个完整间隔
+  if (reset === true || !(due > 0) || !isFinite(due) || due > now + interval + 1000) {
+    due = now + interval;
+    settings.autoSendNextAt = due;
+    _persistAutoSendSettings();
+  }
+  _armAutoSendTimer();
+}
+
 function stopAutoSend() {
-  if (_autoSendTimer) { clearInterval(_autoSendTimer); _autoSendTimer = null; }
+  if (_autoSendTimer) { clearTimeout(_autoSendTimer); _autoSendTimer = null; }
 }
+
+// 主动发送开关 / 间隔改变时调用：按最新设置重新起算下一次（而不是沿用旧节奏）
+var _autoSendNativeSyncTimer = null;
+function autoSendResetSchedule() {
+  if (!settings) return;
+  stopAutoSend();
+  if (!settings.autoSendEnabled) {
+    settings.autoSendNextAt = 0;
+    _persistAutoSendSettings();
+  } else {
+    settings.autoSendNextAt = Date.now() + _autoSendIntervalMs();
+    _persistAutoSendSettings();
+    startAutoSend();
+  }
+  // 拖动间隔滑条会连续触发 input，合并成一次原生排期同步，避免拖一下打几十次桥；
+  // 若中途立刻切后台，app.js 的 visibilitychange 会用最新截止时间强制同步，不受影响。
+  if (_autoSendNativeSyncTimer) clearTimeout(_autoSendNativeSyncTimer);
+  _autoSendNativeSyncTimer = setTimeout(function () {
+    _autoSendNativeSyncTimer = null;
+    try {
+      if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms();
+    } catch (e) {}
+  }, 120);
+}
+
+// 原生补投递看到「后台闹钟已经按点发出的主动消息」时，把 JS 侧截止时间推进到其后，
+// 防止回到前台后同一次节奏被页面再补发一条。
+function autoSendNoteDelivered(at) {
+  if (!settings || !settings.autoSendEnabled) return false;
+  var due = Number(settings.autoSendNextAt) || 0;
+  if (!(due > 0)) return false;
+  at = Number(at) || 0;
+  if (!(at > 0)) return false;
+  // 比当前截止时间早很多：说明是更早一次节奏遗留的补投递，不应再推后当前排期
+  if (at + 5000 < due) return false;
+  var interval = _autoSendIntervalMs();
+  var now = Date.now();
+  var ref = Math.max(at, now);
+  var next = due + interval;
+  if (next <= ref) {
+    next = due + (Math.floor((ref - due) / interval) + 1) * interval;
+  }
+  settings.autoSendNextAt = next;
+  _persistAutoSendSettings();
+  return true;
+}
+
 window.startAutoSend = startAutoSend;
 window.stopAutoSend = stopAutoSend;
+window.autoSendResetSchedule = autoSendResetSchedule;
+window.autoSendNoteDelivered = autoSendNoteDelivered;
+window._autoSendIntervalMs = _autoSendIntervalMs;
 
 function runAutoSend() {
-  if (!settings.replyEnabled) return;
-  var singles = contacts.filter(function (c) { return !isGroupContact(c); });
-  if (!singles.length) return;
+  if (!settings || !settings.replyEnabled) return false;
+  // 只从「当前有可发字卡」的单聊里抽：以前先随机抽一位再检查字卡池，
+  // 抽到空池梦角就整轮直接跳过，表现为开启主动发送却有时不触发。
+  var singles = contacts.filter(function (c) {
+    if (!c || isGroupContact(c)) return false;
+    try { return (poolFor(c.id) || []).length > 0; } catch (e) { return false; }
+  });
+  if (!singles.length) return false;
   var c = randomOf(singles);
   var pool = poolFor(c.id);
-  if (!pool.length) return;
+  if (!pool.length) return false;
 
   var sendOne = function () {
     var text = randomOf(pool);
@@ -2087,5 +2236,11 @@ function runAutoSend() {
   };
   sendOne();
   // 15% 概率连发第二条（chat 主动发送的"发送条数"）
-  if (Math.random() < 0.15) setTimeout(sendOne, randomBetween(1200, 3000));
+  if (Math.random() < 0.15) {
+    setTimeout(function () {
+      if (typeof contactAlive === 'function' && !contactAlive(c.id)) return;
+      sendOne();
+    }, randomBetween(1200, 3000));
+  }
+  return true;
 }

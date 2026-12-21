@@ -22,14 +22,30 @@ var _nbNativeStateSeen = false;
 
 window.__kismetNativeAppState = function (active) {
   active = !!active;
+  var wasSeen = _nbNativeStateSeen;
   _nbNativeStateSeen = true;
-  if (active === _nbAppActive) return;
+  // 首次回调即使和初始猜测 (document.visibilityState) 相同也要走一遍：
+  // 冷启动时原生可能带着后台待补队列，不能因为状态值没变就跳过 drain/同步。
+  if (active === _nbAppActive && wasSeen) return;
   _nbAppActive = active;
+  // 存档还没恢复时不要启动自动发送，更不要把原生已有排期当成空联系人清掉；
+  // 数据就绪后 app.js 会调用 startAutoSend()，维护 tick 也会补 drain + sync。
+  if (!window.__kismetDataReady) return;
   if (active) {
-    // 回前台：先把后台通知对应的消息补进聊天，再恢复页面自己的主动发送
-    try { if (typeof notifyDrainNativeAlarms === 'function') notifyDrainNativeAlarms(); } catch (e) {}
-    try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
-    try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
+    // 回前台：先把后台通知对应的消息补进聊天（补完会把主动发送截止时间推进到
+    // 后台消息之后），再恢复页面自己的主动发送并重排原生闹钟。不能先启动发送，
+    // 否则后台刚发过的那一轮会被页面重复补发一条。
+    var drainP = Promise.resolve();
+    try {
+      if (typeof notifyDrainNativeAlarms === 'function') {
+        drainP = notifyDrainNativeAlarms() || drainP;
+      }
+    } catch (e) {}
+    Promise.resolve(drainP).catch(function () {}).then(function () {
+      if (!_nbAppActive) return;      // drain 期间又切回后台了，交给后台分支处理
+      try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
+      try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
+    });
   } else {
     // 切后台：先把排期落定。只有原生闹钟真的接管了，才停掉页面的自动发送；
     // 若用户关掉了聊天通知（没有排期）或运行在浏览器里，则保留 JS 主动发送，
@@ -504,9 +520,25 @@ function buildNativeAlarmItems() {
       && _nbKindOn('chat') && singles.length) {
     var minutes = Math.max(1, Math.min(180, Number(settings.autoSendInterval) || 5));
     var intervalMs = Math.round(minutes * 60000);
-    var chatSingles = _naShuffle(singles).slice(0, NATIVE_ALARM_SLOTS);  // 打散后取前 N 位
+    // 和页面端共用同一个截止时间：不能在每次 sync 时用 now + interval 重算，
+    // 否则 60 秒维护 tick / 切前后台会把闹钟不断往后推，后台通知永远晚一个周期。
+    var dueAt = Number(settings.autoSendNextAt) || 0;
+    if (!isFinite(dueAt) || dueAt <= 0 || dueAt > now + intervalMs + 1000) {
+      dueAt = now + intervalMs;
+    }
+    // 页面在前台时 JS 定时器负责主动发送；原生闹钟比截止时间晚 15 秒作为兜底。
+    // 页面切后台时（_nbFocused=false）去掉保护间隔，严格按截止时间触发。
+    var foregroundGrace = 0;
+    try { foregroundGrace = _nbFocused() ? 15000 : 0; } catch (e) { foregroundGrace = 0; }
+    var baseAt = Math.max(dueAt, now + 1000) + foregroundGrace;
+    // 只排有可发字卡的单聊，和前台 runAutoSend 的候选一致；
+    // 否则抽到空池梦角时后台走兜底文案、前台却跳过，表现不一致。
+    var chatCandidates = singles.filter(function (c) {
+      try { return (poolFor(c.id) || []).length > 0; } catch (e) { return false; }
+    });
+    var chatSingles = _naShuffle(chatCandidates).slice(0, NATIVE_ALARM_SLOTS);  // 打散后取前 N 位
     var slots = chatSingles.length;
-    // 每位梦角占一格，格子之间首尾相接：第 1 条 1 个间隔后、第 2 条 2 个间隔后……
+    // 每位梦角占一格，格子之间首尾相接：第 1 条在截止时间、第 2 条晚 1 个间隔……
     // 每条到点后再隔 slots 个间隔续上自己，于是整体永远是"每个间隔一条"，
     // 不会出现"前三分钟连弹三条、之后一小时没动静"的挤压。
     for (var i = 0; i < slots; i++) {
@@ -521,7 +553,7 @@ function buildNativeAlarmItems() {
         // 避免 Base64 头像撑爆 Binder 的 1MB 事务上限。
         avatar: _nbAvatar(c),
         kind: 'chat',
-        atMs: now + intervalMs * (i + 1),
+        atMs: baseAt + intervalMs * i,
         // 续期周期 = 间隔 × 格子数。只挂最近一条、到点再续下一条，
         // 所以即使系统把某一格推迟，也不会把后面的格子堆到一起。
         intervalMs: intervalMs * slots,
@@ -687,6 +719,9 @@ function buildNativeAlarmItems() {
 // 触发点，后台消息就全部积压到用户切回前台才出现。
 function notifySyncNativeAlarms(force) {
   if (!_naNative()) { _naArmed = false; _naArmedMomentSigs = {}; return false; }
+  // 存档还没恢复时联系人/排期都是空的：此时同步会把原生已有的闹钟整体清掉。
+  // 数据就绪后的启动流程 / 维护 tick 会补一次同步。
+  if (!window.__kismetDataReady) return false;
   if (!force && !_nbFocused()) return false;
   try {
     var items = buildNativeAlarmItems();
@@ -711,16 +746,21 @@ function notifySyncNativeAlarms(force) {
 
 // 把"到点弹过通知、但还没进聊天"的消息补进对应会话。
 // 返回 Promise 供前台维护 tick 串行执行：先补完后台事件，再跑伙伴活动。
+// 原生 drain 是一次性取出并清空：多个入口（回前台、可见性变化、维护 tick）
+// 同时触发时共用同一个 Promise，避免并发把同一批待补消息各补一遍。
+var _naDrainInFlight = null;
 function notifyDrainNativeAlarms() {
   if (!_naNative()) return Promise.resolve();
   // 存档还没读出来时先不取待补队列（原生的 drain 是一次性取出并清空）。
   // 否则冷启动瞬间联系人还是空的，通知里那条消息会被直接跳过、再也补不回来。
   if (!window.__kismetDataReady) return Promise.resolve();
+  if (_naDrainInFlight) return _naDrainInFlight;
   var task = null;
   // 正在补投期间，其它入口（例如点通知后立刻 openChat）不要再跑伙伴活动，
   // 否则会把后台已经弹过通知的到期活动再触发一次。
   window.__kisDrainingNative = (Number(window.__kisDrainingNative) || 0) + 1;
   function finishDrain() {
+    _naDrainInFlight = null;
     window.__kisDrainingNative = Math.max(0, (Number(window.__kisDrainingNative) || 1) - 1);
   }
   try {
@@ -901,6 +941,12 @@ function notifyDrainNativeAlarms() {
         seen[sig] = 1;
 
         if (typeof contactAlive === 'function' && !contactAlive(it.cid)) return;   // 梦角已删
+        // 这条确实是后台闹钟按点发出、且页面还没发过的新主动消息：
+        // 把页面端截止时间顺势推到其后，回到前台不会再补发同一条。
+        // 只对真正被接受的消息推进，重复 / 已删梦角 / 无文本的旧待补项不能动排期。
+        if (typeof autoSendNoteDelivered === 'function') {
+          try { autoSendNoteDelivered(at); } catch (e) {}
+        }
         addMessage({
           id: Date.now() * 100 + Math.floor(Math.random() * 100),
           contactId: it.cid,
@@ -942,12 +988,14 @@ function notifyDrainNativeAlarms() {
       if (window.OfflineReminder && typeof OfflineReminder.drain === 'function') {
         try { OfflineReminder.drain(); } catch (e) {}
       }
-    }).catch(function () {}).then(finishDrain, finishDrain);
+    }).catch(function () {});
+    task = task.then(finishDrain, finishDrain);
+    _naDrainInFlight = task;
+    return task;
   } catch (e) {
     finishDrain();
     return Promise.resolve();
   }
-  return task || Promise.resolve();
 }
 
 window.notifySyncNativeAlarms = notifySyncNativeAlarms;
@@ -960,6 +1008,7 @@ window.notifyDrainNativeAlarms = notifyDrainNativeAlarms;
 // 2) 5 秒内同一目标只执行一次，避免重复跳转/重复触发邀请界面。
 var _pendingNotifyOpen = null;
 var _pendingNotifyOpenTimer = null;
+var _pendingNotifyOpenDeadline = 0;
 var _lastNotifyOpenSig = '';
 var _lastNotifyOpenAt = 0;
 
@@ -977,6 +1026,15 @@ function _applyNotifyOpen(cid, kind) {
 function _flushPendingNotifyOpen() {
   if (!_pendingNotifyOpen) return;
   if (!window.__kismetDataReady) {
+    var now = Date.now();
+    if (!_pendingNotifyOpenDeadline) _pendingNotifyOpenDeadline = now + 30000;
+    if (now >= _pendingNotifyOpenDeadline) {
+      // 存档 30 秒仍未就绪：放弃这次跳转，避免永久 200ms 轮询
+      if (_pendingNotifyOpenTimer) { clearTimeout(_pendingNotifyOpenTimer); _pendingNotifyOpenTimer = null; }
+      _pendingNotifyOpen = null;
+      _pendingNotifyOpenDeadline = 0;
+      return;
+    }
     if (!_pendingNotifyOpenTimer) {
       _pendingNotifyOpenTimer = setTimeout(function () {
         _pendingNotifyOpenTimer = null;
@@ -987,6 +1045,7 @@ function _flushPendingNotifyOpen() {
   }
   var t = _pendingNotifyOpen;
   _pendingNotifyOpen = null;
+  _pendingNotifyOpenDeadline = 0;
   _applyNotifyOpen(t.cid, t.kind);
 }
 
@@ -996,9 +1055,14 @@ window.__kismetOpenFromNotification = function (cid, kind) {
   if (!window.__kismetDataReady) {
     // 存档未就绪：记下最新目标，等 loadAllData 完成后再执行（最多等 30 秒）。
     _pendingNotifyOpen = { cid: cid, kind: kind };
+    if (!_pendingNotifyOpenDeadline) _pendingNotifyOpenDeadline = Date.now() + 30000;
     _flushPendingNotifyOpen();
     return;
   }
+  // 已经直接处理了：撤掉可能还在轮询的旧目标，避免稍后重复跳转
+  if (_pendingNotifyOpenTimer) { clearTimeout(_pendingNotifyOpenTimer); _pendingNotifyOpenTimer = null; }
+  _pendingNotifyOpen = null;
+  _pendingNotifyOpenDeadline = 0;
   _applyNotifyOpen(cid, kind);
 };
 

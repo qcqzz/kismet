@@ -524,9 +524,17 @@
     ];
 
     // ---- IndexedDB（与根目录 sw.js 共用同一 DB/表）----
+    // 连接全局复用；每次 get/set 都 open 一个新连接且从不 close 会持续泄漏连接。
+    var _dbPromise = null;
+    function _forgetDb(p) {
+        if (!p || _dbPromise === p) _dbPromise = null;
+    }
     function openDb() {
-        return new Promise(function (resolve, reject) {
-            var req = indexedDB.open(DB, 1);
+        if (_dbPromise) return _dbPromise;
+        var p = new Promise(function (resolve, reject) {
+            var req;
+            // 同步抛错时不能让 _dbPromise 永远停在 rejected Promise 上
+            try { req = indexedDB.open(DB, 1); } catch (e) { reject(e); return; }
             req.onupgradeneeded = function () {
                 try {
                     if (!req.result.objectStoreNames.contains(STORE)) {
@@ -534,18 +542,46 @@
                     }
                 } catch (e) {}
             };
-            req.onsuccess = function () { resolve(req.result); };
-            req.onerror = function () { reject(req.error || new Error('offline idb open fail')); };
+            req.onsuccess = function () {
+                var db = req.result;
+                try {
+                    db.onversionchange = function () {
+                        try { db.close(); } catch (e) {}
+                        _forgetDb(p);
+                    };
+                    db.onclose = function () { _forgetDb(p); };
+                } catch (e) {}
+                if (_dbPromise !== p) {
+                    // 打开期间已被放弃 / 标记失效：直接关掉这条连接，避免游离连接占着升级
+                    try { db.close(); } catch (e) {}
+                    resolve(db);
+                    return;
+                }
+                resolve(db);
+            };
+            req.onerror = function () {
+                _forgetDb(p);
+                reject(req.error || new Error('offline idb open fail'));
+            };
+            req.onblocked = function () {
+                _forgetDb(p);
+                reject(new Error('offline idb open blocked'));
+            };
         });
+        _dbPromise = p;
+        // 失败后清掉缓存，下一次调用可以重新打开
+        p.catch(function () { _forgetDb(p); });
+        return p;
     }
     function idbGet(key) {
         return openDb().then(function (db) {
             return new Promise(function (resolve, reject) {
                 var tx;
-                try { tx = db.transaction(STORE, 'readonly'); } catch (e) { reject(e); return; }
+                try { tx = db.transaction(STORE, 'readonly'); } catch (e) { _dbPromise = null; reject(e); return; }
                 var rq = tx.objectStore(STORE).get(key);
                 rq.onsuccess = function () { resolve(rq.result); };
                 rq.onerror = function () { reject(rq.error); };
+                tx.onabort = function () { _dbPromise = null; reject(tx.error || rq.error || new Error('offline idb tx abort')); };
             });
         });
     }
@@ -553,10 +589,11 @@
         return openDb().then(function (db) {
             return new Promise(function (resolve, reject) {
                 var tx;
-                try { tx = db.transaction(STORE, 'readwrite'); } catch (e) { reject(e); return; }
+                try { tx = db.transaction(STORE, 'readwrite'); } catch (e) { _dbPromise = null; reject(e); return; }
                 tx.objectStore(STORE).put(val, key);
                 tx.oncomplete = function () { resolve(true); };
                 tx.onerror = function () { reject(tx.error); };
+                tx.onabort = function () { _dbPromise = null; reject(tx.error || new Error('offline idb tx abort')); };
             });
         });
     }
@@ -620,10 +657,14 @@
                 if (!texts.length) {
                     texts = shuffle(BUILTIN).slice(0, 3).map(function (t) { return { t: t, k: 'bl' }; });
                 }
+                var av = '';
+                try { av = contactAvatar(c) || ''; } catch (e) { av = ''; }
+                // SVG 占位图不能当系统通知图标，留空让系统回退到 App 图标
+                if (typeof av === 'string' && av.indexOf('data:image/svg') === 0) av = '';
                 partners.push({
                     cid: c.id,
                     name: c.name || '对方',
-                    avatar: contactAvatar(c) || '',
+                    avatar: av,
                     texts: texts
                 });
             });
@@ -664,10 +705,11 @@
     }
 
     // ---- 把队列补投递进对应梦角的聊天 ----
-    function deliverIntoChat(cid, text) {
+    function deliverIntoChat(cid, text, ts) {
         try {
             var c = contacts.find(function (x) { return x.id === cid; });
             if (!c || typeof window.addMessage !== 'function') return false;
+            var when = Number(ts) > 0 ? Math.min(Number(ts), Date.now()) : Date.now();
             window.addMessage({
                 id: Date.now() * 100 + Math.floor(Math.random() * 100),
                 contactId: cid,
@@ -676,7 +718,9 @@
                 text: String(text),
                 image: null,
                 voice: null,
-                timestamp: Date.now(),
+                // 保留通知实际弹出的时间：离线几小时后回开应用，消息仍在正确的时间位置，
+                // 同时让重复检查能用同一时间基准识别已投递项。
+                timestamp: when,
                 status: 'read',
                 favorited: false,
                 recalled: false,
@@ -687,37 +731,75 @@
         } catch (e) { return false; }
     }
 
+    function queueEntryKey(it) {
+        if (!it) return 'null';
+        if (it.id) return 'id:' + String(it.id);
+        return 'x:' + String(it.cid || '') + '|' + String(Number(it.ts) || 0) + '|' + String(it.t || '');
+    }
+
+    var _drainPromise = null;
     function drainQueue() {
         if (IS_NATIVE) return Promise.resolve(0);
         if (!supported()) return Promise.resolve(0);
-        return idbGet(QUEUE_KEY).then(function (arr) {
+        // 同一时刻只允许一个 drain：避免重复读取同一批队列、各补一条
+        if (_drainPromise) return _drainPromise;
+        var p = idbGet(QUEUE_KEY).then(function (arr) {
             if (!Array.isArray(arr) || !arr.length) return 0;
             var now = Date.now();
-            var remain = [];
+            var consumed = Object.create(null);
             var delivered = 0;
+            function consume(it) {
+                var k = queueEntryKey(it);
+                consumed[k] = (consumed[k] || 0) + 1;
+            }
             arr.forEach(function (it) {
-                if (!it || typeof it.t !== 'string' || !it.t.trim()) return;
-                if (!it.ts || now - it.ts > TTL) return;              // 过期丢弃
+                if (!it || typeof it.t !== 'string' || !it.t.trim()) { consume(it); return; }
+                if (!it.ts || now - it.ts > TTL) { consume(it); return; }              // 过期丢弃
                 var cid = it.cid || '';
-                if (!cid) return;
-                // 防重复：该会话最近 10 条里 30 分钟内有同文本视为已投递
+                if (!cid) { consume(it); return; }
+                // 防重复：该会话最近 10 条里 2 分钟内有同文本梦角消息视为已投递。
+                // 窗口不能开太大（以前是 30 分钟）：同句字卡隔十几分钟再发一次是正常消息，
+                // 会被误判成重复而整条丢掉。
                 var dup = false;
                 try {
                     var msgs = messagesByContact[cid] || [];
                     for (var j = Math.max(0, msgs.length - 10); j < msgs.length; j++) {
                         var m = msgs[j];
-                        if (m && m.text === it.t && Math.abs((Number(m.timestamp) || 0) - it.ts) < 30 * 60000) {
+                        if (m && m.sender === 'partner' && m.text === it.t
+                            && Math.abs((Number(m.timestamp) || 0) - it.ts) < 2 * 60000) {
                             dup = true; break;
                         }
                     }
                 } catch (e) {}
-                if (dup) return;
-                if (deliverIntoChat(cid, it.t)) delivered++;
-                else remain.push(it);
+                if (dup) { consume(it); return; }
+                if (deliverIntoChat(cid, it.t, it.ts)) {
+                    delivered++;
+                    consume(it);
+                }
+                // 投递失败（如联系人暂时找不到）留着下次重试
             });
-            idbSet(QUEUE_KEY, remain).catch(function () {});
-            return delivered;
+            if (!Object.keys(consumed).length) return delivered;
+            // 写回前重新读一次队列：drain 期间 Service Worker 可能刚追加了新通知，
+            // 只移除本次真正处理过的条目，不能拿旧快照把新条目覆盖掉。
+            return idbGet(QUEUE_KEY).then(function (latest) {
+                if (!Array.isArray(latest)) return delivered;
+                var counts = Object.create(null);
+                Object.keys(consumed).forEach(function (k) { counts[k] = consumed[k]; });
+                var keep = latest.filter(function (it) {
+                    var k = queueEntryKey(it);
+                    if (counts[k] > 0) { counts[k]--; return false; }
+                    return true;
+                });
+                return idbSet(QUEUE_KEY, keep).then(function () { return delivered; }, function () { return delivered; });
+            }).catch(function () { return delivered; });
         }).catch(function () { return 0; });
+        _drainPromise = p;
+        p.then(function () {
+            if (_drainPromise === p) _drainPromise = null;
+        }, function () {
+            if (_drainPromise === p) _drainPromise = null;
+        });
+        return p;
     }
 
     // ---- 点击离线通知：聚焦已开窗口（补投递由 drainQueue 在回前台时完成）----

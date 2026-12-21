@@ -642,6 +642,14 @@ function gcImageStore() {
   // 这次 GC 会把它们当成孤儿删掉。
   var ready = (typeof Storage !== 'undefined' && Storage.flush) ? Storage.flush() : Promise.resolve();
   return ready.then(function () {
+    // 还要把待写入 / 正在写入的完整聊天归档冲刷并等完：旧消息的图片引用只存在于
+    // 归档里时，如果归档还没落盘就扫描，会把仍被引用的图片当孤儿删掉。
+    try {
+      return Promise.resolve(_flushMessageArchive()).catch(function () {});
+    } catch (e) { return null; }
+  }).then(function () {
+    return Promise.resolve(_archiveChain).catch(function () {});
+  }).then(function () {
     // 注意：要从 localStorage 的原始存档里找引用。内存里的值此时已经换回 dataURL，
     // 用内存值判断会把所有图片都当成“没人用”而误删。
     var refs = new Set();
@@ -988,20 +996,42 @@ var _msgSig = Object.create(null);
 // loadAllData() 里修正过多少条旧时间戳：交给 hydrateMessages() 触发一次落盘
 var _timestampsFixed = 0;
 var _archiveTimer = null;
+var _archiveChain = Promise.resolve();
+
+function _sigText(v) {
+  if (v == null) return '';
+  if (typeof v === 'string') {
+    // 图片 dataURL 很大，但同一张图的头尾特征 + 长度足以识别内容变化，不必每次整串哈希
+    if (v.length > 160) return v.length + ':' + v.slice(0, 48) + ':' + v.slice(-48);
+    return v;
+  }
+  if (typeof v !== 'object') return String(v);
+  try { return JSON.stringify(v); } catch (e) { return String(v); }
+}
 
 function _messageSig(arr) {
   var h = 2166136261;
-  for (var i = 0; i < arr.length; i++) {
-    var m = arr[i] || {};
-    var s = String(m.id == null ? '' : m.id) + '|' +
-      (m.timestamp || 0) + '|' +
-      (m.recalled ? 1 : 0) + (m.favorited ? 1 : 0) + (m.opened ? 1 : 0) + '|' +
-      (m.text ? m.text : '') + '|' +
-      (m.image ? 1 : 0) + (m.voice ? 1 : 0);
+  function feed(s) {
     for (var j = 0; j < s.length; j++) {
       h ^= s.charCodeAt(j);
       h = Math.imul(h, 16777619);
     }
+  }
+  for (var i = 0; i < arr.length; i++) {
+    var m = arr[i] || {};
+    // 除大字段外的所有字段都参与签名（type / status / openedAt / rqAnswers /
+    // inviteData 等状态变化都会触发归档更新，避免 localStorage 裁掉旧消息后
+    // 归档里的旧状态又被合并回来）。
+    var rest = {};
+    Object.keys(m).forEach(function (k) {
+      if (k !== 'image' && k !== 'voice') rest[k] = m[k];
+    });
+    var body = '';
+    try { body = JSON.stringify(rest); } catch (e) { body = String(rest); }
+    feed(body);
+    feed('|img:' + (m.image ? (typeof m.image === 'string' ? 's' + m.image.length + ':' + m.image.slice(0, 32) + ':' + m.image.slice(-32) : _sigText(m.image)) : '0'));
+    feed('|voice:' + (m.voice ? _sigText(m.voice) : '0'));
+    feed('\u0001');
   }
   return arr.length + ':' + (h >>> 0);
 }
@@ -1041,6 +1071,16 @@ function saveMessageArchive(threads, removed) {
   });
 }
 
+// 串行化归档写入：旧一次归档（例如还在等图片写库）不能晚于新一次落盘，
+// 否则旧快照会把新状态覆盖回去。
+function _queueArchiveSave(threads, removed) {
+  var p = _archiveChain.catch(function () {}).then(function () {
+    return saveMessageArchive(threads, removed);
+  });
+  _archiveChain = p.catch(function () {});
+  return p;
+}
+
 function _flushMessageArchive() {
   if (_archiveTimer) { clearTimeout(_archiveTimer); _archiveTimer = null; }
   var threads = {};
@@ -1061,7 +1101,7 @@ function _flushMessageArchive() {
     }
   });
   if (!Object.keys(threads).length && !removed.length) return Promise.resolve();
-  return saveMessageArchive(threads, removed).catch(function (e) {
+  return _queueArchiveSave(threads, removed).catch(function (e) {
     // 写失败就把签名清掉，下次保存重试；localStorage 里仍有最近 300 条
     Object.keys(threads).forEach(function (cid) { delete _msgSig[cid]; });
     console.warn('[storage] 聊天记录归档失败:', e);
@@ -1082,9 +1122,20 @@ function dropMessageArchive(cid) {
   if (!cid) return Promise.resolve();
   delete _msgSig[cid];
   if (typeof MessageArchive === 'undefined') return Promise.resolve();
-  return MessageArchive.save({}, [cid]).catch(function (e) {
+  return _queueArchiveSave({}, [cid]).catch(function (e) {
     console.warn('[storage] 删除聊天归档失败:', e);
   });
+}
+
+function _legacyMessageKey(m) {
+  if (!m) return '';
+  if (m.id != null) return 'id:' + m.id;
+  // 不带 timestamp / 已读状态等可变字段：旧消息的时间戳在启动时可能被修正，
+  // 归档里还是修正前的旧值，带上时间会导致同一条无 id 消息每次启动都被再拼一份。
+  return 'lg:' + String(m.sender || '') + '|' +
+    String(m.senderId || '') + '|' + String(m.type || 'normal') + '|' +
+    String(m.text || '') + '|' +
+    (m.image ? _sigText(m.image) : '') + '|' + (m.voice ? _sigText(m.voice) : '');
 }
 
 // 启动时把 IndexedDB 里的完整记录和 localStorage 的最近记录合并。
@@ -1132,13 +1183,32 @@ function hydrateMessages() {
         if (ids.length) _hydrateImageRefs(archived, map);
         // 用归档的签名做基线：合并后如果没有新消息，就不必马上重写整段记录
         _msgSig[cid] = _messageSig(archived);
-        var seen = Object.create(null);
+        var seenIds = Object.create(null);
+        var legacyCounts = Object.create(null);
         current.forEach(function (m) {
-          if (m && m.id != null) seen[m.id] = true;
+          if (!m) return;
+          if (m.id != null) { seenIds[m.id] = true; return; }
+          var lk = _legacyMessageKey(m);
+          legacyCounts[lk] = (legacyCounts[lk] || 0) + 1;
         });
-        var merged = archived.filter(function (m) {
-          return !(m && m.id != null && seen[m.id]);
-        }).concat(current);
+        // 旧版本可能存在没有 id 的消息：只按 id 判重会让它们每次启动都被
+        // 重新拼进当前记录，越开越多。没有 id 的按内容指纹 + 出现次数抵消。
+        var archivedKept = [];
+        archived.forEach(function (m) {
+          if (!m) return;
+          if (m.id != null) {
+            if (seenIds[m.id]) return;
+            archivedKept.push(m);
+            return;
+          }
+          var lk = _legacyMessageKey(m);
+          if (legacyCounts[lk] > 0) {
+            legacyCounts[lk]--;
+            return;
+          }
+          archivedKept.push(m);
+        });
+        var merged = archivedKept.concat(current);
         merged.sort(function (a, b) {
           return (Number(a && a.timestamp) || 0) - (Number(b && b.timestamp) || 0);
         });
@@ -1165,7 +1235,7 @@ function hydrateMessages() {
       }
       if (stale.length) {
         stale.forEach(function (cid) { delete _msgSig[cid]; });
-        MessageArchive.save({}, stale).catch(function (e) {
+        _queueArchiveSave({}, stale).catch(function (e) {
           console.warn('[storage] 清理过期聊天归档失败:', e);
         });
       }

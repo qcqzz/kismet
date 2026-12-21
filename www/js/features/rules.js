@@ -1806,7 +1806,9 @@ function bindReplySettingsEvents() {
         settings.autoSendEnabled = el.checked;
         var row = body.querySelector('#auto-send-row');
         if (row) row.style.display = el.checked ? '' : 'none';
-        if (typeof startAutoSend === 'function') startAutoSend();
+        // 重新起算下一次主动发送；关闭时清掉截止时间，避免再次开启时立刻补发旧周期
+        if (typeof autoSendResetSchedule === 'function') autoSendResetSchedule();
+        else if (typeof startAutoSend === 'function') startAutoSend(true);
       } else if (key === 'combineCardsEnabled') {
         settings.combineCardsEnabled = el.checked;
         var crow = body.querySelector('#combine-row');
@@ -1878,8 +1880,10 @@ function bindReplySettingsEvents() {
     as.addEventListener('input', function () {
       settings.autoSendInterval = Number(as.value);
       body.querySelector('#auto-send-val').textContent = as.value + '分钟';
-      saveData();
-      if (typeof startAutoSend === 'function') startAutoSend();
+      // 改变间隔后从当前时间重新起算一个完整间隔（旧实现每拖一下 input 也会重置，
+      // 但只重置了页面的 setInterval，没有同步原生排期/持久截止时间，导致各种延迟）
+      if (typeof autoSendResetSchedule === 'function') autoSendResetSchedule();
+      else { saveData(); if (typeof startAutoSend === 'function') startAutoSend(true); }
     });
   }
 

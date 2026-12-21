@@ -367,6 +367,8 @@
         if (typeof refreshNotifyPermissionUi === 'function') refreshNotifyPermissionUi();
       } catch (e) {}
       try { notifyDrainNativeAlarms(); } catch (e) {}
+      // 回前台按持久化截止时间重新对齐主动发送（到点就立刻补发，没到点不会重置倒计时）
+      try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
       try { notifySyncNativeAlarms(); } catch (e) {}
       try {
         if (window.OfflineReminder && typeof OfflineReminder.drain === 'function') OfflineReminder.drain();

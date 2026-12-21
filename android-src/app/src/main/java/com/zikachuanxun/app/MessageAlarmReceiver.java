@@ -381,12 +381,19 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
             // 保活的意义就是这段时间里聊天也继续到点弹。
             long at = item.optLong("atMs", 0L);
             long interval = item.optLong("intervalMs", 30 * 60 * 1000L);
-            if (interval < 5 * 60 * 1000L) interval = 5 * 60 * 1000L;   // 最少 5 分钟，避免刷屏
+            // 最少 1 分钟：用户可在设置里把主动发送间隔调到 1 分钟，
+            // 以前硬性抬到 5 分钟会让后台实际节奏比设置慢 5 倍。
+            if (interval < 60 * 1000L) interval = 60 * 1000L;
             int nextIndex = index + 1;
             long now = System.currentTimeMillis();
-            // 以"实际触发时间"为基准往后排，而不是死守原时刻：被 Doze 推迟后
-            // 不会为了补课连发几条，彻底杜绝消息挤压。
-            long nextAt = Math.max(at + interval, now + interval);
+            // 以原定时刻为基准推进，保持设置好的长期节奏；若闹钟被 Doze 推迟、
+            // 已经错过一个或多个周期，则直接对齐到未来的那一格，不补发、不挤压，
+            // 也避免用 now + interval 导致每延迟一次就永久后移一段。
+            long nextAt = at + interval;
+            if (nextAt <= now) {
+                long steps = (now - at) / interval + 1;
+                nextAt = at + steps * interval;
+            }
 
             item.put("atMs", nextAt);
             item.put("next", nextIndex);

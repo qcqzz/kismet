@@ -72,7 +72,10 @@ async function psyncPush(text, cid, k) {
     var q = await psyncIdbGet(PSYNC_QUEUE_KEY);
     if (Array.isArray(q)) arr = q;
   } catch (e) {}
-  arr.push({ t: text, cid: cid || '', ts: Date.now(), k: k || '' });
+  arr.push({
+    id: 'ps_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+    t: text, cid: cid || '', ts: Date.now(), k: k || ''
+  });
   while (arr.length > 20) arr.shift();
   try { await psyncIdbSet(PSYNC_QUEUE_KEY, arr); } catch (e) {}
 }
