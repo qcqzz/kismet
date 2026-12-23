@@ -169,7 +169,7 @@ function ciEnglishModeRow(c) {
     : (c && c.englishTyping === true ? 'on' : (c && c.englishTyping === false ? 'off' : 'inherit'));
   var globalOn = settings.englishTypingEnabled !== false;
   var sub = mode === 'on'
-    ? '单独开启 · 气泡里显示英文短句和翻译'
+    ? '单独开启 · 气泡里显示英文和翻译'
     : (mode === 'off'
       ? '单独关闭 · 气泡只显示普通文字'
       : '跟随全局（当前' + (globalOn ? '开启' : '关闭') + '）');

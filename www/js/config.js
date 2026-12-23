@@ -40,7 +40,7 @@ var DEFAULT_SETTINGS = {
   redPacketEnabled: true,     // 梦角主动发红包（定时 8% 概率 + 每日上限 10，对齐 chat）
   reverseQuestionnaireEnabled: true, // 梦角主动发反向问卷（偶尔发来一份由用户填写的小问卷）
   pinyinTypingEnabled: true,         // 拼音打字：梦角用拼音查字典打出汉字，气泡里逐字标注拼音（默认开启）
-  englishTypingEnabled: true,        // 英文打字：梦角随机敲字母匹配相近单词并连成英文短句，气泡里显示英文和翻译（默认开启）
+  englishTypingEnabled: true,        // 英文打字：梦角随机敲字母匹配相近单词，气泡里显示英文和翻译（默认开启）
   // 注：原先的 myPokeText（我拍一拍的默认动作）已移除。
   // 拍一拍动作改从字卡库的「我的拍一拍」池抽取，来源见 bubblecss 同级的 cardlib.js。
   timestampFormat: 'HH:mm',    // 时间戳：HH:mm / HH:mm:ss / h:mm A / h:mm:ss A / off
