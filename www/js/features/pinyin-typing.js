@@ -3,8 +3,9 @@
    - 内置「拼音 → 汉字」字典：单字字典覆盖《通用规范汉字表》一级字表 3500 字
      （正常成年人常用识字量，数据见 pinyin-dict.js；按字频排序，多音字保留全部读音）；
      检索时优先逐音节单字匹配（同音字取更常用字），只有多音字、轻声词、常见词才查词组表；
-   - 随机生成不使用任何词库 / 预置语料：每次从单字字典的音节池里随机敲 1~6 个音节，
-     再交给字典逐音节匹配汉字（词组表 → 单字表），连续两条不重复相同的拼音串；
+   - 随机生成不内置随机词库 / 语料：每次从单字字典的音节池里随机敲 2~6 个音节，
+     再按音节级编辑距离在词组表里找到最接近的真实词 / 短短语并修正（尽量只改 2 个音节以内），
+     输出通顺的词或短短语（词组表随字典查询一起复用，连续两条不重复）；
    - 消息正文 text 始终是纯汉字（复制 / 搜索 / 会话预览 / 通知都用它），
      拼音注音只作为 pinyinRuby 随消息保存，并且只在聊天气泡里用 <ruby> 展示；
    - 开关：全局 settings.pinyinTypingEnabled + 单个梦角的 c.pinyinTyping
@@ -14,6 +15,7 @@
 var PINYIN_TYPING_REPLY_CHANCE = 30;    // 普通文字回复被替换成拼音打字的概率（%）
 var PINYIN_TYPING_ACTIVITY_CHANCE = 45; // 主动活动到点后真正触发的概率（%）
 var PINYIN_TYPING_MAX_PHRASE = 6;       // 词组表最长音节数
+var PINYIN_TYPING_MAX_DISTANCE = 3;     // 随机音节串最多修正多少个音节
 
 // ---------- 内置词组表：只收词组 / 短短语（没有句子） ----------
 // key = 空格分隔的无调拼音；用于多音字、轻声词和常见词确定汉字与读音。
@@ -2777,11 +2779,18 @@ function pinyinLookup(input) {
   return { text: text, ruby: ruby, tokens: tokens, missing: missing };
 }
 
-// ---------- 随机拼音（不使用词库 / 预置语料） ----------
-// 音节池直接取自单字字典（PINYIN_CHAR_DATA 解析后的 3500 字读音索引，共 404 个音节），
-// 每次随机敲 1~6 个音节，再交给 pinyinLookup 按字典逐音节匹配汉字（词组表 → 单字表）。
+// ---------- 随机拼音 → 按词组表修正为通顺的词 / 短短语 ----------
+// 音节池直接取自单字字典（PINYIN_CHAR_DATA 解析后的 3500 字读音索引，共 404 个音节）；
+// 每次随机敲 2~6 个音节，按音节级编辑距离在 PINYIN_PHRASE_DICT 里找最接近的真实词 / 短短语，
+// 修正后才输出（不再逐音节硬配成没有逻辑的随机汉字串）；不额外内置随机词库 / 语料。
 var _pinyinSyllablePool = null;
+var _pinyinPhraseEntries = null;
+var _pinyinPhraseByLen = null;
+var _pinyinPhraseLenPool = null;
+var _pinyinPhraseBitIndex = null;
+var _pinyinPhraseBitWords = 0;
 var _pinyinLastTypedRaw = '';
+var _pinyinLastText = '';
 
 function _pinyinRandomSyllables() {
   if (_pinyinSyllablePool) return _pinyinSyllablePool;
@@ -2794,27 +2803,179 @@ function _pinyinRandomSyllables() {
   return pool;
 }
 
-// 随机敲 1~6 个字典里真实存在的拼音音节
+// 音节级 Damerau-Levenshtein（改 / 增 / 删 / 相邻交换一个音节）
+function _pinyinTokenDl(a, b, max) {
+  var n = a.length, m = b.length;
+  if (Math.abs(n - m) > max) return max + 1;
+  var prev2 = null;
+  var prev = new Array(m + 1);
+  var cur, i, j;
+  for (j = 0; j <= m; j++) prev[j] = j;
+  for (i = 1; i <= n; i++) {
+    cur = new Array(m + 1);
+    cur[0] = i;
+    var rowMin = i;
+    for (j = 1; j <= m; j++) {
+      var cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      var v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      if (i > 1 && j > 1 && prev2 &&
+          a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        v = Math.min(v, prev2[j - 2] + 1);
+      }
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return max + 1;
+    prev2 = prev;
+    prev = cur;
+  }
+  return prev[m];
+}
+
+// 32 位整数里 1 的个数（音节位图求交集用）
+function _pinyinPopcount32(x) {
+  x = x - ((x >>> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
+}
+
+function _pinyinTokenBits(tokens, bitIndex, words) {
+  var bits = [], k;
+  for (k = 0; k < words; k++) bits.push(0);
+  for (k = 0; k < tokens.length; k++) {
+    var bi = bitIndex[tokens[k]];
+    if (bi == null) continue;
+    bits[bi >>> 5] |= (1 << (bi & 31));
+  }
+  return bits;
+}
+
+function _pinyinBitsCommon(a, b, words) {
+  var c = 0;
+  for (var k = 0; k < words; k++) c += _pinyinPopcount32(a[k] & b[k]);
+  return c;
+}
+
+// 解析词组表：按音节数分桶，rank 保留词组表里的先后顺序（同距离优先常见词）
+function _pinyinBuildPhraseEntries() {
+  if (_pinyinPhraseEntries) return _pinyinPhraseEntries;
+  var entries = [], byLen = {}, lenPool = [];
+  var bitIndex = {}, bitCount = 0;
+  for (var key in PINYIN_PHRASE_DICT) {
+    if (!Object.prototype.hasOwnProperty.call(PINYIN_PHRASE_DICT, key)) continue;
+    var tokens = key.split(' ');
+    if (!tokens.length || tokens.length > PINYIN_TYPING_MAX_PHRASE) continue;
+    for (var t = 0; t < tokens.length; t++) {
+      if (bitIndex[tokens[t]] == null) bitIndex[tokens[t]] = bitCount++;
+    }
+  }
+  var words = Math.max(1, Math.ceil(bitCount / 32));
+  for (var key2 in PINYIN_PHRASE_DICT) {
+    if (!Object.prototype.hasOwnProperty.call(PINYIN_PHRASE_DICT, key2)) continue;
+    var tokens2 = key2.split(' ');
+    if (!tokens2.length || tokens2.length > PINYIN_TYPING_MAX_PHRASE) continue;
+    var e = {
+      key: key2,
+      tokens: tokens2,
+      rank: entries.length,
+      bits: _pinyinTokenBits(tokens2, bitIndex, words)
+    };
+    entries.push(e);
+    if (!byLen[tokens2.length]) byLen[tokens2.length] = [];
+    byLen[tokens2.length].push(e);
+    lenPool.push(tokens2.length);
+  }
+  _pinyinPhraseEntries = entries;
+  _pinyinPhraseByLen = byLen;
+  _pinyinPhraseLenPool = lenPool;
+  _pinyinPhraseBitIndex = bitIndex;
+  _pinyinPhraseBitWords = words;
+  return entries;
+}
+
+// 在词组表里找与随机拼音串最接近的词 / 短短语；返回 { key, text, ruby, distance }
+function _pinyinNearestPhrase(raw, maxDist) {
+  _pinyinBuildPhraseEntries();
+  var tokens = String(raw == null ? '' : raw).trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+  var maxD = (typeof maxDist === 'number' && maxDist >= 0) ? maxDist : PINYIN_TYPING_MAX_DISTANCE;
+  var best = null, bestD = maxD + 1;
+  var words = _pinyinPhraseBitWords;
+  var rawBits = _pinyinTokenBits(tokens, _pinyinPhraseBitIndex, words);
+  var lo = Math.max(1, tokens.length - maxD);
+  var hi = Math.min(PINYIN_TYPING_MAX_PHRASE, tokens.length + maxD);
+  for (var len = lo; len <= hi; len++) {
+    var list = _pinyinPhraseByLen[len];
+    if (!list || !list.length) continue;
+    var maxLen = Math.max(tokens.length, len);
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      var limit = Math.min(maxD, bestD);
+      // 下界剪枝：编辑距离 ≥ 较长一边的长度 − 两边共有音节数（位图求交集，少量运算即可过滤绝大多数无关词组）
+      if (maxLen - _pinyinBitsCommon(rawBits, e.bits, words) > limit) continue;
+      var d = _pinyinTokenDl(tokens, e.tokens, limit);
+      if (d <= limit && (d < bestD || (d === bestD && (!best || e.rank < best.rank)))) {
+        best = e;
+        bestD = d;
+      }
+    }
+  }
+  if (!best) return null;
+  var pair = PINYIN_PHRASE_DICT[best.key];
+  return { key: best.key, text: pair[0], ruby: pair[1], distance: bestD };
+}
+
+// 随机敲 2~6 个字典里真实存在的拼音音节（长度分布参考词组表，不直接挑词组）
 function pinyinRandomTypedPhrase() {
   var pool = _pinyinRandomSyllables();
   if (!pool.length) return '';
-  var len = 1 + Math.floor(Math.random() * PINYIN_TYPING_MAX_PHRASE);
+  _pinyinBuildPhraseEntries();
+  var lens = _pinyinPhraseLenPool;
+  var len = (lens && lens.length) ? lens[Math.floor(Math.random() * lens.length)] : (2 + Math.floor(Math.random() * 5));
   var parts = [];
   for (var i = 0; i < len; i++) parts.push(pool[Math.floor(Math.random() * pool.length)]);
   return parts.join(' ');
 }
 
-// “随机敲一段拼音 → 检索字典匹配汉字”的完整内容生成；连续两条不重复相同的拼音串。
+// 修正结果校验：命中词组的音节级修正必须能在词组表里原样查回（无缺字）
+function _pinyinResolveCorrection(raw, hit) {
+  if (!raw || !hit || hit.distance < 1) return null;
+  var res = pinyinLookup(hit.key);
+  if (!res || res.text !== hit.text || !res.text || !res.ruby.length || res.missing.length) return null;
+  if (raw === _pinyinLastTypedRaw || res.text === _pinyinLastText) return null;
+  _pinyinLastTypedRaw = raw;
+  _pinyinLastText = res.text;
+  return { raw: raw, text: res.text, ruby: res.ruby, matched: hit.key, distance: hit.distance };
+}
+
+// “随机敲一段拼音 → 修正为词组表里最接近的真实词 / 短短语”的完整内容生成；
+// 连续两条不重复相同的拼音串和修正结果。
 function pinyinGenerateTypedContent() {
   if (!_pinyinRandomSyllables().length) return null;
-  for (var tries = 0; tries < 12; tries++) {
-    var raw = pinyinRandomTypedPhrase();
+  var tries, raw, hit, out;
+  // 先多试几次，尽量只改 2 个音节以内就能落到真实词组上（离随机串更近、修正感更强）
+  for (tries = 0; tries < 6; tries++) {
+    raw = pinyinRandomTypedPhrase();
     if (!raw || raw === _pinyinLastTypedRaw) continue;
-    var res = pinyinLookup(raw);
-    if (res && res.text && res.ruby.length && !res.missing.length) {
-      _pinyinLastTypedRaw = raw;
-      return { raw: raw, text: res.text, ruby: res.ruby };
-    }
+    hit = _pinyinNearestPhrase(raw, 2);
+    out = _pinyinResolveCorrection(raw, hit);
+    if (out) return out;
+  }
+  // 实在找不到再放宽到配置的最大修正距离（3 个音节）
+  for (tries = 0; tries < 12; tries++) {
+    raw = pinyinRandomTypedPhrase();
+    if (!raw || raw === _pinyinLastTypedRaw) continue;
+    hit = _pinyinNearestPhrase(raw, PINYIN_TYPING_MAX_DISTANCE);
+    out = _pinyinResolveCorrection(raw, hit);
+    if (out) return out;
+  }
+  // 极端兜底：不限制距离，再取一次最接近的词组
+  for (tries = 0; tries < 6; tries++) {
+    raw = pinyinRandomTypedPhrase();
+    if (!raw || raw === _pinyinLastTypedRaw) continue;
+    hit = _pinyinNearestPhrase(raw, PINYIN_TYPING_MAX_PHRASE + 2);
+    out = _pinyinResolveCorrection(raw, hit);
+    if (out) return out;
   }
   return null;
 }
@@ -2836,7 +2997,7 @@ function pinyinTypingEnabledFor(contact) {
 }
 
 // ---------- 气泡内拼音注音渲染（仅在聊天气泡里调用） ----------
-// 气泡底部小字：随机敲出的拼音 → 修正后的汉字（自动换行，窄气泡里整段「→ 修正 …」一起折行）
+// 气泡底部小字：随机敲出的拼音 → 修正后的通顺词 / 短短语（自动换行，窄气泡里整段「→ 修正 …」一起折行）
 function _pinyinTraceHtml(raw, fixed) {
   raw = String(raw == null ? '' : raw).trim();
   fixed = String(fixed == null ? '' : fixed).trim();
@@ -3036,9 +3197,12 @@ window.PinyinTyping = (function () {
     syllableCount: Object.keys(index).length,
     syllables: _pinyinRandomSyllables(),
     maxPhrase: PINYIN_TYPING_MAX_PHRASE,
+    maxDistance: PINYIN_TYPING_MAX_DISTANCE,
+    phraseCount: _pinyinBuildPhraseEntries().length,
     replyChance: PINYIN_TYPING_REPLY_CHANCE,
     activityChance: PINYIN_TYPING_ACTIVITY_CHANCE,
     lookup: pinyinLookup,
+    nearest: _pinyinNearestPhrase,
     randomPhrase: pinyinRandomTypedPhrase,
     generate: pinyinGenerateTypedContent,
     renderRuby: pinyinRubyHtml,

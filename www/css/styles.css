@@ -3783,12 +3783,14 @@ html[data-theme="dark"] #rq-modal {
 .ci-py-btn:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
 
 /* ============ 英文打字 ============ */
-/* 聊天气泡内：英文单词 + 中文释义（英文为主，释义弱化；复制/搜索仍读 msg.text 的完整文字） */
+/* 聊天气泡内：英文短句 + 中文释义（英文为主，释义弱化；复制/搜索仍读 msg.text 的完整文字） */
 .bubble .en-typing-text { display: inline; line-height: 1.55; }
 .bubble .en-typing-word { font-weight: 600; letter-spacing: 0.01em; }
+/* 英文短句消息：整句加粗会显得厚重，稍微收一点字重 */
+.bubble .en-typing-word.en-typing-sentence { font-weight: 500; }
 .bubble .en-typing-sep { opacity: 0.45; }
 .bubble .en-typing-trans { font-size: 0.9em; opacity: 0.7; }
-/* 拼音 / 英文打字气泡底部的小字：随机结果 → 修正结果（跟随气泡文字颜色，适配深浅主题） */
+/* 拼音 / 英文打字气泡底部的小字：随机结果 → 修正后的词组 / 短句（跟随气泡文字颜色，适配深浅主题） */
 .bubble .typing-trace {
   display: flex;
   flex-wrap: wrap;

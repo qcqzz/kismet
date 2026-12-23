@@ -1519,7 +1519,7 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
               if (pinyinMsg) {
                 delivered = true;
               } else {
-                // 英文打字：拼音没替换时再按概率替换成「随机字母匹配英文单词 + 翻译」
+                // 英文打字：拼音没替换时再按概率替换成「随机长字母串分段修正成通顺英文短句 + 翻译」
                 var englishMsg = (typeof englishTypingReplaceReply === 'function')
                   ? englishTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
                 if (englishMsg) {

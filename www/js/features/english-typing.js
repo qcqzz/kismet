@@ -1,12 +1,12 @@
 /* ============ 字卡传讯 · 英文打字 ============ */
-/* 仿照「拼音打字」，梦角发来的文字消息带英文单词和中文释义：
-   - 内置英文单词字典（英文单词|中文释义，数据见 english-dict.js，按常用程度排序）；
-   - 每次发送时随机敲出一段字母组合（长短不一，模拟手滑/乱敲键盘），
-     再按编辑距离（Damerau-Levenshtein，允许增删改和相邻交换）在字典里匹配最相近的单词；
-     距离相同优先取字典里更靠前的常用词，匹配结果必须与敲出的字母串不同（距离 1~2）；
-   - 不使用预置句子或单词库造句：消息只发字典里匹配到的单词 + 中文释义（单词 · 翻译），
-     气泡里用 .en-typing-* 排版，底部用 .typing-trace 小字显示「随机 → 修正」；
-     关闭开关后就是普通文字气泡；
+/* 梦角发来的文字消息带英文短句和中文翻译：
+   - 内置英文短句库（英文短句|中文翻译，数据见 english-sentences.js）与单词字典
+     （英文单词|中文释义，数据见 english-dict.js，按常用程度排序）；
+   - 每次先随机挑一条通顺短句，把它随机敲错几处、去掉空格变成一整串字母
+     （模拟一口气乱敲一长串）；再把字母串按词切分、逐段修正（每段允许 ≤1 处敲错），
+     在短句库里对齐匹配出总修正代价最低的逻辑短句输出（不是“挑一个单词再造句”）；
+   - 消息正文 text 始终是英文短句 + 中文翻译（短句 · 翻译），气泡用 .en-typing-*
+     排版，底部用 .typing-trace 小字显示「随机 → 修正」；关闭开关后就是普通文字气泡；
    - 开关：全局 settings.englishTypingEnabled + 单个梦角 c.englishTyping
      （undefined=跟随全局 / true=开启 / false=关闭）；
    - 触发：回复时按概率替换普通字卡回复 + 定时主动活动（仅单聊）。 */
@@ -14,13 +14,12 @@
 var ENGLISH_TYPING_REPLY_CHANCE = 30;    // 普通文字回复被替换成英文打字的概率（%）
 var ENGLISH_TYPING_ACTIVITY_CHANCE = 45; // 主动活动到点后真正触发的概率（%）
 var ENGLISH_TYPING_TEXT_SEP = ' · ';     // 消息正文里英文与释义的分隔符
-var ENGLISH_TYPING_MAX_DISTANCE = 2;     // 字母串与匹配单词之间允许的最大编辑距离
-var ENGLISH_TYPING_LOOKUP_ATTEMPTS = 80; // 随机敲字母串的最大尝试次数
+var ENGLISH_TYPING_MAX_DISTANCE = 2;     // 单词查找允许的最大字母编辑距离
+var ENGLISH_TYPING_SEGMENT_DISTANCE = 1; // 分段修正时每段允许的最大字母编辑距离（单个词最多敲错一处）
 
 // ---------- 字典解析（数据来自 english-dict.js） ----------
 var _englishDict = null;
 var _englishByLen = null;
-var _englishLastWord = '';
 
 function _englishBuildDict() {
   if (_englishByLen) return _englishDict;
@@ -147,26 +146,276 @@ function _englishMangleWord(word) {
   return word + 'x';
 }
 
-// “随机敲一段字母组合 → 匹配相近单词”的完整内容生成；连续两条不重复同一个单词。
-function englishGenerateTypedContent() {
-  for (var tries = 0; tries < ENGLISH_TYPING_LOOKUP_ATTEMPTS; tries++) {
-    var raw = englishRandomTypedLetters();
-    var hit = englishLookupSimilar(raw);
-    if (!hit || hit.distance < 1) continue;
-    if (hit.word === _englishLastWord) continue;
-    _englishLastWord = hit.word;
-    return hit;
-  }
-  // 极端情况兜底：随机挑一个词敲错一处，再交给同一个匹配函数
-  var dict = _englishBuildDict();
-  for (var t = 0; t < 24 && dict.length; t++) {
-    var entry = dict[Math.floor(Math.random() * dict.length)];
-    if (!entry || entry.word === _englishLastWord) continue;
-    var matched = englishLookupSimilar(_englishMangleWord(entry.word));
-    if (matched && matched.word && matched.distance >= 1 && matched.word !== _englishLastWord) {
-      _englishLastWord = matched.word;
-      return matched;
+// ---------- 英文短句库解析（数据来自 english-sentences.js） ----------
+var _englishSentences = null;
+var _englishVocabMap = null;
+var _englishVocabByLen = null;
+var _englishVocabDeleteIndex = null;
+var _englishVocabMaxLen = 0;
+var _englishLastSentence = '';
+var _englishLastTypedRaw = '';
+
+function _englishBuildSentences() {
+  if (_englishSentences) return _englishSentences;
+  var list = [], freq = {}, firstSeen = {}, seenOrder = [];
+  var data = (typeof ENGLISH_TYPING_SENTENCE_DATA === 'string') ? ENGLISH_TYPING_SENTENCE_DATA : '';
+  var parts = data ? data.split('|') : [];
+  for (var i = 0; i + 1 < parts.length; i += 2) {
+    var sentence = String(parts[i] || '').trim();
+    var trans = String(parts[i + 1] || '').trim();
+    if (!sentence || !trans) continue;
+    if (!/^[A-Za-z][A-Za-z0-9',!?.\- ]*$/.test(sentence)) continue;
+    var words = sentence.toLowerCase().match(/[a-z]+/g) || [];
+    if (!words.length) continue;
+    var entry = { sentence: sentence, translation: trans, rank: list.length, words: words, clean: words.join('') };
+    list.push(entry);
+    for (var k = 0; k < words.length; k++) {
+      var w = words[k];
+      if (!freq[w]) { freq[w] = 0; firstSeen[w] = seenOrder.length; seenOrder.push(w); }
+      freq[w]++;
     }
+  }
+  // 词表 = 短句库里的词（按出现频率排，常用词优先）+ 英文单词字典里补充的词
+  seenOrder.sort(function (a, b) { return (freq[b] - freq[a]) || (firstSeen[a] - firstSeen[b]); });
+  var vocabMap = {}, vocabByLen = {}, delIndex = {}, maxLen = 0, rank = 0;
+  function _addDelKey(key, entry) {
+    var bucket = delIndex[key] || (delIndex[key] = []);
+    bucket.push(entry);
+  }
+  function addWord(word) {
+    if (!/^[a-z]{1,12}$/.test(word) || vocabMap[word]) return;
+    var e = { word: word, rank: rank++ };
+    vocabMap[word] = e;
+    if (!vocabByLen[word.length]) vocabByLen[word.length] = [];
+    vocabByLen[word.length].push(e);
+    // 删除 0~1 个字母的索引：查询时只要和字母串的 0~1 删除形式有交集，就可能是距离 1 以内的词
+    _addDelKey(word, e);
+    for (var di = 0; di < word.length; di++) _addDelKey(word.slice(0, di) + word.slice(di + 1), e);
+    if (word.length > maxLen) maxLen = word.length;
+  }
+  for (var s = 0; s < seenOrder.length; s++) addWord(seenOrder[s]);
+  var dict = _englishBuildDict();
+  for (var d = 0; d < dict.length; d++) addWord(dict[d].word);
+  _englishSentences = list;
+  _englishVocabMap = vocabMap;
+  _englishVocabByLen = vocabByLen;
+  _englishVocabDeleteIndex = delIndex;
+  _englishVocabMaxLen = maxLen;
+  return list;
+}
+
+// 给一段字母找词表里最接近的单词（距离相同优先常用词）
+function _englishNearestVocabWord(chunk, maxDist) {
+  _englishBuildSentences();
+  var exact = _englishVocabMap[chunk];
+  if (exact) return { word: exact.word, distance: 0, rank: exact.rank };
+  var maxD = (typeof maxDist === 'number' && maxDist >= 0) ? maxDist : ENGLISH_TYPING_SEGMENT_DISTANCE;
+  if (maxD < 1) return null;
+  var best = null, bestD = maxD + 1;
+  if (maxD === 1) {
+    // 距离 <=1 的候选：先查 0~1 删除索引拿到少量候选，再用真正的编辑距离确认
+    var seen = {};
+    var keys = [chunk];
+    for (var qi = 0; qi < chunk.length; qi++) {
+      keys.push(chunk.slice(0, qi) + chunk.slice(qi + 1));
+    }
+    // 相邻交换也属于 1 次编辑：把交换后的串一并加入查询
+    for (var si = 0; si + 1 < chunk.length; si++) {
+      keys.push(chunk.slice(0, si) + chunk.charAt(si + 1) + chunk.charAt(si) + chunk.slice(si + 2));
+    }
+    for (var ki = 0; ki < keys.length; ki++) {
+      var bucket = _englishVocabDeleteIndex[keys[ki]];
+      if (!bucket) continue;
+      for (var bi = 0; bi < bucket.length; bi++) {
+        var ce = bucket[bi];
+        if (seen[ce.word]) continue;
+        seen[ce.word] = true;
+        var limit = Math.min(maxD, bestD);
+        var cd = _englishDl(chunk, ce.word, limit);
+        if (cd <= limit && (cd < bestD || (cd === bestD && (!best || ce.rank < best.rank)))) {
+          best = ce;
+          bestD = cd;
+        }
+      }
+    }
+    return best ? { word: best.word, distance: bestD, rank: best.rank } : null;
+  }
+  var lo = Math.max(1, chunk.length - maxD);
+  var hi = Math.min(_englishVocabMaxLen, chunk.length + maxD);
+  for (var len = lo; len <= hi; len++) {
+    var list = _englishVocabByLen[len];
+    if (!list || !list.length) continue;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      var lim = Math.min(maxD, bestD);
+      var d = _englishDl(chunk, e.word, lim);
+      if (d <= lim && (d < bestD || (d === bestD && (!best || e.rank < best.rank)))) {
+        best = e;
+        bestD = d;
+      }
+    }
+  }
+  return best ? { word: best.word, distance: bestD, rank: best.rank } : null;
+}
+
+// 分段修正：把一整串没有空格的字母切成若干段，每段修正成词表里最接近的单词；
+// 用动态规划取总修正代价最低的分段，返回 { words, cost }
+function _englishSegmentRaw(raw, maxSegDist) {
+  _englishBuildSentences();
+  var n = raw.length;
+  if (!n) return null;
+  var maxDist = (typeof maxSegDist === 'number' && maxSegDist >= 0) ? maxSegDist : ENGLISH_TYPING_SEGMENT_DISTANCE;
+  var best = new Array(n + 1);
+  // 打分 = 修正代价 + 每个分段的基础代价；避免为了凑 0 代价把字母硬拆成很多单字母碎片
+  var SEG_COST = 3;
+  best[0] = { score: 0, cost: 0, count: 0, prev: -1, word: '' };
+  for (var i = 0; i < n; i++) {
+    if (!best[i]) continue;
+    var maxChunk = Math.min(_englishVocabMaxLen + maxDist, n - i);
+    for (var len = 1; len <= maxChunk; len++) {
+      var chunk = raw.slice(i, i + len);
+      var hit = _englishNearestVocabWord(chunk, maxDist);
+      if (!hit) continue;
+      var cost = best[i].cost + hit.distance;
+      var next = i + len;
+      var count = best[i].count + 1;
+      var score = cost + count * SEG_COST;
+      var cur = best[next];
+      // 总打分最低优先；同分优先分段更少
+      if (!cur || score < cur.score || (score === cur.score && count < cur.count)) {
+        best[next] = { score: score, cost: cost, count: count, prev: i, word: hit.word };
+      }
+    }
+  }
+  if (!best[n]) return null;
+  var words = [];
+  for (var pos = n; pos > 0; pos = best[pos].prev) words.push(best[pos].word);
+  words.reverse();
+  return { words: words, cost: best[n].cost };
+}
+
+// 把整串字母按某个短句逐词切分并对齐：短句里的每个词对应 raw 中一段连续字母，
+// 每段允许 ≤maxDist 处敲错（增 / 删 / 改 / 相邻交换）；返回 { words, cost }，对不上返回 null
+function _englishAlignSentence(raw, entry, maxDist) {
+  if (!raw || !entry) return null;
+  var words = entry.words, m = words.length, n = raw.length;
+  if (!m || !n) return null;
+  var maxD = (typeof maxDist === 'number' && maxDist >= 0) ? maxDist : ENGLISH_TYPING_SEGMENT_DISTANCE;
+  // 前缀可达区间：前 j 个词最少 / 最多能占多少个字母
+  var prefMin = new Array(m + 1), prefMax = new Array(m + 1);
+  prefMin[0] = 0; prefMax[0] = 0;
+  for (var j = 0; j < m; j++) {
+    var wl = words[j].length;
+    prefMin[j + 1] = prefMin[j] + Math.max(1, wl - maxD);
+    prefMax[j + 1] = prefMax[j] + wl + maxD;
+  }
+  if (n < prefMin[m] || n > prefMax[m]) return null;
+  var INF = 1e9;
+  var prev = new Array(n + 1), cur, i, len;
+  for (i = 0; i <= n; i++) prev[i] = INF;
+  prev[0] = 0;
+  for (j = 0; j < m; j++) {
+    var word = words[j];
+    var lo = Math.max(1, word.length - maxD);
+    var hi = word.length + maxD;
+    var remMin = prefMin[m] - prefMin[j + 1];
+    var remMax = prefMax[m] - prefMax[j + 1];
+    cur = new Array(n + 1);
+    for (i = 0; i <= n; i++) cur[i] = INF;
+    var from = prefMin[j];
+    var to = Math.min(n, prefMax[j]);
+    for (i = from; i <= to; i++) {
+      if (prev[i] >= INF) continue;
+      for (len = lo; len <= hi; len++) {
+        var end = i + len;
+        if (end > n) break;
+        // 剩下的字母数必须还能被后面的词吃下
+        if (n - end < remMin || n - end > remMax) continue;
+        var d = _englishDl(raw.slice(i, end), word, maxD);
+        if (d > maxD) continue;
+        var c = prev[i] + d;
+        if (c < cur[end]) cur[end] = c;
+      }
+    }
+    prev = cur;
+  }
+  return prev[n] < INF ? { words: words, cost: prev[n] } : null;
+}
+
+// 在短句库里找能通过逐词分段修正对齐上的、总修正代价最低的逻辑短句；同代价优先库里靠前的常用句
+function _englishBestSentenceForRaw(raw, maxDist) {
+  _englishBuildSentences();
+  var best = null, bestCost = 1e9;
+  for (var i = 0; i < _englishSentences.length; i++) {
+    var e = _englishSentences[i];
+    var hit = _englishAlignSentence(raw, e, maxDist);
+    if (!hit) continue;
+    if (hit.cost < bestCost) {
+      best = { entry: e, words: hit.words, cost: hit.cost };
+      bestCost = hit.cost;
+      if (bestCost === 0) break;
+    }
+  }
+  return best;
+}
+
+// 把目标短句随机敲成一长串字母：去掉空格，部分单词随机敲错 1~2 个字母
+function _englishBuildTypedRaw(entry) {
+  var words = entry.words;
+  var parts = [], changed = false;
+  for (var i = 0; i < words.length; i++) {
+    var w = words[i];
+    var out = w;
+    if (w.length >= 3 && Math.random() < 0.55) {
+      var once = _englishMangleWord(w);
+      if (once && once !== w) { out = once; changed = true; }
+    } else if (w.length === 2 && Math.random() < 0.15) {
+      var m2 = _englishMangleWord(w);
+      if (m2 && m2 !== w) { out = m2; changed = true; }
+    }
+    parts.push(out);
+  }
+  var raw = parts.join('');
+  if (!changed) {
+    // 保证至少敲错一处，底部「随机 → 修正」才有意义
+    for (var t = 0; t < 12; t++) {
+      var idx = Math.floor(Math.random() * words.length);
+      var w2 = words[idx];
+      var m = _englishMangleWord(w2);
+      if (!m || m === w2) continue;
+      var copy = parts.slice();
+      copy[idx] = m;
+      var rebuilt = copy.join('');
+      if (rebuilt !== entry.clean) { raw = rebuilt; break; }
+    }
+  }
+  return raw;
+}
+
+// “随机敲一长串字母 → 分段修正匹配 → 输出尽量有逻辑的英文短句”的完整内容生成；
+// 连续两条不重复同一句。
+function englishGenerateTypedContent() {
+  var list = _englishBuildSentences();
+  if (!list.length) return null;
+  for (var tries = 0; tries < 10; tries++) {
+    var target = list[Math.floor(Math.random() * list.length)];
+    if (list.length > 1 && target.sentence === _englishLastSentence) continue;
+    var raw = _englishBuildTypedRaw(target);
+    if (!raw || raw.length < 6 || raw === target.clean || raw === _englishLastTypedRaw) continue;
+    // 不直接输出挑中的目标：先把这串字母逐词分段修正、在短句库里对齐匹配，取代价最低的那句
+    var picked = _englishBestSentenceForRaw(raw, ENGLISH_TYPING_SEGMENT_DISTANCE);
+    if (!picked || picked.cost < 1) continue;
+    var entry = picked.entry;
+    if (list.length > 1 && entry.sentence === _englishLastSentence) continue;
+    _englishLastSentence = entry.sentence;
+    _englishLastTypedRaw = raw;
+    return {
+      raw: raw,
+      sentence: entry.sentence,
+      sentenceTranslation: entry.translation,
+      segments: picked.words,
+      segmentCost: picked.cost
+    };
   }
   return null;
 }
@@ -190,7 +439,7 @@ function englishTypingEnabledFor(contact) {
 }
 
 // ---------- 气泡内英文 + 释义渲染（仅在聊天气泡里调用） ----------
-// 气泡底部小字：随机敲出的字母 → 修正后的单词（自动换行，窄气泡里整段「→ 修正 …」一起折行）
+// 气泡底部小字：随机敲出的长字母串 → 修正后的英文短句（自动换行，窄气泡里整段「→ 修正 …」一起折行）
 function _englishTraceHtml(raw, fixed) {
   raw = String(raw == null ? '' : raw).trim();
   fixed = String(fixed == null ? '' : fixed).trim();
@@ -226,11 +475,11 @@ function englishTypingHtml(msg, contact) {
   if (!word || !trans) return '';
   // 字段只是 text 的排版索引：正文对不上时退回纯文字，避免显示错位
   if (String(msg.text || '') !== word + ENGLISH_TYPING_TEXT_SEP + trans) return '';
-  // 修正结果就是查字典命中的单词；旧短句消息（englishMatchedWord）也兼容
-  var fixed = String(msg.englishMatchedWord || word);
-  var trace = _englishTraceHtml(msg.englishTyped, fixed);
+  // 修正结果就是输出的英文短句（旧版单词消息同样适用）
+  var trace = _englishTraceHtml(msg.englishTyped, word);
+  var isSentence = /\s/.test(word);
   return '<span class="en-typing-text">' +
-    '<span class="en-typing-word" lang="en">' + escapeHtml(word) + '</span>' +
+    '<span class="en-typing-word' + (isSentence ? ' en-typing-sentence' : '') + '" lang="en">' + escapeHtml(word) + '</span>' +
     '<span class="en-typing-sep">' + escapeHtml(ENGLISH_TYPING_TEXT_SEP) + '</span>' +
     '<span class="en-typing-trans" lang="zh-CN">' + escapeHtml(trans) + '</span>' +
   '</span>' + trace;
@@ -263,10 +512,10 @@ function postPartnerEnglishMessage(contactId, senderId, opts) {
     contactId: contactId,
     sender: 'partner',
     senderId: senderId || null,
-    text: content.word + ENGLISH_TYPING_TEXT_SEP + content.translation,
+    text: content.sentence + ENGLISH_TYPING_TEXT_SEP + content.sentenceTranslation,
     englishTyping: true,
-    englishWord: content.word,
-    englishTranslation: content.translation,
+    englishWord: content.sentence,
+    englishTranslation: content.sentenceTranslation,
     englishTyped: content.raw,
     englishSource: opts.source || 'reply',
     image: null,
@@ -356,16 +605,26 @@ registerPartnerActivity({
   }
 });
 
-// 调试 / 自检接口（也便于确认字典规模与生成结果）
+// 调试 / 自检接口（也便于确认短句库、词表与分段修正结果）
 window.EnglishTyping = (function () {
   var dict = _englishBuildDict();
+  var sentences = _englishBuildSentences();
   return {
     dict: dict,
     wordCount: dict.length,
+    sentences: sentences,
+    sentenceCount: sentences.length,
+    vocabCount: Object.keys(_englishVocabMap || {}).length,
     replyChance: ENGLISH_TYPING_REPLY_CHANCE,
     activityChance: ENGLISH_TYPING_ACTIVITY_CHANCE,
     maxDistance: ENGLISH_TYPING_MAX_DISTANCE,
+    maxSegmentDistance: ENGLISH_TYPING_SEGMENT_DISTANCE,
     lookup: englishLookupSimilar,
+    nearestWord: _englishNearestVocabWord,
+    segment: _englishSegmentRaw,
+    align: _englishAlignSentence,
+    matchSentence: _englishBestSentenceForRaw,
+    buildRaw: _englishBuildTypedRaw,
     generate: englishGenerateTypedContent,
     render: englishTypingHtml,
     modeFor: englishTypingModeForContact,
