@@ -5407,6 +5407,47 @@ function pinyinTypingEnabledFor(contact) {
 }
 
 // ---------- 气泡内拼音注音渲染（仅在聊天气泡里调用） ----------
+// 气泡底部小字：随机敲出的拼音 → 修正后的汉字（自动换行，窄气泡里整段「→ 修正 …」一起折行）
+function _pinyinTraceHtml(raw, fixed) {
+  raw = String(raw == null ? '' : raw).trim();
+  fixed = String(fixed == null ? '' : fixed).trim();
+  if (!raw && !fixed) return '';
+  var rawPart = raw
+    ? '<span class="typing-trace-part">' +
+        '<span class="typing-trace-label">随机</span>' +
+        '<span class="typing-trace-raw">' + escapeHtml(raw) + '</span>' +
+      '</span>'
+    : '';
+  var fixedPart = fixed
+    ? '<span class="typing-trace-part">' +
+        '<span class="typing-trace-label">修正</span>' +
+        '<span class="typing-trace-fixed">' + escapeHtml(fixed) + '</span>' +
+      '</span>'
+    : '';
+  var tail = fixedPart;
+  if (rawPart && fixedPart) {
+    tail = '<span class="typing-trace-tail">' +
+      '<span class="typing-trace-arrow" aria-hidden="true">→</span>' + fixedPart +
+    '</span>';
+  }
+  return '<div class="typing-trace">' + rawPart + tail + '</div>';
+}
+
+// 旧消息没有存 pinyinTyped 时，用注音还原敲出的拼音（去掉声调）
+function _pinyinTypedRawForMsg(msg, ruby) {
+  if (msg && typeof msg.pinyinTyped === 'string' && msg.pinyinTyped.trim()) {
+    return msg.pinyinTyped.trim();
+  }
+  var parts = [];
+  (ruby || []).forEach(function (it) {
+    if (it && it.pinyin) {
+      var py = _pinyinStripTone(it.pinyin);
+      if (py) parts.push(py);
+    }
+  });
+  return parts.join(' ');
+}
+
 function pinyinRubyHtml(msg, contact) {
   if (!msg || msg.sender === 'user') return '';
   if (!msg.pinyinTyping) return '';
@@ -5432,7 +5473,9 @@ function pinyinRubyHtml(msg, contact) {
     }
     html += '<ruby class="py-ruby">' + escapeHtml(ch) + '<rt>' + escapeHtml(py) + '</rt></ruby>';
   });
-  return html ? '<span class="py-ruby-text">' + html + '</span>' : '';
+  if (!html) return '';
+  var raw = _pinyinTypedRawForMsg(msg, ruby);
+  return '<span class="py-ruby-text">' + html + '</span>' + _pinyinTraceHtml(raw, msg.text);
 }
 
 // ---------- 发送：生成并投递一条带拼音注音的梦角消息 ----------
@@ -5465,6 +5508,7 @@ function postPartnerPinyinMessage(contactId, senderId, opts) {
     text: content.text,
     pinyinTyping: true,
     pinyinRuby: content.ruby,
+    pinyinTyped: content.raw,
     pinyinSource: opts.source || 'reply',
     image: null,
     voice: null,

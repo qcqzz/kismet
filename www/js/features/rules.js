@@ -1206,7 +1206,7 @@ function renderReplySettings() {
       sRow({ ico: '<i class="fas fa-gift"></i>', label: '梦角主动发红包', sub: '开启后偶尔给你发红包，点气泡拆开', toggle: settings.redPacketEnabled, key: 'redPacketEnabled' }),
       sRow({ ico: '<i class="fas fa-clipboard-question"></i>', label: '梦角主动发问卷', sub: '开启后偶尔发来一份反向问卷，由你来填写', toggle: settings.reverseQuestionnaireEnabled !== false, key: 'reverseQuestionnaireEnabled' }),
       sRow({ ico: '<i class="fas fa-keyboard"></i>', label: '拼音打字', sub: '梦角用拼音查字典打出汉字，气泡里逐字标拼音；单个梦角可在资料页单独设置', toggle: settings.pinyinTypingEnabled !== false, key: 'pinyinTypingEnabled' }),
-      sRow({ ico: '<i class="fas fa-language"></i>', label: '英文打字', sub: '梦角随机敲字母匹配相近单词，气泡里显示英文和翻译；单个梦角可在资料页单独设置', toggle: settings.englishTypingEnabled !== false, key: 'englishTypingEnabled' })
+      sRow({ ico: '<i class="fas fa-language"></i>', label: '英文打字', sub: '梦角随机敲字母匹配相近单词并连成英文短句，气泡里显示英文和翻译；单个梦角可在资料页单独设置', toggle: settings.englishTypingEnabled !== false, key: 'englishTypingEnabled' })
     ].join('')) +
 
     sGroup('时间戳', '<div class="ts-grid">' + tsBtns + '</div>') +

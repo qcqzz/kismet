@@ -3786,5 +3786,56 @@ html[data-theme="dark"] #rq-modal {
 /* 聊天气泡内：英文单词 + 中文释义（英文为主，释义弱化；复制/搜索仍读 msg.text 的完整文字） */
 .bubble .en-typing-text { display: inline; line-height: 1.55; }
 .bubble .en-typing-word { font-weight: 600; letter-spacing: 0.01em; }
+/* 英文短句消息：整句加粗会显得厚重，稍微收一点字重 */
+.bubble .en-typing-word.en-typing-sentence { font-weight: 500; }
 .bubble .en-typing-sep { opacity: 0.45; }
 .bubble .en-typing-trans { font-size: 0.9em; opacity: 0.7; }
+/* 拼音 / 英文打字气泡底部的小字：随机结果 → 修正结果（跟随气泡文字颜色，适配深浅主题） */
+.bubble .typing-trace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 4px;
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed currentColor;
+  font-size: 0.72em;
+  font-weight: 400;
+  line-height: 1.55;
+  letter-spacing: 0;
+  text-align: left;
+  opacity: 0.55;
+  white-space: normal;
+  /* 小字只是气泡的辅助说明：不参与长按选中，手动复制正文时只带走标题 / 翻译 / 汉字 */
+  user-select: none;
+  -webkit-user-select: none;
+}
+.bubble .typing-trace-part {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* 箭头和「修正 …」绑成一组：一行放不下时整组折到下一行，不会让箭头孤零零留在行尾 */
+.bubble .typing-trace-tail {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.bubble .typing-trace-label { flex: none; font-weight: 600; white-space: nowrap; }
+.bubble .typing-trace-arrow { flex: none; opacity: 0.8; }
+.bubble .typing-trace-raw {
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bubble .typing-trace-fixed {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
