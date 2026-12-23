@@ -3781,3 +3781,10 @@ html[data-theme="dark"] #rq-modal {
   background: var(--text-primary); color: var(--primary-bg); font-weight: 600;
 }
 .ci-py-btn:focus-visible { outline: 2px solid var(--accent-color); outline-offset: 1px; }
+
+/* ============ 英文打字 ============ */
+/* 聊天气泡内：英文单词 + 中文释义（英文为主，释义弱化；复制/搜索仍读 msg.text 的完整文字） */
+.bubble .en-typing-text { display: inline; line-height: 1.55; }
+.bubble .en-typing-word { font-weight: 600; letter-spacing: 0.01em; }
+.bubble .en-typing-sep { opacity: 0.45; }
+.bubble .en-typing-trans { font-size: 0.9em; opacity: 0.7; }

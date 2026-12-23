@@ -1051,13 +1051,17 @@ function buildMsgRow(msg) {
     } else if (msg.voice) {
       inner += voiceHtml(msg);
     } else {
-      // 拼音打字：只在聊天气泡里给梦角的文字消息渲染逐字拼音注音；
-      // 实际复制 / 搜索 / 会话预览 / 通知 / 存储仍使用 msg.text 的纯汉字
+      // 拼音 / 英文打字：只在聊天气泡里给梦角的文字消息排版；
+      // 实际复制 / 搜索 / 会话预览 / 通知 / 存储仍使用 msg.text 的纯文字
       var pinyinHtml = '';
       if (!isUser && msg.pinyinTyping && senderContact && typeof pinyinRubyHtml === 'function') {
         pinyinHtml = pinyinRubyHtml(msg, senderContact);
       }
-      inner += pinyinHtml || formatMentionHtml(msg.text, contact, msg);
+      var englishHtml = '';
+      if (!isUser && msg.englishTyping && senderContact && typeof englishTypingHtml === 'function') {
+        englishHtml = englishTypingHtml(msg, senderContact);
+      }
+      inner += englishHtml || pinyinHtml || formatMentionHtml(msg.text, contact, msg);
     }
     var bubbleCls = 'bubble';
     if (msg.type === 'redpacket') bubbleCls += ' rp-card-bubble';
@@ -1515,8 +1519,15 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
               if (pinyinMsg) {
                 delivered = true;
               } else {
-                deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
-                delivered = true;
+                // 英文打字：拼音没替换时再按概率替换成「随机字母匹配英文单词 + 翻译」
+                var englishMsg = (typeof englishTypingReplaceReply === 'function')
+                  ? englishTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
+                if (englishMsg) {
+                  delivered = true;
+                } else {
+                  deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
+                  delivered = true;
+                }
               }
             }
           }

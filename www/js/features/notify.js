@@ -475,6 +475,7 @@ function _naActivitySpec(key) {
   if (key === 'redpacket') return { kind: 'redpacket', text: '给你发了一个红包', payload: {} };
   if (key === 'reverse-questionnaire') return { kind: 'reverse-questionnaire', text: '给你发来一份反向问卷，快去填写吧', payload: {} };
   if (key === 'pinyin-typing') return { kind: 'pinyin-typing', text: '给你发来一条消息', payload: {} };
+  if (key === 'english-typing') return { kind: 'english-typing', text: '给你发来一条消息', payload: {} };
   if (key === 'companion-invite') return { kind: 'companion', text: '想和你一起待一会儿', payload: { companionInvite: true } };
   return null;
 }
@@ -890,6 +891,16 @@ function notifyDrainNativeAlarms() {
               }
             } catch (e) {}
             _naAdvanceActivity(it.cid, 'pinyin-typing', at);
+            return;
+          }
+          if (kind === 'english-typing') {
+            // 后台原生通知已经弹过：回前台按通知时间补一条英文打字消息，再推进活动排期
+            try {
+              if (typeof receivePartnerEnglishMessage === 'function') {
+                receivePartnerEnglishMessage(it.cid, at || Date.now());
+              }
+            } catch (e) {}
+            _naAdvanceActivity(it.cid, 'english-typing', at);
             return;
           }
           if (kind === 'companion') {
