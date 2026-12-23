@@ -9,12 +9,47 @@
 
   var S = {
     active: false, isPartnerCall: false, startTime: null, elapsed: 0,
+    activeSince: null,  // 本次通话（含连接中）开始的本地时间，用来判定到点来电是否发生在通话中
     connectingTimer: null, incomingTimer: null, partnerHangupTimer: null,
     partnerHangupScheduled: false, rafId: null, minimized: false, contactId: null,
     incomingCid: null,   // 正在响铃的来电者（与正在通话的 contactId 分开）
     immersive: false, size: null, pos: null, pillPos: null,
     dragOff: null, dragSafe: null, resizeInit: null, pillDragOff: null, pillSafe: null
   };
+  // 最近结束的通话区间（同一位梦角到点的后台闹钟可能延迟到挂断后才被 drain 到）
+  var _recentCallIntervals = [];
+
+  function markCallInterval(cid, start, end) {
+    if (!cid || !start || !end || end < start) return;
+    _recentCallIntervals.push({ cid: cid, start: start, end: end });
+    if (_recentCallIntervals.length > 20) _recentCallIntervals.shift();
+  }
+
+  // 正在通话的那位梦角，后台不再给 TA 排/响来电；挂断后再恢复排期
+  function deferIncomingCallFor(cid) {
+    if (!cid) return;
+    try {
+      if (typeof partnerActivities === 'undefined' || !partnerActivities || !partnerActivities[cid]) return;
+      var st = partnerActivities[cid];
+      if (!st || !Object.prototype.hasOwnProperty.call(st, 'incoming-call')) return;
+      var next = 0;
+      if (typeof _partnerActivities !== 'undefined' && Array.isArray(_partnerActivities)) {
+        _partnerActivities.forEach(function (a) {
+          if (a && a.key === 'incoming-call' && typeof a.nextAt === 'function') {
+            try { next = Number(a.nextAt()) || 0; } catch (e) {}
+          }
+        });
+      }
+      if (!(next > Date.now())) next = Date.now() + (15 + Math.random() * 45) * 60000;
+      st['incoming-call'] = next;
+      if (typeof saveData === 'function') saveData();
+    } catch (e) {}
+  }
+
+  function syncCallNativeAlarms() {
+    // 强制同步：通话开始/结束时立刻重排原生闹钟，撤掉正在通话这位的来电通知
+    try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
+  }
 
   var MY_NAME = '我';
   var SVG_HU = '<svg viewBox="0 0 24 24" fill="none" style="display:block;width:100%;height:100%;">'
@@ -463,7 +498,9 @@
 
   function tearDown() {
     if (!S.active) return false;
+    markCallInterval(S.contactId, S.activeSince || S.startTime || Date.now(), Date.now());
     S.active = false;
+    S.activeSince = null;
     S.startTime = null;
     S.incomingCid = null;
     stopIncomingRing();
@@ -482,6 +519,7 @@
     var ib = document.getElementById('call-immersive-btn');
     if (ib) { ib.classList.remove('active'); ib.querySelector('i').className = 'fas fa-eye-slash'; }
     clearCallSession();
+    syncCallNativeAlarms();
     return true;
   }
 
@@ -503,12 +541,15 @@
     if (S.active && !isPartner) { restoreWindow(); return; }
 
     S.active = true;
+    S.activeSince = Date.now();
     S.startTime = null;
     S.elapsed = 0;
     S.isPartnerCall = !!isPartner;
     S.partnerHangupScheduled = false;
     S.minimized = false;
     S.contactId = c.id;
+    deferIncomingCallFor(c.id);
+    syncCallNativeAlarms();
 
     var win = document.getElementById('call-window');
     var conn = document.getElementById('call-connecting-state');
@@ -533,7 +574,9 @@
       var rejectDelay = 4000 + Math.random() * 8000;
       S.connectingTimer = setTimeout(function () {
         if (!S.active) return;
+        markCallInterval(S.contactId, S.activeSince || Date.now(), Date.now());
         S.active = false;
+        S.activeSince = null;
         if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
         var w = document.getElementById('call-window');
         if (w) w.classList.remove('visible');
@@ -543,6 +586,7 @@
         if (bd) bd.style.display = '';
         S.startTime = null;
         clearCallSession();
+        syncCallNativeAlarms();
         var labels = [
           theName() + ' 未接听',
           theName() + ' 正在忙，无法接听',
@@ -755,6 +799,7 @@
     S.active = true;
     S.contactId = c.id;
     S.startTime = Math.min(Number(session.startTs) || Date.now(), Date.now());
+    S.activeSince = S.startTime;
     S.elapsed = Math.max(0, Date.now() - S.startTime);
     S.isPartnerCall = !!session.isPartnerCall;
     S.partnerHangupScheduled = false;
@@ -762,6 +807,8 @@
     S.immersive = !!session.immersive;
     S.connectingTimer = null;
     S.incomingTimer = null;
+    deferIncomingCallFor(c.id);
+    syncCallNativeAlarms();
 
     var inc = document.getElementById('call-incoming-overlay');
     if (inc) inc.classList.remove('visible');
@@ -845,6 +892,18 @@
     // 当前正在通话/连接中的梦角（没有通话时为 null）
     getActiveContactId: function () { return S.active ? (S.contactId || null) : null; },
     getPendingIncomingId: function () { return S.incomingCid || null; },
+    // 某个时刻是否正和这位梦角通话/连接中（含刚挂断一瞬的宽限，用于丢弃通话期间到点的来电事件）
+    wasInCallAt: function (cid, ts) {
+      if (!cid) return false;
+      if (S.active && S.contactId === cid) return true;
+      var t = Number(ts) || 0;
+      for (var i = _recentCallIntervals.length - 1; i >= 0; i--) {
+        var it = _recentCallIntervals[i];
+        if (it.cid !== cid) continue;
+        if (!t || (t >= it.start - 60000 && t <= it.end + 60000)) return true;
+      }
+      return false;
+    },
     // 闪退恢复
     restoreSession: restoreCallSession,
     clearSession: clearCallSession

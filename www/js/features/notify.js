@@ -482,6 +482,23 @@ function _naActivitySpec(key) {
 
 // 原生通知替某次伙伴活动弹过之后，把该活动推进到下一轮；
 // 否则回到前台时 partnerActivityTick 会看到旧时间已过，再触发一次（重复邀约/来信/来电）。
+function _naCallActiveCid() {
+  try {
+    if (window.CallFeature && typeof CallFeature.getActiveContactId === 'function') {
+      return CallFeature.getActiveContactId() || '';
+    }
+  } catch (e) {}
+  return '';
+}
+function _naCompanionActiveCid() {
+  try {
+    if (window.CompanionFeature && typeof CompanionFeature.getActiveContactId === 'function') {
+      return CompanionFeature.getActiveContactId() || '';
+    }
+  } catch (e) {}
+  return '';
+}
+
 function _naAdvanceActivity(cid, key, eventAt) {
   try {
     if (typeof partnerActivities === 'undefined' || !partnerActivities[cid]) return;
@@ -598,6 +615,13 @@ function buildNativeAlarmItems() {
           var spec = _naActivitySpec(a.key);
           if (!spec) return;
           if (a.enabled && !a.enabled(c)) return;
+          // 正在和这位梦角通话 / 陪伴时，后台不再排 TA 的来电通知（其他梦角仍可打来）
+          if (a.key === 'incoming-call' || a.key === 'companion-invite') {
+            var activeCallCid = _naCallActiveCid();
+            var activeCompCid = _naCompanionActiveCid();
+            if (activeCallCid && activeCallCid === c.id) return;
+            if (activeCompCid && activeCompCid === c.id) return;
+          }
           // 主动来信需要字卡池，否则到点也写不出信
           if (a.key === 'write-letter') {
             try { if (!poolFor(c.id) || !poolFor(c.id).length) return; } catch (e) { return; }
@@ -848,20 +872,43 @@ function notifyDrainNativeAlarms() {
             return;
           }
           if (kind === 'call') {
-            // 通知刚弹过不久 → 直接把来电界面接上；已经错过 → 补一条未接来电记录
-            var recentCall = at && (Date.now() - at <= 5 * 60000);
+            // 正在和这位梦角通话（或刚在这通电话期间到点）时，这条来电事件直接作废：
+            // 不弹来电界面、不补「未接来电」记录，只把活动排期推进到下一轮。
+            var suppressedCall = false;
             try {
-              var callActive = false;
-              if (window.CallFeature && typeof CallFeature.isActive === 'function') {
-                callActive = !!CallFeature.isActive();
-              }
-              if (recentCall && !callActive && window.CallFeature
-                  && typeof CallFeature.showIncomingCall === 'function') {
-                CallFeature.showIncomingCall(it.cid);
-              } else if (window.CallFeature && typeof CallFeature.recordMissedIncoming === 'function') {
-                CallFeature.recordMissedIncoming(it.cid, at);
+              if (window.CallFeature && typeof CallFeature.wasInCallAt === 'function'
+                  && CallFeature.wasInCallAt(it.cid, at)) {
+                suppressedCall = true;
               }
             } catch (e) {}
+            if (!suppressedCall) {
+              var activeCallCidDrain = _naCallActiveCid();
+              if (activeCallCidDrain && activeCallCidDrain === it.cid) suppressedCall = true;
+            }
+            if (suppressedCall) {
+              _naAdvanceActivity(it.cid, 'incoming-call', at);
+              return;
+            }
+            // 通知刚弹过不久 → 直接把来电界面接上；已经错过 → 补一条未接来电记录。
+            // 正在和另一位通话时也允许弹出来电界面（由接听逻辑走挽留），同一位已在上面过滤。
+            var recentCall = at && (Date.now() - at <= 5 * 60000);
+            var shownCall = false;
+            try {
+              if (recentCall && window.CallFeature
+                  && typeof CallFeature.showIncomingCall === 'function') {
+                CallFeature.showIncomingCall(it.cid);
+                if (typeof CallFeature.getPendingIncomingId === 'function') {
+                  shownCall = CallFeature.getPendingIncomingId() === it.cid;
+                }
+              }
+            } catch (e) {}
+            if (!shownCall) {
+              try {
+                if (window.CallFeature && typeof CallFeature.recordMissedIncoming === 'function') {
+                  CallFeature.recordMissedIncoming(it.cid, at);
+                }
+              } catch (e) {}
+            }
             _naAdvanceActivity(it.cid, 'incoming-call', at);
             return;
           }

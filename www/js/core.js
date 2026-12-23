@@ -739,12 +739,35 @@ function makePartnerQuote(target) {
   };
 }
 
-// 群聊里给某位成员挑一条可引用的最近消息（别人的文字 / 语音 / 图片消息）。
-// 被 @ 或被引用时，第一条回复优先引用触发它的那条消息。
+// 单聊 / 群聊里给梦角挑一条可引用的最近消息（别人的文字 / 语音 / 图片消息）。
+// 群聊：被 @ 或被引用时，第一条回复优先引用触发它的那条消息。
+// 单聊：用户发言后的第一条回复 30% 引用最近一条用户文字消息；用户引用梦角消息时必引用用户这条。
 function pickPartnerQuote(chatId, senderId, opts) {
   opts = opts || {};
+  if (settings.quoteReplyEnabled === false) return null;
   var contact = contacts.find(function (c) { return c.id === chatId; });
-  if (!contact || !isGroupContact(contact)) return null;
+  if (!contact) return null;
+  if (!isGroupContact(contact)) {
+    // 陪伴页点空白处触发的静默回复不引用用户消息
+    if (window._companionSilentTrigger) return null;
+    var um = opts.userMsg;
+    var userMsg = (um && um.sender === 'user') ? um : null;
+    var userText = userMsg ? String(userMsg.text || '').trim() : '';
+    if (opts.preferUserMsg && userMsg && (userMsg.replyTo || userText)) return makePartnerQuote(userMsg);
+    var chanceSingle = typeof opts.chance === 'number' ? opts.chance : 0.3;
+    if (Math.random() >= chanceSingle) return null;
+    var listSingle = messagesByContact[chatId] || [];
+    var recentUser = [];
+    for (var si = listSingle.length - 1; si >= 0 && recentUser.length < 10; si--) {
+      var sm = listSingle[si];
+      if (!sm || sm.sender !== 'user' || sm.recalled) continue;
+      if (sm.type && sm.type !== 'normal') continue;
+      if (!sm.text) continue;
+      recentUser.push(sm);
+    }
+    if (!recentUser.length) return null;
+    return makePartnerQuote(recentUser[Math.floor(Math.random() * recentUser.length)]);
+  }
   var list = messagesByContact[chatId] || [];
   var memberIds = getGroupMemberIds(contact);
   function eligible(m) {
@@ -1298,6 +1321,8 @@ function sendMessage(textOverride, type, contactIdOverride) {
 // ---------- 延迟回复引擎（对齐 chat 的 _triggerDelayedReply / simulateReply） ----------
 function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   if (!settings.replyEnabled) return false;
+  // 真实用户消息一定要清掉陪伴静默标志，否则回聊天发消息时仍会跳过引用回复
+  if (isUserMessage) window._companionSilentTrigger = false;
   opts = opts || {};
   var replyCid = contactIdOverride || activeContactId;
   if (!replyCid) return false;
@@ -1499,11 +1524,17 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
           if (shownTyping && chatId === activeContactId) hideTyping();
           // 群聊成员互相引用：回复时可以引用最近一条别人的消息；
           // 被 @ / 被引用时，第一条回复优先引用触发它的那条消息。
+          // 单聊：用户引用梦角消息时第一条回复引用用户这条消息，普通发言 30% 引用最近用户消息。
           var quote = null;
           if (group) {
             quote = pickPartnerQuote(chatId, sId, {
               userMsg: opts.userMsg || null,
               preferUserMsg: index === 0 && !!forcedId
+            });
+          } else if (index === 0) {
+            quote = pickPartnerQuote(chatId, null, {
+              userMsg: opts.userMsg || null,
+              preferUserMsg: !!(opts.userMsg && opts.userMsg.replyTo)
             });
           }
           var delivered = false;
