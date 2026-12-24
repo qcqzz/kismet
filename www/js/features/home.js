@@ -423,7 +423,7 @@ function daysUntil(dateStr) {
   return Math.round((target - now) / 86400000);
 }
 
-// 数字与单位：纪念日=正数天数；倒数日=倒计时（当天"就是今天"，过期转"N天前"）
+// 数字与单位：纪念日=从那天起第 N 天（含起始当天，当天算 1 天）；倒数日=倒计时（当天"就是今天"，过期转"N天前"）
 function annivInfo(a) {
   if (!a) return { num: 0, unit: '天' };
   if ((a.type || 'anniversary') === 'countdown') {
@@ -432,7 +432,7 @@ function annivInfo(a) {
     if (d === 0) return { num: 0, unit: '就是今天' };
     return { num: Math.abs(d), unit: '天前' };
   }
-  return { num: daysSince(a.date), unit: '天' };
+  return { num: daysSinceInclusive(a.date), unit: '天' };
 }
 
 function annivHtml(animate) {
@@ -771,6 +771,18 @@ function daysSince(dateStr) {
   var now = new Date();
   now.setHours(0, 0, 0, 0);
   return Math.max(0, Math.round((now - start) / 86400000));
+}
+
+// 纪念日含起始当天：当天=第 1 天，明天=第 2 天；未来日期仍按 0 天显示
+function daysSinceInclusive(dateStr) {
+  var p = String(dateStr).split('-');
+  if (p.length !== 3) return 0;
+  var start = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  if (isNaN(start.getTime())) return 0;
+  var now = new Date();
+  now.setHours(0, 0, 0, 0);
+  var diff = Math.round((now - start) / 86400000);
+  return diff < 0 ? 0 : diff + 1;
 }
 
 // ---------- 个人资料卡 ----------
