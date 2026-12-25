@@ -29,7 +29,7 @@ function openCropper(file, kind, onDone) {
   if (!file) return;
   // 裁剪器也可能被直接调用，这里再兜一次底
   if (typeof MAX_IMAGE_SIZE !== 'undefined' && file.size > MAX_IMAGE_SIZE) {
-    toast('图片请小于 ' + Math.round(MAX_IMAGE_SIZE / 1024 / 1024) + 'MB');
+    toast('图片请小于 ' + imageLimitLabel());
     return;
   }
   // 超大像素图要在创建 <img> 之前处理：一旦 <img> 加载，整张原图就已经解码进内存，
@@ -279,7 +279,7 @@ function pickAndCrop(files, kind, onEach) {
   (function next() {
     if (i >= list.length) return;
     var f = list[i++];
-    if (typeof MAX_IMAGE_SIZE !== 'undefined' && f.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return next(); }
+    if (typeof MAX_IMAGE_SIZE !== 'undefined' && f.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return next(); }
     openCropper(f, kind, function (url) {
       onEach(url, f);
       next();

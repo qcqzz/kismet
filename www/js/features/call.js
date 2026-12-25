@@ -240,7 +240,7 @@
       var f = this.files && this.files[0];
       this.value = '';
       if (!f) return;
-      if (typeof MAX_IMAGE_SIZE !== 'undefined' && f.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+      if (typeof MAX_IMAGE_SIZE !== 'undefined' && f.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
       // 裁剪是异步的：锁定发起时的梦角，通话中途被其他梦角插话也不能写错背景。
       var bgContact = theContact();
       var bgCid = bgContact && bgContact.id;

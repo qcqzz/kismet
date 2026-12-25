@@ -579,7 +579,7 @@ function pickMomentsCover() {
     var file = input.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     openCropper(file, 'cover', function (dataUrl) {
       _mSetCover(dataUrl, coverCid);
       renderMoments();

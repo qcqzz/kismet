@@ -1,7 +1,12 @@
 /* ============ 字卡传讯 · 配置与常量 ============ */
 
 var APP_PREFIX = 'KISMET_ZK2_';
-var MAX_IMAGE_SIZE = 5 * 1024 * 1024;
+// 单张图片允许选择的原图上限（上传前会等比压缩到存储尺寸，不会把原图直接塞进存档）。
+// 手机相册里的 48MP / 高码率 JPG 常超过 10MB，5MB 限制太紧，统一放宽到 30MB。
+var MAX_IMAGE_SIZE = 30 * 1024 * 1024;
+function imageLimitLabel() {
+  return Math.round(MAX_IMAGE_SIZE / 1024 / 1024) + 'MB';
+}
 var VERSION = 2;
 
 // 梦角头像库为空时的默认头像：灰色人形占位图。

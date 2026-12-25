@@ -1139,8 +1139,8 @@
             input.addEventListener('change', (e) => {
                 const file = e.target.files[0];
                 if (!file) return;
-                if (file.size > 10 * 1024 * 1024) {
-                    if (typeof showNotification === 'function') showNotification('日记背景不能超过10MB', 'error');
+                if (file.size > MAX_IMAGE_SIZE) {
+                    if (typeof showNotification === 'function') showNotification('日记背景不能超过' + imageLimitLabel(), 'error');
                     return;
                 }
                 // 锁定发起上传时的梦角键，压缩/云端上传完成后写回同一位。
@@ -1151,7 +1151,7 @@
                     ? encodeImageFile(file, {
                         max: 1600,
                         quality: 0.82,
-                        maxInputBytes: 10 * 1024 * 1024,
+                        maxInputBytes: MAX_IMAGE_SIZE,
                         maxOutputBytes: 1200 * 1024
                     })
                     : Promise.reject(new Error('当前版本不支持图片压缩'));

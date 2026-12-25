@@ -92,20 +92,22 @@ function bindStickerTab(body, contactId, rerender) {
       // 单张失败也不会把同批次成功的几张一起丢掉。
       var pending = files.length;
       var failed = 0;
+      var lastErr = '';
       files.forEach(function (f) {
         compressSticker(f).then(function (url) {
           var list = stickerPoolOf(contactId).slice();
           list.push({ id: newId(), url: url });
           setStickerPool(contactId, list);
-        }, function () {
+        }, function (e) {
           failed++;
+          lastErr = (e && e.message) || lastErr;
         }).then(function () {
           pending--;
           if (pending > 0) return;
           saveData();
           rerender();
           var ok = files.length - failed;
-          if (!ok) toast('有图片没能加上');
+          if (!ok) toast(files.length === 1 && lastErr ? lastErr : '有图片没能加上');
           else if (failed) toast('已添加 ' + ok + ' 张，' + failed + ' 张失败');
           else toast('已添加 ' + ok + ' 张表情包');
         });

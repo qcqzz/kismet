@@ -689,7 +689,7 @@ function renderCiBg(kind) {
     var file = input.files && input.files[0];
     input.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     openCropper(file, 'chatbg', function (dataUrl) {
       c[field] = dataUrl;
       saveData();

@@ -61,7 +61,7 @@ function initInputBar() {
     var file = this.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片不能超过5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片不能超过' + imageLimitLabel()); return; }
     var pickContact = contacts.find(function (x) { return x.id === activeContactId; }) || null;
     if (pickContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(pickContact)) return;
     // 压缩是异步的：选图时就锁定会话和引用，中途切到别的梦角也不能发错人。
@@ -689,7 +689,7 @@ function optimizeImage(file, opts) {
   return encodeImageFile(file, {
     max: opts.max || 1080,
     quality: typeof opts.quality === 'number' ? opts.quality : 0.82,
-    maxInputBytes: opts.maxInputBytes || (MEDIA_LIMITS && MEDIA_LIMITS.imageBytes) || 5 * 1024 * 1024,
+    maxInputBytes: opts.maxInputBytes || (MEDIA_LIMITS && MEDIA_LIMITS.imageBytes) || MAX_IMAGE_SIZE,
     maxOutputBytes: opts.maxOutputBytes || 1500 * 1024
   });
 }

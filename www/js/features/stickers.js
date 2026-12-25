@@ -130,7 +130,7 @@ function _addStickers(files) {
   (function next() {
     if (i >= arr.length) { _saveStickers(); renderMyStickerPanel(); return; }
     var file = arr[i++];
-    if (file.size > MAX_IMAGE_SIZE) { next(); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel() + '，已跳过'); next(); return; }
     optimizeImage(file).then(function (dataUrl) {
       myStickerLibrary.push({
         id: 'stk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),

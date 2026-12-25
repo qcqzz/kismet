@@ -640,7 +640,7 @@ function pickBoxBgFile() {
     var file = input.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     openCropper(file, 'bg', function (dataUrl) {
       homeBoxBg = dataUrl;
       saveData();
@@ -695,7 +695,7 @@ function openHomeBgEditor() {
     var file = input.files && input.files[0];
     input.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     // 桌面背景铺满整屏，用竖屏 9:16 预设，不跟朋友圈背景的 16:9 混用
     openCropper(file, 'homebg', function (dataUrl) {
       settings.homeBgImage = dataUrl;
@@ -927,7 +927,7 @@ function pickPhotoFile(slot) {
     var file = input.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     // 拍立得是方的，裁成 1:1
     openCropper(file, 'photo', function (dataUrl) {
       photoWall[slot] = dataUrl;
@@ -1004,7 +1004,7 @@ function pickP2Cover() {
     var file = input.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     openCropper(file, 'p2cover', function (dataUrl) {
       settings.homeP2Cover = dataUrl;
       saveData();
@@ -1029,7 +1029,7 @@ function pickMyAvatar(onDone) {
     var file = input.files && input.files[0];
     this.value = '';
     if (!file) return;
-    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 5MB'); return; }
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
     openCropper(file, 'avatar', function (dataUrl) {
       homeProfile.avatar = dataUrl;
       saveData();

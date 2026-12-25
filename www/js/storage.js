@@ -30,12 +30,12 @@ function _lostImageId(s) {
 }
 
 // ---------------- 大文件防护 ----------------
-// 图片真正危险的是「解码」而不是文件本身：5MB 的 PNG 也可能是一亿像素，
+// 图片真正危险的是「解码」而不是文件本身：30MB 以内的 PNG 也可能是一亿像素，
 // 直接塞进 <img> / canvas 会把低内存机型打崩。所有上传入口统一走
 // encodeImageFile：文件大小 → 头部尺寸 → 等比压缩 → 输出大小四道闸。
 // 音频 / 视频则限制单文件体积，并在写入后做一次读回校验。
 var MEDIA_LIMITS = {
-  imageBytes: (typeof MAX_IMAGE_SIZE !== 'undefined' ? MAX_IMAGE_SIZE : 5 * 1024 * 1024),
+  imageBytes: (typeof MAX_IMAGE_SIZE !== 'undefined' ? MAX_IMAGE_SIZE : 30 * 1024 * 1024),
   imagePixels: 40 * 1000 * 1000,
   imageOutputBytes: 2 * 1024 * 1024,
   audioBytes: 100 * 1024 * 1024,
@@ -683,30 +683,80 @@ function gcImageStore() {
 }
 
 var _quotaWarned = false;
+// 最近写入失败的存档键：自检 / 数据页据此提示“改动没存上”，后续写成功会自动清掉
+var _storageFailedKeys = {};
 function _storageWarn(key, e) {
   console.warn('[storage] 保存失败:', key, e);
+  _storageFailedKeys[key] = Date.now();
   if (_quotaWarned) return;
   _quotaWarned = true;
-  if (typeof toast === 'function') toast('本地存储空间不足，部分数据可能未能保存');
+  if (typeof toast === 'function') toast('本地存储空间不足，最新修改未能保存，请先导出备份并清理空间');
   setTimeout(function () { _quotaWarned = false; }, 6000);
 }
+function _storageClearFailure(key) { delete _storageFailedKeys[key]; }
 
 var _storageSeq = {};
 var _pendingJobs = [];
 
-function _writeKey(key, value) {
+// silent=true 用于“稍后还会写一份更小版本”的临时写入：失败时只记日志，不打扰用户
+function _writeKey(key, value, silent) {
+  var text;
   try {
-    localStorage.setItem(APP_PREFIX + key, JSON.stringify(value));
+    text = JSON.stringify(value);
+  } catch (e) {
+    console.warn('[storage] 序列化 ' + key + ' 失败:', e);
+    if (!silent) _storageWarn(key, e);
+    return false;
+  }
+  try {
+    localStorage.setItem(APP_PREFIX + key, text);
+    _storageClearFailure(key);
     return true;
   } catch (e) {
-    _storageWarn(key, e);
+    console.warn('[storage] 写入 ' + key + ' 失败:', key, e);
+    if (!silent) _storageWarn(key, e);
     return false;
   }
 }
 
+// 图片统一串行写入 IndexedDB：一次上传多张或同时保存多个键时，
+// 不让几十张大图同时写库挤爆内存；单张失败自动重试一次（配额 / 库损坏除外）。
+var _imagePutChain = Promise.resolve();
+function _queueImagePut(id, dataUrl) {
+  var run = function () {
+    return ImageStore.put(id, dataUrl).catch(function (e) {
+      // 原始 DOMException 挂在 cause 上，外层 _mediaError 的 name 永远是 Error
+      var name = (e && e.name) || '';
+      var causeName = e && e.cause && e.cause.name;
+      if ((!name || name === 'Error') && causeName) name = causeName;
+      if (name === 'QuotaExceededError' || name === 'VersionError' || name === 'InvalidStateError') throw e;
+      return new Promise(function (resolve) { setTimeout(resolve, 180); }).then(function () {
+        return ImageStore.put(id, dataUrl);
+      });
+    });
+  };
+  var p = _imagePutChain.catch(function () {}).then(run);
+  _imagePutChain = p.catch(function () {});
+  return p;
+}
+function _putPendingImages(pending) {
+  var i = 0;
+  function next() {
+    if (i >= pending.length) return Promise.resolve();
+    var item = pending[i++];
+    return _queueImagePut(item.id, item.data).then(function () {
+      if (_imgPersisted) _imgPersisted.add(item.id);
+      if (_sessionWritten) _sessionWritten.add(item.id);
+      return next();
+    });
+  }
+  return next();
+}
+
 // 先确保图片写进 IndexedDB，再写 localStorage 的引用版；
-// 图片没存成功就退回内联保存（旧做法），尽量不丢数据。
+// 图片没存成功就保留内联安全版，实在不行再回退整份内联保存，尽量不丢数据。
 // 关键顺序：先同步写一份「安全版」（新图片仍内联），再异步搬图片、换成引用版。
+// 返回 Promise<boolean>：true 表示当前版本已安全落盘，false 表示彻底写不进去。
 function _persistKey(key, value) {
   var seq = (_storageSeq[key] || 0) + 1;
   _storageSeq[key] = seq;
@@ -715,50 +765,60 @@ function _persistKey(key, value) {
     result = _externalizeValue(value);
   } catch (e) {
     _storageWarn(key, e);
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
 
   if (!result.pending.length) {
     // 没有新图片要写：同步落盘，保持和旧版一样的行为（关 App 也不会丢最后一条）
-    if (_storageSeq[key] === seq) _writeKey(key, result.value);
-    return Promise.resolve();
+    if (_storageSeq[key] === seq) return Promise.resolve(_writeKey(key, result.value));
+    return Promise.resolve(true);
   }
 
-  // 1) 先同步写安全版：文字 + 新图片都不会因为进程被杀而消失
-  if (_storageSeq[key] === seq) {
-    _writeKey(key, result.safeValue);
-  }
+  // 1) 先同步尝试写安全版：文字 + 新图片都不会因为进程被杀而消失。
+  // 安全版可能偏大，配额紧张时静默失败（不刷提示）；等图片成功入库后再换成更小的引用版。
   // 注意：安全版写失败时不要立刻改写成引用版。此时图片还没进 IndexedDB，
   // 写引用等于留下“有引用、没图片”的死链，重开 App 就会一片灰图。
-  // 等下面的写库任务成功后再换成引用版；失败则回退内联。
+  var safeWritten = false;
+  if (_storageSeq[key] === seq) {
+    safeWritten = _writeKey(key, result.safeValue, true);
+  }
 
-  // 2) 再把图片搬进 IndexedDB，成功后把 localStorage 换成引用版腾空间
-  var job = Promise.all(result.pending.map(function (item) {
-    return ImageStore.put(item.id, item.data).then(function () {
-      if (_imgPersisted) _imgPersisted.add(item.id);
-      if (_sessionWritten) _sessionWritten.add(item.id);
-    });
-  })).then(function () {
-    if (_storageSeq[key] !== seq) return;   // 已有更新的写入，放弃这一份
-    _writeKey(key, result.value);
+  // 2) 串行把新图片搬进 IndexedDB，成功后把 localStorage 换成引用版腾空间
+  var job = _putPendingImages(result.pending).then(function () {
+    if (_storageSeq[key] !== seq) return true;   // 已有更新的写入，放弃这一份
+    var refWritten = _writeKey(key, result.value, safeWritten);
+    if (refWritten) return true;
+    if (safeWritten) {
+      // 引用版没写进去，但安全版已在盘上：磁盘上的数据仍是完整可用的，不打扰用户
+      console.warn('[storage] 引用版写入失败，保留内联安全版:', key);
+      return true;
+    }
+    return false;
   }).catch(function (e) {
-    // IndexedDB 写入失败：退回旧做法，把完整内容直接写 localStorage。
+    if (_storageSeq[key] !== seq) return true;
+    console.warn('[storage] 图片库写入失败:', key, e);
+    // 安全版已经落盘（新图内联、旧图引用），它本身就是完整数据，不需要再写更大的全内联版
+    if (safeWritten) return true;
+    // 安全版没写成，图片库也失败：退回旧做法把完整内容直接写进 localStorage。
     // 能写进去就还能保住数据；实在写不进去（配额满）才提示用户。
-    if (_storageSeq[key] !== seq) return;
     try {
       localStorage.setItem(APP_PREFIX + key, JSON.stringify(value));
-      console.warn('[storage] 图片库写入失败，已回退到内联保存:', key, e);
+      _storageClearFailure(key);
+      console.warn('[storage] 已回退到内联保存:', key);
+      return true;
     } catch (e2) {
-      // 安全版通常已经写进去了，这里不再重复提示，避免刷屏
+      _storageWarn(key, e2);
       console.warn('[storage] 内联回退也失败:', key, e2);
+      return false;
     }
   });
 
   _pendingJobs.push(job);
-  job.then(function () {
+  function removeJob() {
     var i = _pendingJobs.indexOf(job);
     if (i >= 0) _pendingJobs.splice(i, 1);
-  });
+  }
+  job.then(removeJob, removeJob);
   return job;
 }
 
@@ -817,6 +877,7 @@ var Storage = {
   set: function (key, value) {
     // 同一会话内的读写一律走内存，避免异步落盘期间读到旧值
     this._cache[key] = value;
+    // Promise<boolean>：true 已安全落盘，false 表示配额不足 / 写入失败未保存
     return _persistKey(key, value);
   },
   // 等所有正在进行的图片搬运 / 写入结束（导入备份、切后台前用）
@@ -903,6 +964,7 @@ var Storage = {
   },
   remove: function (key) {
     delete this._cache[key];
+    _storageClearFailure(key);
     // 让还在进行中的旧写入失效，避免删除后又被异步任务写回来
     _storageSeq[key] = (_storageSeq[key] || 0) + 1;
     try { localStorage.removeItem(APP_PREFIX + key); } catch (e) {}
@@ -924,13 +986,19 @@ var Storage = {
       if (_hasInlineImage(self._cache[key])) self.set(key, self._cache[key]);
     });
   },
-  gcImages: gcImageStore
+  gcImages: gcImageStore,
+  // 最近写入失败（多半是 localStorage 配额满）的键，后续写成功会自动移除
+  failedKeys: function () { return Object.keys(_storageFailedKeys); }
 };
 
 // ---------------- 聊天记录归档（IndexedDB） ----------------
 // localStorage 只保留最近 300 条，作为快速启动和最后的兜底；
 // 完整聊天记录另存 IndexedDB，启动时合并回来，避免重开 App 后旧消息被截断。
 var MESSAGE_ARCHIVE_KEEP = 300;
+// localStorage 只是兜底缓存，不能把全部配额占满：图片引用 / 表情 / 字卡 / 设置都要留空间。
+// 各会话最近 300 条按落盘后的估算大小合计超过预算时，自动缩小每会话保留条数；
+// 完整记录始终在 IndexedDB 归档里，启动时会合并回来。
+var MESSAGE_CACHE_MAX_CHARS = 1200 * 1000;
 var MessageArchive = {
   db: null,
   open: function () {
@@ -1055,14 +1123,7 @@ function saveMessageArchive(threads, removed) {
     Object.keys(threads || {}).forEach(function (cid) { out[cid] = threads[cid]; });
     return MessageArchive.save(out, removed);
   }
-  var writeImages = pending.length
-    ? Promise.all(pending.map(function (item) {
-        return ImageStore.put(item.id, item.data).then(function () {
-          if (_imgPersisted) _imgPersisted.add(item.id);
-          if (_sessionWritten) _sessionWritten.add(item.id);
-        });
-      }))
-    : Promise.resolve();
+  var writeImages = pending.length ? _putPendingImages(pending) : Promise.resolve();
   return writeImages.catch(function (e) {
     console.warn('[storage] 归档图片写入失败，改为内联:', e);
     Object.keys(threads || {}).forEach(function (cid) { out[cid] = threads[cid]; });
@@ -1611,15 +1672,83 @@ function _put(key, value) {
   }
 }
 
+// 估算消息缓存真正落盘时的大小：图片落盘前会换成 idbimg:// 引用，
+// 这里按引用长度计，避免内存里的大 dataURL 让预算被误算得很大。
+function _cacheJsonLen(v) {
+  if (typeof v === 'string') {
+    if (_lostImageId(v) || _isExternalImage(v)) return IMG_REF_PREFIX.length + 40;
+    return v.length + 2;
+  }
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v).length;
+  if (v == null) return 4;
+  if (Array.isArray(v)) {
+    var arrLen = 2;
+    for (var i = 0; i < v.length; i++) arrLen += _cacheJsonLen(v[i]) + 1;
+    return arrLen;
+  }
+  if (typeof v === 'object') {
+    var objLen = 2;
+    for (var k in v) {
+      if (Object.prototype.hasOwnProperty.call(v, k)) {
+        objLen += k.length + 3 + _cacheJsonLen(v[k]) + 1;
+      }
+    }
+    return objLen;
+  }
+  return 8;
+}
+
+function trimMessagesForCache(map) {
+  map = (map && typeof map === 'object') ? map : {};
+  var cids = Object.keys(map);
+  function build(limit) {
+    var res = {};
+    for (var i = 0; i < cids.length; i++) {
+      var cid = cids[i];
+      var arr = map[cid];
+      res[cid] = Array.isArray(arr) ? arr.slice(-limit) : [];
+    }
+    return res;
+  }
+  var keep = MESSAGE_ARCHIVE_KEEP;
+  var out = build(keep);
+  var size = _cacheJsonLen(out);
+  while (size > MESSAGE_CACHE_MAX_CHARS && keep > 1) {
+    keep = Math.max(1, Math.floor(keep / 2));
+    out = build(keep);
+    size = _cacheJsonLen(out);
+  }
+  if (size > MESSAGE_CACHE_MAX_CHARS && cids.length > 1) {
+    // 极端情况（例如单条消息本身就很长）：按最近消息时间只保留能放下的最近会话
+    function lastTs(cid) {
+      var arr = map[cid];
+      if (!Array.isArray(arr) || !arr.length) return 0;
+      var m = arr[arr.length - 1];
+      return Number(m && m.timestamp) || 0;
+    }
+    var ranked = cids.slice().sort(function (a, b) { return lastTs(b) - lastTs(a); });
+    var slim = {};
+    var used = 0;
+    for (var j = 0; j < ranked.length; j++) {
+      var id = ranked[j];
+      var part = out[id];
+      var len = _cacheJsonLen(part) + String(id).length + 4;
+      if (used > 0 && used + len > MESSAGE_CACHE_MAX_CHARS) {
+        slim[id] = [];
+      } else {
+        slim[id] = part;
+        used += len;
+      }
+    }
+    out = slim;
+  }
+  return out;
+}
+
 function _trimmedMessages() {
-  // localStorage 只留最近 300 条做快速启动；完整记录由 MessageArchive 另存
-  var trimmed = {};
-  var map = messagesByContact || {};
-  Object.keys(map).forEach(function (cid) {
-    var arr = map[cid];
-    trimmed[cid] = Array.isArray(arr) ? arr.slice(-MESSAGE_ARCHIVE_KEEP) : [];
-  });
-  return trimmed;
+  // localStorage 只留最近 300 条做快速启动，总量超预算时自动再缩；
+  // 完整记录由 MessageArchive 另存，启动时合并回来。
+  return trimMessagesForCache(messagesByContact || {});
 }
 
 // 真正写盘：每个键独立 try/catch，避免某个异常导致后面的数据全部没保存

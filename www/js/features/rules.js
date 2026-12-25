@@ -2761,35 +2761,53 @@ async function _restoreBackup(data) {
     var fullThreads = null;
     if (fullMessages && typeof fullMessages === 'object') {
       fullThreads = {};
-      var trimmed = {};
       Object.keys(fullMessages).forEach(function (cid) {
-        if (!Array.isArray(fullMessages[cid])) return;
-        fullThreads[cid] = fullMessages[cid];
-        trimmed[cid] = fullMessages[cid].slice(-MESSAGE_ARCHIVE_KEEP);
+        if (Array.isArray(fullMessages[cid])) fullThreads[cid] = fullMessages[cid];
       });
-      storage.messagesByContact = trimmed;
+      // localStorage 只留预算以内的最近消息，避免会话多 / 消息长时把配额占满；
+      // 完整聊天记录紧接着写入 IndexedDB 归档。
+      if (typeof trimMessagesForCache === 'function') {
+        storage.messagesByContact = trimMessagesForCache(fullThreads);
+      } else {
+        var trimmed = {};
+        Object.keys(fullThreads).forEach(function (cid) {
+          trimmed[cid] = fullThreads[cid].slice(-MESSAGE_ARCHIVE_KEEP);
+        });
+        storage.messagesByContact = trimmed;
+      }
     }
 
     var failed = [];
-    Object.keys(storage).forEach(function (k) {
+    var setJobs = Object.keys(storage).map(function (k) {
       try {
-        Storage.set(k, storage[k]);
+        // Storage.set 返回 Promise<boolean>：false 表示配额不足 / 写入失败，不能当成功
+        return Promise.resolve(Storage.set(k, storage[k])).then(function (ok) {
+          if (ok === false) {
+            failed.push(k);
+            console.warn('[import] 写入失败:', k);
+          }
+        }, function (e) {
+          failed.push(k);
+          console.warn('[import] 写入失败:', k, e);
+        });
       } catch (e) {
         failed.push(k);
         console.warn('[import] 写入失败:', k, e);
+        return null;
       }
     });
+    await Promise.all(setJobs);
     await Storage.flush();
 
     if (failed.length) {
-      // 配额不足：把原来的键写回去，撤销这次恢复
-      Object.keys(before).forEach(function (k) {
-        try { Storage.set(k, before[k]); } catch (e) {}
-      });
+      // 配额不足：撤销这次恢复。先删掉本次新增的键腾出空间，再把原来的键写回去
       Object.keys(_snapshotAllStorage()).forEach(function (k) {
         if (!Object.prototype.hasOwnProperty.call(before, k)) {
           try { Storage.remove(k); } catch (e) {}
         }
+      });
+      Object.keys(before).forEach(function (k) {
+        try { Storage.set(k, before[k]); } catch (e) {}
       });
       await Storage.flush();
       throw new Error('本地存储空间不足，已撤销本次恢复（' + failed.slice(0, 3).join('、') + '）');

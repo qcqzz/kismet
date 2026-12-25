@@ -371,9 +371,19 @@ function _scCheckLocalStorage() {
     return { status: 'fail', detail: '读取 localStorage 失败：' + ((e && e.message) || e) };
   }
 
+  var failed = (typeof Storage !== 'undefined' && typeof Storage.failedKeys === 'function')
+    ? Storage.failedKeys() : [];
+  if (failed.length) {
+    return {
+      status: 'fail',
+      detail: failed.length + ' 个存档键最近写入失败：' + _scPreview(failed, 5) +
+        '（最新改动可能没保存，请先导出备份并清理空间）'
+    };
+  }
+
   var status = bytes > 4.5 * 1024 * 1024 ? 'warn' : 'pass';
   var detail = count + ' 个存档键，约 ' + _scFmtBytes(bytes);
-  if (status === 'warn') detail += '（接近浏览器上限，图片可能无法继续保存）';
+  if (status === 'warn') detail += '（接近浏览器上限，新改动可能无法继续保存，建议导出备份并清理空间）';
   return { status: status, detail: detail };
 }
 
@@ -791,9 +801,10 @@ function _scCheckMediaSize() {
       (aud.max ? '（最大 ' + _scFmtBytes(aud.max) + '）' : ''));
 
     var issues = [];
-    // 单张图超过 5MB、单段音频超过 100MB，通常是没压缩就存进来了：
-    // 会拖慢启动、撑大备份，低内存机型还可能在加载时闪退。
-    if ((img.max || 0) > 5 * 1024 * 1024) issues.push('有单张图片超过 5MB');
+    // 上传原图上限已放宽到 30MB，但入库前都会压缩到 2MB 以内；
+    // 图片库里单张仍超过 5MB，通常是早期版本未压缩就存进来的，会拖慢启动、撑大备份。
+    // 单段音频超过 100MB 同理，低内存机型还可能在加载时闪退。
+    if ((img.max || 0) > 5 * 1024 * 1024) issues.push('有单张图片超过 5MB（未压缩的历史图片）');
     if ((aud.max || 0) > 100 * 1024 * 1024) issues.push('有单个音频超过 100MB');
     if ((img.bytes || 0) + (aud.bytes || 0) > 1024 * 1024 * 1024) {
       issues.push('图片 + 音频合计超过 1GB，备份和启动会明显变慢');
