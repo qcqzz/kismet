@@ -32,7 +32,21 @@ function formatDayLabel(ts) {
   if (diff === 0) return ('今天 ' + hm).trim();
   if (diff === 1) return ('昨天 ' + hm).trim();
   if (diff < 7) return (['周日','周一','周二','周三','周四','周五','周六'][d.getDay()] + ' ' + hm).trim();
-  return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + hm;
+  return (formatMsgDate(ts) + ' ' + hm).trim();
+}
+
+// 日期部分仿微信：当年只显示「几月几日」，不是本年才带年份
+function formatMsgDate(ts) {
+  var d = new Date(ts), now = new Date();
+  return (d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '年') +
+    (d.getMonth() + 1) + '月' + d.getDate() + '日';
+}
+
+// 消息气泡下方的时间戳：日期 + 设置里的时间格式；时间格式设为 off 时整段隐藏
+function formatMsgTimestamp(ts) {
+  var hm = formatTimeHM(ts);
+  if (!hm) return '';
+  return formatMsgDate(ts) + ' ' + hm;
 }
 
 function contactTimeLabel(ts) {
@@ -1117,7 +1131,7 @@ function buildMsgRow(msg) {
   row.innerHTML = avatarHtml_ +
     '<div class="bubble-wrap">' + nameLine + body +
       '<div class="msg-meta">' + favMark +
-        '<span class="ts">' + formatTimeHM(msg.timestamp) + '</span>' + readMark +
+        '<span class="ts">' + escapeHtml(formatMsgTimestamp(msg.timestamp)) + '</span>' + readMark +
       '</div>' +
     '</div>';
 

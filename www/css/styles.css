@@ -1486,6 +1486,7 @@ body.show-nav .empty-state { padding-bottom: 70px; }
 .rp-txt { font-weight: 600; }
 .read-ico { letter-spacing: -1px; }
 .msg-meta .ts:empty { display: none; }
+.msg-meta .ts { white-space: nowrap; }
 
 /* 发起群聊弹窗 */
 .gc-box input#gc-name {
