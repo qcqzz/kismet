@@ -1209,7 +1209,10 @@ function renderReplySettings() {
       sRow({ ico: '<i class="fas fa-language"></i>', label: '英文打字', sub: '梦角随机敲一长串字母分段修正成通顺英文短句，气泡里显示英文短句和翻译；单个梦角可在资料页单独设置', toggle: settings.englishTypingEnabled !== false, key: 'englishTypingEnabled' })
     ].join('')) +
 
-    sGroup('时间戳', '<div class="ts-grid">' + tsBtns + '</div>') +
+    sGroup('时间戳', [
+      sRow({ ico: '<i class="fas fa-calendar"></i>', label: '显示日期', sub: '在时间前显示日期：当年 03/05，跨年 2024/03/05', toggle: settings.timestampShowDate !== false, key: 'timestampShowDate' }),
+      '<div class="ts-grid">' + tsBtns + '</div>'
+    ].join('')) +
 
     sGroup('回复速度', [
       '<div class="set-row slider-row"><span class="row-ico"><i class="fas fa-bolt"></i></span>' +
@@ -1818,6 +1821,7 @@ function bindReplySettingsEvents() {
         settings[key] = el.checked;
       }
       saveData();
+      if (key === 'timestampShowDate' && activeContactId && typeof renderAllMessages === 'function') renderAllMessages();
     });
   });
 

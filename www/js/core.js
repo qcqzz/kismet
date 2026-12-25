@@ -35,18 +35,20 @@ function formatDayLabel(ts) {
   return (formatMsgDate(ts) + ' ' + hm).trim();
 }
 
-// 日期部分仿微信：当年只显示「几月几日」，不是本年才带年份
+// 日期部分：当年显示 03/05，跨年显示 2024/03/05（月日补零）
 function formatMsgDate(ts) {
   var d = new Date(ts), now = new Date();
-  return (d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '年') +
-    (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  return (d.getFullYear() === now.getFullYear() ? '' : d.getFullYear() + '/') +
+    pad(d.getMonth() + 1) + '/' + pad(d.getDate());
 }
 
-// 消息气泡下方的时间戳：日期 + 设置里的时间格式；时间格式设为 off 时整段隐藏
+// 消息气泡下方的时间戳：按设置决定是否带日期，后接时间格式；时间格式设为 off 时整段隐藏
 function formatMsgTimestamp(ts) {
   var hm = formatTimeHM(ts);
   if (!hm) return '';
-  return formatMsgDate(ts) + ' ' + hm;
+  var showDate = !(typeof settings !== 'undefined' && settings && settings.timestampShowDate === false);
+  return showDate ? (formatMsgDate(ts) + ' ' + hm) : hm;
 }
 
 function contactTimeLabel(ts) {

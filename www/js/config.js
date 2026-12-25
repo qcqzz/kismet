@@ -49,6 +49,7 @@ var DEFAULT_SETTINGS = {
   // 注：原先的 myPokeText（我拍一拍的默认动作）已移除。
   // 拍一拍动作改从字卡库的「我的拍一拍」池抽取，来源见 bubblecss 同级的 cardlib.js。
   timestampFormat: 'HH:mm',    // 时间戳：HH:mm / HH:mm:ss / h:mm A / h:mm:ss A / off
+  timestampShowDate: true,     // 时间戳前显示日期（当年 03/05，跨年 2024/03/05）
   // —— 回复设置 · 消息节奏（chat 的"节奏"） ——
   replyDelayMin: 3000,
   replyDelayMax: 7000,
