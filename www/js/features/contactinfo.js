@@ -528,8 +528,11 @@ function renderCiHistoryList() {
   }
 
   var q = _ciQuery.toLowerCase();
-  var hit = msgs.filter(function (m) { return !q || ciMsgText(m).toLowerCase().indexOf(q) !== -1; });
-  hit = hit.slice().reverse();   // 最新的在最上
+  var hit = [];
+  msgs.forEach(function (m, i) {
+    if (!q || ciMsgText(m).toLowerCase().indexOf(q) !== -1) hit.push({ m: m, idx: i });
+  });
+  hit.reverse();   // 最新的在最上
 
   if (!hit.length) {
     box.innerHTML = ciEmpty('fa-magnifying-glass', '没有找到相关记录', '换个词再试试，或清空搜索框查看全部');
@@ -540,18 +543,32 @@ function renderCiHistoryList() {
     (_ciQuery ? '找到 <b>' + hit.length + '</b> 条相关记录' : '共 ' + hit.length + ' 条记录') + '</div>';
 
   var prevTs = 0;
-  hit.forEach(function (m) {
+  hit.forEach(function (item) {
+    var m = item.m;
     if (!sameDay(prevTs, m.timestamp)) {
       html += '<div class="ci-day"><span>' + escapeHtml(formatDayLabel(m.timestamp)) + '</span></div>';
       prevTs = m.timestamp;
     }
-    html += ciHitHtml(m, c, _ciQuery);
+    html += ciHitHtml(m, c, _ciQuery, item.idx);
   });
   box.innerHTML = html;
+
+  // 点击/回车结果 → 回到聊天页并定位到这条消息（仿微信聊天记录搜索）
+  box.querySelectorAll('.ci-hit').forEach(function (el) {
+    function go() {
+      var rawIdx = el.getAttribute('data-idx');
+      var idx = (rawIdx === null || rawIdx === '') ? -1 : Number(rawIdx);
+      jumpToChatMessage(c.id, el.getAttribute('data-mid'), idx);
+    }
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); }
+    });
+  });
 }
 
 // 一条结果：头像 + 发言人 + 内容摘要（命中词高亮），不做左右对话气泡
-function ciHitHtml(m, c, q) {
+function ciHitHtml(m, c, q, idx) {
   var mine = m.sender === 'user';
   var who = mine ? ((homeProfile && homeProfile.name) || '我')
                  : (isGroupContact(c) && m.senderId
@@ -564,7 +581,9 @@ function ciHitHtml(m, c, q) {
     ava = escapeHtml(ava);
   }
 
-  return '<div class="ci-hit">' +
+  return '<div class="ci-hit" role="button" tabindex="0" data-mid="' +
+      (m.id != null ? escapeHtml(String(m.id)) : '') +
+      '" data-idx="' + (typeof idx === 'number' && idx >= 0 ? idx : '') + '">' +
       '<div class="ci-hit-avatar">' + ava + '</div>' +
       '<div class="ci-hit-main">' +
         '<div class="ci-hit-head"><span class="ci-hit-who">' + escapeHtml(who) + '</span>' +
@@ -599,6 +618,85 @@ function _ciHighlight(text, q) {
   var idx = safe.toLowerCase().indexOf(needle.toLowerCase());
   if (idx === -1) return safe;
   return safe.slice(0, idx) + '<mark>' + safe.slice(idx, idx + needle.length) + '</mark>' + safe.slice(idx + needle.length);
+}
+
+// ---------- 搜索结果跳转：回到聊天页，滚到目标消息并短暂高亮 ----------
+var _ciJumpSeq = 0;
+
+function _ciCenterRow(stream, row) {
+  if (!stream || !row) return;
+  var sRect = stream.getBoundingClientRect();
+  var rRect = row.getBoundingClientRect();
+  var top = stream.scrollTop + (rRect.top - sRect.top) - (stream.clientHeight - rRect.height) / 2;
+  stream.scrollTop = Math.max(0, top);
+}
+
+function jumpToChatMessage(contactId, msgId, idx) {
+  var c = contacts.find(function (x) { return x.id === contactId; });
+  if (!c) { toast('这条消息已不存在'); return; }
+  var seq = ++_ciJumpSeq;
+
+  var list = messagesByContact[c.id] || [];
+  var targetMsg = null;
+  var hasId = msgId !== null && msgId !== undefined && String(msgId) !== '';
+  if (hasId) {
+    targetMsg = list.find(function (m) { return m && m.id != null && String(m.id) === String(msgId); }) || null;
+  } else if (typeof idx === 'number' && isFinite(idx) && idx >= 0 && idx < list.length) {
+    // 旧版无 id 的消息按搜索时的下标定位
+    targetMsg = list[idx] || null;
+  }
+  if (!targetMsg) { toast('这条消息已不存在'); return; }
+  _ciSub = null;
+
+  var targetKey = targetMsg.id != null ? String(targetMsg.id) : '';
+  var targetIdx = list.indexOf(targetMsg);
+
+  if (activeContactId !== contactId && typeof openChat === 'function') {
+    openChat(contactId);
+  } else {
+    showView('chat');
+    if (typeof renderAllMessages === 'function') renderAllMessages({ keepScroll: 0 });
+  }
+  // 资料页里改过拼音/英文开关时，聊天页已经按最新设置重绘，不用再让返回逻辑重绘一次
+  window.__kismetPinyinDirty = false;
+
+  var stream = DOMElements.chatStream;
+  if (!stream) return;
+
+  // 等视图显示并完成一次布局后再定位，避免量到隐藏状态下的 0 高度
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () {
+      if (seq !== _ciJumpSeq) return;
+      var rows = stream.querySelectorAll('.msg-row');
+      var target = null;
+      if (targetIdx >= 0 && rows[targetIdx]) {
+        var byIdx = rows[targetIdx];
+        if (!targetKey || String(byIdx.dataset.id || '') === targetKey) target = byIdx;
+      }
+      if (!target && targetKey) {
+        target = Array.prototype.find.call(rows, function (r) {
+          return String(r.dataset.id || '') === targetKey;
+        }) || null;
+      }
+      if (!target) { toast('这条消息已不存在'); return; }
+
+      _ciCenterRow(stream, target);
+      target.classList.add('msg-jump-target');
+      setTimeout(function () { target.classList.remove('msg-jump-target'); }, 2000);
+
+      // 图片解码会改变行高：未加载完的图片加载后，用户没有自己滚动就重新对准目标
+      var expectedTop = stream.scrollTop;
+      Array.prototype.forEach.call(stream.querySelectorAll('img'), function (img) {
+        if (img.complete) return;
+        img.addEventListener('load', function () {
+          if (seq !== _ciJumpSeq || !target.isConnected) return;
+          if (Math.abs(stream.scrollTop - expectedTop) > 2) return;
+          _ciCenterRow(stream, target);
+          expectedTop = stream.scrollTop;
+        }, { once: true });
+      });
+    });
+  });
 }
 
 // ---------- 三级：历史通话 ----------

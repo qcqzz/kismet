@@ -642,6 +642,24 @@ html[data-theme="dark"] .bub-err { color: #ff8a80; border-color: rgba(255, 120, 
   -webkit-backdrop-filter: blur(2px);
 }
 
+/* 从历史聊天搜索跳到目标消息：整行短暂高亮（仿微信定位到聊天记录） */
+.msg-row.msg-jump-target { position: relative; }
+.msg-row.msg-jump-target::after {
+  content: ''; position: absolute; inset: -5px 4px; border-radius: 12px;
+  background: rgba(var(--accent-color-rgb), 0.16);
+  box-shadow: 0 0 0 1.5px rgba(var(--accent-color-rgb), 0.4);
+  pointer-events: none;
+  animation: msgJumpFlash 1.9s ease-out both;
+}
+@keyframes msgJumpFlash {
+  0% { opacity: 0; }
+  10%, 55% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg-row.msg-jump-target::after { animation: none; opacity: 1; }
+}
+
 .empty-state {
   height: 100%; display: flex; flex-direction: column;
   align-items: center; justify-content: center; gap: 8px; color: var(--ink-3);

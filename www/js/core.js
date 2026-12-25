@@ -993,12 +993,13 @@ function _questionCardHTML(msg) {
 
 function buildMsgRow(msg) {
   var row = document.createElement('div');
+  if (msg && msg.id != null) row.dataset.id = msg.id;
   var contact = getActiveContact();
 
   if (msg.type === 'call') {
     var callRow = document.createElement('div');
     callRow.className = 'msg-row system call-row';
-    callRow.dataset.id = msg.id;
+    if (msg.id != null) callRow.dataset.id = msg.id;
     callRow.innerHTML = '<div class="call-chip">' +
       '<i class="fas ' + escapeHtml(msg.icon || 'fa-video') + '"></i>' +
       '<span>' + escapeHtml(msg.text || '') + '</span>' +
@@ -1026,7 +1027,7 @@ function buildMsgRow(msg) {
     + (msg.type === 'redpacket' ? ' rp-row'
       : (msg.type === 'question' ? ' question-row'
         : ((msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') ? ' rq-row' : '')));
-  row.dataset.id = msg.id;
+  if (msg.id != null) row.dataset.id = msg.id;
 
   // 群聊中伙伴消息带发送者（头像 + 昵称行，微信群样式）
   var senderContact = isUser ? null
