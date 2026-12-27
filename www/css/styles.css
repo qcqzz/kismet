@@ -3858,3 +3858,119 @@ html[data-theme="dark"] #rq-modal {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   小黑屋：聊天页提示条 / 门缝纸条 / 资料页弹层（使用主题强调色，不用警示红）
+   ══════════════════════════════════════════════════════════════════ */
+.chat-darkroom-banner {
+  flex-shrink: 0;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 6px 10px;
+  padding: 7px 12px;
+  font-size: 12px; line-height: 1.45;
+  color: var(--text-primary);
+  background: rgba(var(--accent-color-rgb), 0.08);
+  border-bottom: 1px solid var(--line, var(--border-color));
+}
+.darkroom-banner-text {
+  flex: 1 1 auto; min-width: 0; text-align: center;
+  font-weight: 600; letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+}
+.darkroom-banner-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.darkroom-banner-btn {
+  border: 1px solid rgba(var(--accent-color-rgb), 0.38);
+  background: var(--secondary-bg);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12px; line-height: 1.45; font-family: inherit;
+  cursor: pointer; white-space: nowrap;
+  touch-action: manipulation;
+}
+.darkroom-banner-btn:active { opacity: 0.78; }
+.darkroom-banner-btn--primary {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--secondary-bg);
+}
+#view-chat { position: relative; }
+.darkroom-door-note {
+  position: absolute; left: 50%; bottom: 148px;
+  transform: translateX(-50%);
+  z-index: 30;
+  max-width: 84%;
+  padding: 10px 15px;
+  border-radius: 14px;
+  background: var(--secondary-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow, 0 2px 10px rgba(0, 0, 0, 0.12));
+  font-size: 13px; line-height: 1.55; text-align: center;
+  pointer-events: none;
+  animation: darkroomNoteIn 0.22s ease-out;
+}
+@keyframes darkroomNoteIn {
+  from { opacity: 0; transform: translate(-50%, 8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.darkroom-sheet-mask {
+  position: fixed; left: 0; right: 0;
+  top: var(--app-vv-top, 0px);
+  height: var(--app-vv-height, 100%);
+  z-index: 400;
+  display: flex; align-items: center; justify-content: center;
+  padding: calc(16px + var(--safe-top)) 16px calc(16px + var(--safe-bottom));
+  background: rgba(0, 0, 0, 0.4);
+}
+.darkroom-sheet {
+  width: 100%; max-width: 340px;
+  max-height: 100%; overflow-y: auto;
+  background: var(--card-bg, var(--secondary-bg));
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 18px;
+  padding: 20px 18px 16px;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.18);
+  animation: popIn 0.2s ease;
+}
+.darkroom-sheet-title { font-size: 16px; font-weight: 700; text-align: center; margin-bottom: 8px; }
+.darkroom-sheet-desc {
+  font-size: 12.5px; line-height: 1.65; color: var(--ink-2, var(--text-secondary));
+  text-align: center; margin-bottom: 14px;
+}
+.darkroom-dur-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.darkroom-dur {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  width: 100%; padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--secondary-bg);
+  color: var(--text-primary);
+  font-family: inherit; cursor: pointer; text-align: left;
+  touch-action: manipulation;
+}
+.darkroom-dur-main { font-size: 14px; font-weight: 600; }
+.darkroom-dur-sub { font-size: 12px; color: var(--ink-3, var(--text-secondary)); }
+.darkroom-dur.active {
+  border-color: var(--accent-color);
+  background: rgba(var(--accent-color-rgb), 0.1);
+}
+.darkroom-dur.active .darkroom-dur-sub { color: var(--accent-color); }
+.darkroom-sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+.darkroom-btn {
+  width: 100%; padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--secondary-bg);
+  color: var(--text-primary);
+  font-family: inherit; font-size: 14px; cursor: pointer;
+  touch-action: manipulation;
+}
+.darkroom-btn:active { opacity: 0.8; }
+.darkroom-btn-primary {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--secondary-bg);
+  font-weight: 600;
+}

@@ -489,6 +489,7 @@ function englishTypingHtml(msg, contact) {
 function postPartnerEnglishMessage(contactId, senderId, opts) {
   opts = opts || {};
   if (!contactId || !contactAlive(contactId)) return null;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(contactId)) return null;  // 小黑屋反省中
   var chat = contacts.find(function (c) { return c.id === contactId; }) || null;
   if (!chat) return null;
   var group = isGroupContact(chat);

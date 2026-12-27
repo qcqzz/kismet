@@ -360,6 +360,7 @@
   // candidateCid 是这次要邀请的梦角：同一位正在陪伴/通话时不重复打扰，
   // 另一位则允许插话（跨类型也允许，接受后由陪伴页处理结束与挽留）。
   function companionInviteBlocked(candidateCid) {
+    if (candidateCid && typeof darkroomBlocks === 'function' && darkroomBlocks(candidateCid)) return true;  // 小黑屋反省中不邀请
     if (window.CompanionNav && (
         window.CompanionNav.isOpen('companion-pick-screen') ||
         window.CompanionNav.isOpen('companion-home-screen') ||
@@ -385,6 +386,7 @@
       for (var i = 0; i < list.length; i++) if (list[i].id === cid) { c = list[i]; break; }
     }
     if (!c) c = list[Math.floor(Math.random() * list.length)];
+    if (!c) return;
     if (companionInviteBlocked(c.id)) return;
     _randomBusy = true;
     try {

@@ -88,6 +88,7 @@ function checkEnvelopeStatus() {
   Object.keys(envelopeData).forEach(function (cid) {
     var d = envelopeData[cid];
     if (!d || !Array.isArray(d.outbox)) return;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return;  // 小黑屋反省中：回信暂停，放出来再补
     d.outbox.forEach(function (letter) {
       if (letter.status === 'sent' && letter.deliveredTime && now >= letter.deliveredTime) {
         letter.status = 'received';      // 已送达
@@ -135,6 +136,7 @@ window.checkEnvelopeStatus = checkEnvelopeStatus;
 // 走现有的概率活动登记表：每位梦角自己一份排期，到点按概率写信
 // at：来信时间（后台通知补投递时用通知实际弹出的时间）；silent：后台补录时不弹窗
 function receivePartnerLetter(contactId, at, silent) {
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(contactId)) return null;  // 小黑屋反省中
   var d = envelopeOf(contactId);
   if (!d) return null;
   at = Number(at) || Date.now();
@@ -181,6 +183,7 @@ function listPendingReplies() {
   Object.keys(envelopeData).forEach(function (cid) {
     var d = envelopeData[cid];
     if (!d || !Array.isArray(d.outbox)) return;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return;  // 小黑屋反省中不排回信通知
     d.outbox.forEach(function (l) {
       if (!l || !l.willReply || !l.replyTime || l.status === 'replied') return;
       if (Number(l.replyTime) <= now) return;

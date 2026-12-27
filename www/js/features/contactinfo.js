@@ -93,6 +93,7 @@ function renderCiMain() {
     sRow({ ico: '<i class="fas fa-phone"></i>', label: '历史通话', sub: calls.length ? calls.length + ' 条记录' : '暂无通话记录', arrow: true, act: 'ci-calls' }),
     sRow({ ico: '<i class="fas fa-image"></i>', label: '修改通话背景', sub: c.callBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-callbg' }),
     group ? '' : sRow({ ico: '<i class="fas fa-music"></i>', label: '视频来电铃声', sub: ringtone ? '已自定义 · ' + (ringtone.name || '自定义音频') : '默认铃声 · 点击自定义', arrow: true, act: 'ci-ringtone' }),
+    group ? '' : sRow({ ico: '<i class="fas fa-door-closed"></i>', label: '让 TA 反省一下', sub: (typeof darkroomInfoSub === 'function' ? darkroomInfoSub(c) : '关小黑屋 5/15/30 分钟 · 随时可放出来'), subId: 'ci-darkroom-sub', arrow: true, act: 'ci-darkroom' }),
     sRow({ ico: '<i class="fas fa-palette"></i>', label: '修改聊天背景', sub: c.chatBgImage ? '已自定义 · 点击更换' : '默认背景 · 点击自定义', arrow: true, act: 'ci-chatbg' }),
     sRow({ ico: '<i class="fas fa-sliders-h"></i>', label: '聊天设置', sub: '昵称 · 字卡库 · 记录', arrow: true, act: 'ci-settings' })
   ];
@@ -277,6 +278,7 @@ function handleCiAct(act) {
     case 'ci-chatbg':    renderContactInfo('chatbg'); break;
     case 'ci-callbg':    renderContactInfo('callbg'); break;
     case 'ci-ringtone':  renderContactInfo('ringtone'); break;
+    case 'ci-darkroom':  if (typeof darkroomOpenSheet === 'function') darkroomOpenSheet(getActiveContact().id); break;
     // 以下沿用原 ⋯ 弹层的动作
     case 'ci-rename':  chatInfoAction('rename'); break;
     case 'ci-handle':  chatInfoAction('handle'); break;

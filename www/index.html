@@ -84,6 +84,14 @@
 
     <div class="chat-mute-banner" id="chat-mute-banner" style="display:none"></div>
 
+    <div class="chat-darkroom-banner" id="chat-darkroom-banner" style="display:none">
+      <span class="darkroom-banner-text" id="darkroom-banner-text"></span>
+      <span class="darkroom-banner-acts">
+        <button type="button" class="darkroom-banner-btn" data-darkroom-act="knock">敲敲门</button>
+        <button type="button" class="darkroom-banner-btn darkroom-banner-btn--primary" data-darkroom-act="release">心软了，放出来</button>
+      </span>
+    </div>
+
     <main class="chat-stream" id="chat-stream"></main>
 
     <footer class="input-area-wrapper">
@@ -630,6 +638,7 @@
   <script src="js/features/home.js"></script>
   <script src="js/features/contacts.js"></script>
   <script src="js/features/contactinfo.js"></script>
+  <script src="js/features/darkroom.js"></script>
   <script src="js/features/stickers.js"></script>
   <script src="js/features/moments.js"></script>
   <script src="js/features/transfer.js"></script>

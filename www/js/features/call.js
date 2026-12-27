@@ -712,6 +712,7 @@
     inject();
     var c = (contactId && memberById(contactId)) || getActiveContact();
     if (!c || isGroupContact(c)) return;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;  // 小黑屋反省中不接来电
     if (S.incomingCid) return;                       // 已经有一通来电在响
     if (document.getElementById('companion-incoming-overlay')) return; // 陪伴邀请全屏层正开着，别叠两层
     if (S.active && S.contactId === c.id) return;    // 同一位正在通话中，不再重复来电
@@ -756,6 +757,7 @@
   function recordMissedIncoming(contactId, at) {
     var c = contactId ? memberById(contactId) : null;
     if (!c || isGroupContact(c)) return;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(contactId)) return;  // 小黑屋不记未接来电
     var ts = Number(at) || Date.now();
     if (typeof recordCall === 'function') {
       recordCall(contactId, 'video', { duration: 0, missed: true, ts: ts });

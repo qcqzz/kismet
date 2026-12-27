@@ -443,6 +443,7 @@
   }
 
   function partnerInvite(kind, cid) {
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return false;  // 小黑屋反省中不发起邀请
     if (nego(cid, kind)) return false;
     if (hasAppt(kind, cid)) return false;
     var n = { id: uid(), kind: kind, state: 'countered', turn: 'user', replyIndex: 0, subject: '', date: '', time: '', ts: 0, meta: {}, createdAt: nowMs() };

@@ -90,6 +90,8 @@ function openChat(contactId) {
     _pruneGroupMutes(contact, true);
   }
 
+  // 小黑屋：先结算已到期的黑屋（可能刚过期，需要在活动 tick 之前放出来并重排）
+  if (typeof darkroomTick === 'function') darkroomTick();
   // 梦角各自独立的概率活动：头像/背景自主更换、红包、来电、主动来信（每位梦角各自排期）
   if (typeof partnerActivityTick === 'function') partnerActivityTick();
   // 信件状态推进：送达 / 到点回信
@@ -123,14 +125,17 @@ function openChat(contactId) {
   if (isGroupContact(contact)) {
     DOMElements.chatHeadStatus.textContent = groupMemberNamesText(contact);
   } else {
-    DOMElements.chatHeadStatus.textContent = (typeof statusTextFor === 'function')
-      ? statusTextFor(contactId) : '';
+    var dkSub = (typeof darkroomSubtitleFor === 'function') ? darkroomSubtitleFor(contact) : '';
+    DOMElements.chatHeadStatus.textContent = dkSub || ((typeof statusTextFor === 'function')
+      ? statusTextFor(contactId) : '');
   }
   showView('chat');
   // 群聊禁言提示条（全员禁言 / 个别成员禁言）与到期自动恢复定时器
   if (typeof syncGroupMuteUi === 'function') {
     syncGroupMuteUi(isGroupContact(contact) ? contact : null);
   }
+  // 小黑屋提示条 / 倒计时 / 副标题
+  if (typeof darkroomSyncUi === 'function') darkroomSyncUi();
   // 每位梦角的气泡样式各自独立，切到谁就套谁的
   if (typeof applyChatBackground === 'function') applyChatBackground(contactId);
   if (typeof applyBubbleCss === 'function') applyBubbleCss(contactId);

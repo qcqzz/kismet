@@ -552,6 +552,7 @@ function buildNativeAlarmItems() {
     // 只排有可发字卡的单聊，和前台 runAutoSend 的候选一致；
     // 否则抽到空池梦角时后台走兜底文案、前台却跳过，表现不一致。
     var chatCandidates = singles.filter(function (c) {
+      if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return false;
       try { return (poolFor(c.id) || []).length > 0; } catch (e) { return false; }
     });
     var chatSingles = _naShuffle(chatCandidates).slice(0, NATIVE_ALARM_SLOTS);  // 打散后取前 N 位
@@ -596,6 +597,8 @@ function buildNativeAlarmItems() {
   try {
     if (typeof listPendingReplies === 'function' && _nbKindOn('letter')) {
       listPendingReplies().forEach(function (r) {
+        // 小黑屋反省期间不发回信通知（到点回信会等放出来后补上）
+        if (typeof darkroomBlocks === 'function' && darkroomBlocks(r.cid)) return;
         // 字卡池为空时回信会被跳过，别弹一条"回信了"却什么也没有
         try { if (!poolFor(r.cid) || !poolFor(r.cid).length) return; } catch (e) { return; }
         var it = _naOneShot('ltr:' + r.cid + ':' + r.id, r.cid, 'letter', r.at,
@@ -609,6 +612,8 @@ function buildNativeAlarmItems() {
   try {
     if (typeof _partnerActivities !== 'undefined' && typeof partnerActivities !== 'undefined') {
       singles.forEach(function (c) {
+        // 小黑屋反省期间不给这位梦角排任何后台主动活动
+        if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;
         var st = partnerActivities[c.id] || {};
         _partnerActivities.forEach(function (a) {
           if (!a || !a.key) return;
@@ -840,6 +845,22 @@ function notifyDrainNativeAlarms() {
         if (!it.cid) return;
         var c = _nbContact(it.cid);
         if (!c) return;
+
+        // ---------- 小黑屋：反省期间到点的后台事件只推进活动排期，不补任何内容 ----------
+        var _drKind = (kind === 'invite' || kind === 'letter' || kind === 'call' || kind === 'redpacket'
+          || kind === 'reverse-questionnaire' || kind === 'pinyin-typing' || kind === 'english-typing'
+          || kind === 'companion' || kind === 'chat');
+        if (_drKind && typeof darkroomBlocks === 'function' && darkroomBlocks(it.cid)) {
+          if (kind === 'call') _naAdvanceActivity(it.cid, 'incoming-call', at);
+          else if (kind === 'redpacket') _naAdvanceActivity(it.cid, 'redpacket', at);
+          else if (kind === 'reverse-questionnaire') _naAdvanceActivity(it.cid, 'reverse-questionnaire', at);
+          else if (kind === 'pinyin-typing') _naAdvanceActivity(it.cid, 'pinyin-typing', at);
+          else if (kind === 'english-typing') _naAdvanceActivity(it.cid, 'english-typing', at);
+          else if (kind === 'invite') _naAdvanceActivity(it.cid, 'invite-' + (payload.inviteKind || 'cinema'), at);
+          else if (kind === 'letter' && payload.activity) _naAdvanceActivity(it.cid, 'write-letter', at);
+          else if (kind === 'companion') _naAdvanceActivity(it.cid, 'companion-invite', at);
+          return;
+        }
 
         // ---------- 非聊天事件：通知已经在后台弹过，这里只补状态 ----------
         if (kind !== 'chat') {

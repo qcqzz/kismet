@@ -192,6 +192,7 @@ function _scheduleQuestionAnswer(data) {
   var delay = amin + Math.random() * (amax - amin);
   setTimeout(function () {
     if (!contactAlive(chatId)) return;   // 梦角 / 群聊已删
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) return;  // 小黑屋反省中不回答
     var targetContact = contacts.find(function (x) { return x.id === chatId; }) || null;
     if (senderId) {
       // 群聊成员作答：期间被移出群聊或被禁言（含全员禁言）就不再作答

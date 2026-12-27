@@ -535,6 +535,7 @@ function rqPostPartnerQuestionnaire(contactId, draft, timestamp, addOpts) {
 // 后台通知补投递：原生通知已经弹过「发来反向问卷」，回到前台补一条卡片消息
 function receivePartnerReverseQuestionnaire(contactId, at) {
   if (!contactId || !contactAlive(contactId)) return null;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(contactId)) return null;  // 小黑屋反省中
   var c = contacts.find(function (x) { return x.id === contactId; });
   if (!c || isGroupContact(c)) return null;
   var atMs = Number(at) || Date.now();
@@ -1197,10 +1198,12 @@ registerPartnerActivity({
   enabled: function () { return settings.reverseQuestionnaireEnabled !== false; },
   run: function (c) {
     if (!c || isGroupContact(c)) return;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;  // 小黑屋反省中
     var draft = rqBuildPartnerDraft(c.id);
     if (!draft || !draft.questions.length) return;
     setTimeout(function () {
       if (!contactAlive(c.id)) return;
+      if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;
       if (settings.reverseQuestionnaireEnabled === false) return;
       var msg = rqPostPartnerQuestionnaire(c.id, draft);
       if (msg) playSound('partner_message');

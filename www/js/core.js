@@ -202,6 +202,8 @@ function partnerActivityTick() {
   var fired = [];
   contacts.forEach(function (c) {
     if (isGroupContact(c)) return;                 // 群聊没有"梦角自发"行为
+    // 小黑屋反省期间暂停该梦角的一切主动行为；放出来时再统一重排
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;
     var st = partnerActivityState(c.id);
     _partnerActivities.forEach(function (a) {
       if (a.enabled && !a.enabled(c)) return;
@@ -1452,6 +1454,8 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   if (!chatId || !contactAlive(chatId)) { drainReplyQueue(); return; }
   var contact = contacts.find(function (c) { return c.id === chatId; }) || null;
   if (!contact) { drainReplyQueue(); return; }
+  // 小黑屋反省期间不回复（用户消息照常显示，放出来后再继续）
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) { drainReplyQueue(); return; }
   var group = isGroupContact(contact) ? contact : null;
   if (group) _pruneGroupMutes(group, true);
   var memberIds = group ? getGroupMemberIds(group) : [];
@@ -1531,6 +1535,11 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
 
       var shownTyping = false;
       setTimeout(function () {
+        // 排队期间被关进小黑屋：这条回复直接作废，不显示正在输入也不投递
+        if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) {
+          if (index === replyCount - 1) drainReplyQueue();
+          return;
+        }
         // 微信式正在输入：每次回复前显示（群聊显示该成员头像）
         // 已经切到别的会话就不要在新会话里显示"正在输入"
         if (index === 0 && chatId === activeContactId) {
@@ -1539,6 +1548,10 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
         }
         setTimeout(function () {
           if (shownTyping && chatId === activeContactId) hideTyping();
+          if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) {
+            if (index === replyCount - 1) drainReplyQueue();
+            return;
+          }
           // 群聊成员互相引用：回复时可以引用最近一条别人的消息；
           // 被 @ / 被引用时，第一条回复优先引用触发它的那条消息。
           // 单聊：用户引用梦角消息时第一条回复引用用户这条消息，普通发言 30% 引用最近用户消息。
@@ -1619,6 +1632,7 @@ function deliverPartnerMsg(text, senderId, opts) {
   opts = opts || {};
   var cid = opts.contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return;
   if (_groupSenderBlocked(cid, senderId)) return;
   var msg = {
     id: newId(),
@@ -1645,6 +1659,7 @@ function deliverPartnerVoice(vItem, senderId, contactId, replyTo) {
   if (!vItem) return;
   var cid = contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return;
   if (_groupSenderBlocked(cid, senderId)) return;
   var msg = {
     id: newId(),
@@ -1674,6 +1689,7 @@ function deliverPartnerSticker(sticker, senderId, contactId) {
   if (!sticker) return;
   var cid = contactId || activeContactId;
   if (!cid || !contactAlive(cid)) return;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return;
   if (_groupSenderBlocked(cid, senderId)) return;
   var msg = {
     id: newId(),
@@ -1841,6 +1857,7 @@ function _rpRandomAmount() {
 // 这里不复用活动 run()（它还会检查今日上限并延迟 900ms），直接按当时的时间补上。
 function receivePartnerRedPacket(contactId, at) {
   if (!contactId || !contactAlive(contactId)) return null;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(contactId)) return null;
   var atMs = Number(at) || Date.now();
   // 去重：JS 定时器和原生补投递可能几乎同时到，同一位梦角 5 分钟内只落一个红包。
   var list = messagesByContact[contactId] || [];
@@ -1868,11 +1885,13 @@ registerPartnerActivity({
   chance: function () { return 8; },
   enabled: function () { return settings.redPacketEnabled; },
   run: function (c) {
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;
     if (_rpCountToday(c.id) >= RP_LIMIT_PER_DAY) return;    // 该梦角今日已满
     _rpBumpToday(c.id);
     var amt = _rpRandomAmount();
     setTimeout(function () {
       if (!contactAlive(c.id)) return;                      // 排队期间梦角被删
+      if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;  // 排队期间被关进小黑屋
       addMessage({
         id: newId(), contactId: c.id, sender: 'partner', senderId: null,
         text: '恭喜发财，大吉大利', image: null, voice: null,
@@ -1888,6 +1907,7 @@ registerPartnerActivity({
 function triggerPartnerPoke(pokeContactId, chatIdOverride) {
   var chatId = chatIdOverride || activeContactId;
   if (!chatId) return;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) return;
   var contact = contacts.find(function (c) { return c.id === chatId; }) || getActiveContact();
   if (!contact) return;
   var group = isGroupContact(contact) ? contact : null;
@@ -1926,6 +1946,7 @@ function triggerPartnerPoke(pokeContactId, chatIdOverride) {
 
 function triggerPartnerRecall(chatIdOverride) {
   var chatId = chatIdOverride || activeContactId;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) return;
   var list = (messagesByContact[chatId] || []);
   var contact = contacts.find(function (c) { return c.id === chatId; }) || null;
   var group = isGroupContact(contact) ? contact : null;
@@ -2011,6 +2032,12 @@ function statusTextFor(contactId) {
 function _setStatusDom(text) {
   var el = DOMElements.chatHeadStatus;
   if (!el) return;
+  // 小黑屋反省期间标题栏副标题固定显示「小黑屋里反省中…」，盖过状态卡刷新
+  var ac = getActiveContact();
+  if (ac && typeof darkroomSubtitleFor === 'function') {
+    var dk = darkroomSubtitleFor(ac);
+    if (dk) text = dk;
+  }
   if (_typingSavedStatus !== null) _typingSavedStatus = text;
   else el.textContent = text;
 }
@@ -2059,6 +2086,7 @@ var _typingSavedStatus = null;   // 显示期间的副标题原文（null=未显
 var _typingSavedName = null;     // 显示期间的标题原文
 function showTyping(memberContact) {
   if (!settings.typingIndicatorEnabled) return;
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(activeContactId)) return;   // 小黑屋反省中不显示正在输入
   if (_typingSavedStatus !== null) return;   // 已在显示中
   var nameEl = DOMElements.chatHeadName;
   var el = DOMElements.chatHeadStatus;
@@ -2147,6 +2175,23 @@ function _onAutoSendTimer() {
   // 浏览器偶尔会提前几毫秒触发定时器：等到真正到点再发
   if (now + 250 < due) {
     _armAutoSendTimer();
+    return;
+  }
+
+  // 小黑屋：还有可发字卡的梦角、但全都正在反省时暂停主动发送——不推进截止时间，
+  // 释放时由 darkroom 调 startAutoSend() 立刻接上；这里只挂一个 60 秒兜底重试。
+  var anyPool = false, anyEligible = false;
+  contacts.forEach(function (c) {
+    if (!c || isGroupContact(c)) return;
+    var hasPool = false;
+    try { hasPool = (poolFor(c.id) || []).length > 0; } catch (e) {}
+    if (!hasPool) return;
+    anyPool = true;
+    if (!(typeof darkroomBlocks === 'function' && darkroomBlocks(c.id))) anyEligible = true;
+  });
+  if (anyPool && !anyEligible) {
+    if (_autoSendTimer) { clearTimeout(_autoSendTimer); _autoSendTimer = null; }
+    _autoSendTimer = setTimeout(_onAutoSendTimer, 60000);
     return;
   }
 
@@ -2256,6 +2301,7 @@ function runAutoSend() {
   // 抽到空池梦角就整轮直接跳过，表现为开启主动发送却有时不触发。
   var singles = contacts.filter(function (c) {
     if (!c || isGroupContact(c)) return false;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return false;
     try { return (poolFor(c.id) || []).length > 0; } catch (e) { return false; }
   });
   if (!singles.length) return false;

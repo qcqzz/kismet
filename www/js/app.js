@@ -116,6 +116,7 @@
     initHome();
     initContacts();
     initContactInfo();
+    if (typeof initDarkroom === 'function') initDarkroom();
     initStickers();
     initMoments();
     initTransfer();
@@ -367,6 +368,8 @@
         if (typeof refreshNotifyPermissionUi === 'function') refreshNotifyPermissionUi();
       } catch (e) {}
       try { notifyDrainNativeAlarms(); } catch (e) {}
+      // 回前台先结算小黑屋（可能后台期间已经到点，自动补上释放提示）
+      try { if (typeof darkroomTick === 'function') darkroomTick(); } catch (e) {}
       // 回前台按持久化截止时间重新对齐主动发送（到点就立刻补发，没到点不会重置倒计时）
       try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
       try { notifySyncNativeAlarms(); } catch (e) {}
