@@ -70,8 +70,8 @@ function initHome() {
 }
 
 // ---------- 渲染 ----------
-// 主页骨架只建一次：横向两页 + 底部圆点。之后 renderHome 只重填两页内容，
-// 这样每 10 秒的重要日轮换不会把用户翻到的第二页弹回第一页。
+// 主页骨架只建一次：横向三页 + 底部圆点。之后 renderHome 只重填三页内容，
+// 这样每 10 秒的重要日轮换不会把用户翻到的后两页弹回第一页。
 function _ensureHomePager() {
   var box = document.getElementById('home-scroll');
   if (!box) return null;
@@ -86,10 +86,14 @@ function _ensureHomePager() {
       '<section class="home-page" data-page="1">' +
         '<div class="home-fit home-fit-apps" id="home-fit-1"></div>' +
       '</section>' +
+      '<section class="home-page" data-page="2">' +
+        '<div class="home-fit home-fit-blank" id="home-fit-2"></div>' +
+      '</section>' +
     '</div>' +
     '<div class="home-dots" id="home-dots">' +
       '<button class="home-dot on" type="button" aria-label="第一页"></button>' +
       '<button class="home-dot" type="button" aria-label="第二页"></button>' +
+      '<button class="home-dot" type="button" aria-label="第三页"></button>' +
     '</div>';
 
   var pg = document.getElementById('home-pager');
@@ -110,8 +114,10 @@ function goHomePage(i, smooth) {
   var pager = document.getElementById('home-pager');
   if (!pager) return;
   var w = pager.clientWidth || 1;
-  var left = Math.max(0, Math.min(1, i)) * w;
-  _homePage = Math.max(0, Math.min(1, i));
+  var pages = pager.querySelectorAll('.home-page').length || 1;
+  var idx = Math.max(0, Math.min(pages - 1, Number(i) || 0));
+  var left = idx * w;
+  _homePage = idx;
   if (smooth && pager.scrollTo) pager.scrollTo({ left: left, behavior: 'smooth' });
   else pager.scrollLeft = left;
   _syncHomeDots();
@@ -121,11 +127,12 @@ function _syncHomeDots() {
   var pager = document.getElementById('home-pager');
   if (!pager) return;
   var w = pager.clientWidth || 1;
+  var pages = pager.querySelectorAll('.home-page').length || 1;
 
   // 宽度变了说明正在转屏 / 改窗口：此时的 scroll 事件是浏览器在重新吸附，
-  // 不能拿来改页号，否则第二页会被自己的 0 位置冲掉。
+  // 不能拿来改页号，否则后面的页会被自己的 0 位置冲掉。
   if (!_homePagerW || Math.abs(w - _homePagerW) < 1) {
-    _homePage = Math.max(0, Math.min(1, Math.round(pager.scrollLeft / w)));
+    _homePage = Math.max(0, Math.min(pages - 1, Math.round(pager.scrollLeft / w)));
   }
   var idx = _homePage;
 
@@ -262,6 +269,18 @@ function p2AppHtml(app, name, svg) {
   '</button>';
 }
 
+// 第三页：先留白占位，之后再填内容
+function renderHomePage3() {
+  var fit = document.getElementById('home-fit-2');
+  if (!fit) return;
+  fit.innerHTML =
+    '<div class="home-empty">' +
+      '<div class="home-empty-ico"><i class="fas fa-star"></i></div>' +
+      '<div class="home-empty-t">第三页</div>' +
+      '<div class="home-empty-s">内容稍后再填</div>' +
+    '</div>';
+}
+
 function renderHome() {
   var box = document.getElementById('home-scroll');
   if (!box) return;
@@ -285,6 +304,7 @@ function renderHome() {
     '</div>';
 
   renderHomePage2();
+  renderHomePage3();
 
   refreshLinkStatus(false);
   startLinkStatusTimer();
@@ -296,19 +316,24 @@ function renderHome() {
 // 主页要「一屏放下、永不滚动」：内容自然高度超过可用高度时整体等比缩小。
 // 宽度同步放大到 100%/scale，缩放后仍然铺满屏幕，两侧不留缝。
 // 屏幕够高（内容反而填不满）时不放大，交给 .home-box 吸收富余。
-// 两页各算各的，互不影响。
+// 三页各算各的，互不影响。
 function fitHomeToScreen() {
   var sc = document.getElementById('home-scroll');
   if (!sc) return;
   // 屏幕尺寸变化时 scroll-snap 会先把 scrollLeft 吸回最近的整页；用自己记的
-  // 页号还原，免得转屏 / 改窗口大小后从第二页弹回第一页。
+  // 页号还原，免得转屏 / 改窗口大小后从后面的页弹回第一页。
   var keep = _homePage;
 
   var fits = sc.querySelectorAll('.home-fit');
   for (var f = 0; f < fits.length; f++) _fitHomeOne(fits[f]);
 
   var pager = document.getElementById('home-pager');
-  if (pager) _homePagerW = pager.clientWidth || 0;
+  if (pager) {
+    _homePagerW = pager.clientWidth || 0;
+    var pages = pager.querySelectorAll('.home-page').length || 1;
+    keep = Math.max(0, Math.min(pages - 1, keep));
+    _homePage = keep;
+  }
 
   if (keep > 0 && pager) {
     var restore = function () {
