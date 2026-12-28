@@ -32,7 +32,7 @@ var REVERSE_DARKROOM_CONFINE_LINES = [
 ];
 var REVERSE_DARKROOM_KNOCK_REPLIES = {
   cold: [
-    '你来了呀……那先好好哄哄我。',
+    '你来了……那先好好哄哄我。',
     '才敲这几下呀，再多哄哄我好不好？',
     '光敲门可不够，说点好听的给我听听。'
   ],
