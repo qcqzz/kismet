@@ -207,7 +207,12 @@ function partnerActivityTick() {
     var st = partnerActivityState(c.id);
     _partnerActivities.forEach(function (a) {
       if (a.enabled && !a.enabled(c)) return;
-      if (!st[a.key]) { st[a.key] = a.nextAt(); saveData(); return; }
+      if (!st[a.key]) {
+        // 活动可提供 firstAt：首次（或新装该版本后第一次）用更近的排期，之后再按 nextAt 正常间隔
+        st[a.key] = (typeof a.firstAt === 'function') ? a.firstAt() : a.nextAt();
+        saveData();
+        return;
+      }
       if (now < st[a.key]) return;
       if (Math.random() * 100 < a.chance(c)) {
         try { a.run(c); fired.push(c.name + ':' + a.key); } catch (e) { console.warn('[activity]', a.key, e); }

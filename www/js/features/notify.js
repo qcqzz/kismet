@@ -739,7 +739,27 @@ function buildNativeAlarmItems() {
   } catch (e) {}
 
   extras.sort(function (a, b) { return a.atMs - b.atMs; });
-  for (var x = 0; x < extras.length && x < 48; x++) items.push(extras[x]);
+  // 先保证「每位梦角 × 每种活动/提醒」最近的一条都能排进去，再按时间补齐后续
+  // lookahead。否则梦角多时，到点较晚的活动（如反向问卷）会被更早的红包/来电
+  // /问候挤出上限，后台永远等不到它的通知。
+  var EXTRA_CAP = 120;
+  var extrasPicked = [];
+  var extrasRest = [];
+  var extraGroups = {};
+  extras.forEach(function (it) {
+    var k = String(it.key || '');
+    // 活动 key 形如 act:<活动名>:<梦角id>[:<lookahead 序号>]，同一组只先保最近一条
+    var m = /^act:([^:]+):([^:]+)/.exec(k);
+    var grp = m ? ('act:' + m[1] + ':' + m[2]) : k;
+    if (!extraGroups[grp]) { extraGroups[grp] = 1; extrasPicked.push(it); }
+    else extrasRest.push(it);
+  });
+  extrasPicked = extrasPicked.slice(0, EXTRA_CAP);
+  for (var x = 0; x < extrasRest.length && extrasPicked.length < EXTRA_CAP; x++) {
+    extrasPicked.push(extrasRest[x]);
+  }
+  extrasPicked.sort(function (a, b) { return a.atMs - b.atMs; });
+  for (var y = 0; y < extrasPicked.length; y++) items.push(extrasPicked[y]);
 
   return items;
 }

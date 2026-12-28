@@ -1190,11 +1190,14 @@ function initReverseQuestionnaire() {
 window.initReverseQuestionnaire = initReverseQuestionnaire;
 
 // ---------- 梦角主动发起：登记为每位梦角各自独立的活动 ----------
-// 约 45~120 分钟检查一次 → 30% 概率触发；只对单聊生效（partnerActivityTick 已跳过群聊）。
+// 约 30~75 分钟检查一次 → 40% 概率触发；首次约 8~20 分钟后先检查一次。
+// 只对单聊生效（partnerActivityTick 已跳过群聊）。
+// 之前 45~120 分钟 × 30% 的期望等待接近 5 小时，真机上很容易以为从来不会发。
 registerPartnerActivity({
   key: 'reverse-questionnaire',
-  nextAt: function () { return Date.now() + (45 + Math.random() * 75) * 60000; },
-  chance: function () { return 30; },
+  firstAt: function () { return Date.now() + (8 + Math.random() * 12) * 60000; },
+  nextAt: function () { return Date.now() + (30 + Math.random() * 45) * 60000; },
+  chance: function () { return 40; },
   enabled: function () { return settings.reverseQuestionnaireEnabled !== false; },
   run: function (c) {
     if (!c || isGroupContact(c)) return;
