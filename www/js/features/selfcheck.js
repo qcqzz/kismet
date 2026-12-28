@@ -1064,6 +1064,13 @@ function _scSandbox(fn, opts) {
         else delete navigator.vibrate;
       } catch (e) {}
     }
+    // 小黑屋流程检查可能弹出过小黑屋弹层 / 梦角弹窗 / 门缝纸条，结束时一律清掉
+    try { if (typeof _closeDarkroomSheet === 'function') _closeDarkroomSheet(); } catch (e) {}
+    try { if (typeof darkroomClosePopup === 'function') darkroomClosePopup(); } catch (e) {}
+    try {
+      var drNote = document.getElementById('darkroom-door-note');
+      if (drNote && drNote.parentNode) drNote.parentNode.removeChild(drNote);
+    } catch (e) {}
     try { if (typeof darkroomSyncUi === 'function') darkroomSyncUi(); } catch (e) {}
     try { if (typeof updateSendBtnState === 'function') updateSendBtnState(); } catch (e) {}
     if (!hadSuspended) {
@@ -1367,10 +1374,18 @@ function _scCheckActionSheet() {
 }
 
 function _scCheckDarkroomFlow() {
-  var need = ['darkroomBlocks', 'darkroomConfine', 'darkroomRelease', 'darkroomSubtitleFor', 'darkroomRemaining'];
+  var need = ['darkroomBlocks', 'darkroomConfine', 'darkroomRelease', 'darkroomSubtitleFor',
+    'darkroomRemaining', 'darkroomOpenSheet', 'darkroomClosePopup'];
   if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
     return { status: 'fail', detail: '小黑屋模块未加载' };
   }
+  if (!document.querySelector('#more-panel .more-item[data-more="darkroom"]')) {
+    return { status: 'fail', detail: '加号面板里没有小黑屋入口' };
+  }
+  if (document.querySelector('#chat-darkroom-banner [data-darkroom-act="knock"]')) {
+    return { status: 'fail', detail: '聊天页横幅仍保留用户可点的敲敲门按钮' };
+  }
+  var emojiRe = /[\uD800-\uDFFF\u2600-\u27BF\uFE0F]/;
   return _scSandbox(function () {
     var now = Date.now();
     var cA = { id: '__sc_c_dark_a', name: '自检小黑屋A', type: 'dream', unread: 0, lastTime: now };
@@ -1378,13 +1393,52 @@ function _scCheckDarkroomFlow() {
     contacts = [cA, cB];
     messagesByContact[cA.id] = [];
     messagesByContact[cB.id] = [];
-    activeContactId = cB.id;
+    activeContactId = cA.id;
     contactReplyPools[cA.id] = ['测试'];
     contactReplyPools[cB.id] = ['测试'];
     partnerActivities[cA.id] = { 'reverse-questionnaire': now - 5000, 'redpacket': now - 5000 };
     partnerActivities[cB.id] = { 'reverse-questionnaire': now + 3600000 };
-    cA.darkroom = { startedAt: now, until: now + 5 * 60000, minutes: 5 };
+    Math.random = function () { return 0; };
 
+    // 0) 加号入口弹层：自定义时长 1~180 分钟；超出范围提示且不关入
+    darkroomOpenSheet(cB.id);
+    var sheet = document.getElementById('darkroom-sheet-mask');
+    var customInput = document.getElementById('darkroom-custom-min');
+    if (!sheet || !customInput || customInput.getAttribute('max') !== String(DARKROOM_MAX_MINUTES)) {
+      throw new Error('小黑屋弹层缺少 1~180 分钟自定义时长输入');
+    }
+    customInput.value = '181';
+    sheet.querySelector('[data-darkroom-act="confine"]').click();
+    if (cB.darkroom) throw new Error('自定义时长超过 180 分钟仍能关入');
+    if (!document.getElementById('darkroom-sheet-mask') || !document.getElementById('darkroom-custom-err').textContent) {
+      throw new Error('自定义时长越界时没有留在弹层提示错误');
+    }
+    if (darkroomConfine(cB.id, 181) !== false || darkroomConfine(cB.id, 0) !== false || darkroomConfine(cB.id, 2.5) !== false) {
+      throw new Error('非法时长没有被拒绝');
+    }
+    sheet.querySelector('[data-darkroom-act="cancel"]').click();
+    if (document.getElementById('darkroom-sheet-mask')) throw new Error('取消后关小黑屋弹层没有关闭');
+
+    // 1) 关入：5 分钟预设；系统消息不带表情；下一次敲门在 1~5 分钟后
+    if (!darkroomConfine(cA.id, 5)) throw new Error('关小黑屋失败');
+    var st = cA.darkroom;
+    if (!st || st.until - st.startedAt !== 5 * 60000 || !darkroomBlocks(cA.id)) {
+      throw new Error('关小黑屋时长或状态不正确');
+    }
+    if (!(st.nextKnockAt >= st.startedAt + 60000 && st.nextKnockAt <= st.startedAt + 5 * 60000)) {
+      throw new Error('首次敲门时间不在 1~5 分钟范围内');
+    }
+    var sysMsgs = messagesByContact[cA.id].filter(function (m) { return m.sender === 'system'; });
+    if (!sysMsgs.length || sysMsgs[sysMsgs.length - 1].text !== 'TA 被关进了小黑屋，反省 5 分钟') {
+      throw new Error('关小黑屋系统消息文案不正确');
+    }
+    if (emojiRe.test(sysMsgs[sysMsgs.length - 1].text)) {
+      throw new Error('关小黑屋系统消息带了表情');
+    }
+    if (darkroomConfine(cA.id, 15) !== false) throw new Error('小黑屋期间被重复关入');
+    if (cA.darkroom.until - cA.darkroom.startedAt !== 5 * 60000) {
+      throw new Error('重复关入改写了剩余时长');
+    }
     if (!darkroomBlocks(cA.id) || darkroomBlocks(cB.id)) throw new Error('小黑屋状态判定不正确');
     if (darkroomRemaining(cA) <= 0 || darkroomRemaining(cA) > 5 * 60000) {
       throw new Error('小黑屋剩余时间异常');
@@ -1393,15 +1447,15 @@ function _scCheckDarkroomFlow() {
       throw new Error('小黑屋副标题未生效');
     }
     deliverPartnerMsg('应被拦截', null, { contactId: cA.id });
-    if ((messagesByContact[cA.id] || []).length !== 0) {
+    if ((messagesByContact[cA.id] || []).some(function (m) { return m.sender === 'partner'; })) {
       throw new Error('小黑屋期间仍能收到梦角消息');
     }
     deliverPartnerMsg('应正常送达', null, { contactId: cB.id });
     if ((messagesByContact[cB.id] || []).length !== 1) {
       throw new Error('未关小黑屋的梦角消息被误拦截');
     }
-
-    Math.random = function () { return 0; };
+    // 关入时已结算过到期活动；这里再置一次过期时间，验证反省期间 tick 不会推进排期
+    partnerActivities[cA.id] = { 'reverse-questionnaire': now - 5000, 'redpacket': now - 5000 };
     var fired = partnerActivityTick();
     if ((fired || []).some(function (x) { return String(x).indexOf(cA.name) === 0; })) {
       throw new Error('小黑屋期间仍触发了主动活动');
@@ -1413,37 +1467,71 @@ function _scCheckDarkroomFlow() {
       throw new Error('小黑屋期间仍生成了反向问卷');
     }
 
-    if (!darkroomRelease(cA.id)) throw new Error('手动放出小黑屋失败');
-    if (cA.darkroom || darkroomBlocks(cA.id)) throw new Error('放出后小黑屋状态没有清除');
+    // 2) 梦角随机敲门：门缝纸条 + 求和好弹窗，文案来自配置列表
+    cA.darkroom.nextKnockAt = Date.now() - 1;
+    darkroomTick();
+    var popup = document.getElementById('darkroom-popup-mask');
+    if (!popup) throw new Error('到点敲门时没有弹出求和好弹窗');
+    var pleaText = popup.querySelector('.darkroom-popup-text').textContent;
+    if (DARKROOM_PLEA_LINES.indexOf(pleaText) === -1) throw new Error('求和好弹窗文案不在文案列表中');
+    if (!document.getElementById('darkroom-door-note')) throw new Error('敲门时没有出现门缝纸条');
+    var popupBtns = popup.querySelectorAll('.darkroom-btn');
+    if (popupBtns.length !== 2 || popupBtns[0].textContent.indexOf('放出来') === -1) {
+      throw new Error('求和好弹窗按钮不正确');
+    }
+    if (!(cA.darkroom.nextKnockAt > Date.now() + 59000 && cA.darkroom.nextKnockAt <= Date.now() + 5 * 60000)) {
+      throw new Error('下一次敲门没有重新排到 1~5 分钟后');
+    }
+    popupBtns[1].click();
+    if (document.getElementById('darkroom-popup-mask') || !darkroomBlocks(cA.id)) {
+      throw new Error('选择再反省一会儿后状态不正确');
+    }
+
+    // 3) 再次敲门后心软放出：用弹窗回应，不向聊天投递普通消息
+    cA.darkroom.nextKnockAt = Date.now() - 1;
+    darkroomTick();
+    popup = document.getElementById('darkroom-popup-mask');
+    if (!popup) throw new Error('第二次敲门没有弹出求和好弹窗');
+    popup.querySelector('.darkroom-btn').click();
+    if (cA.darkroom || darkroomBlocks(cA.id)) throw new Error('求和好弹窗选择原谅后没有放出');
+    var releasePopup = document.getElementById('darkroom-popup-mask');
+    if (!releasePopup) throw new Error('放出后没有弹出回应弹窗');
+    var relText = releasePopup.querySelector('.darkroom-popup-text').textContent;
+    if (DARKROOM_RELEASE_MANUAL.indexOf(relText) === -1) throw new Error('手动放出弹窗文案不正确');
+    if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner'; })) {
+      throw new Error('放出后仍向聊天里投递了普通消息');
+    }
     if (!(partnerActivities[cA.id]['reverse-questionnaire'] > Date.now())) {
       throw new Error('放出后过期活动没有重新排期');
     }
-    if (!(messagesByContact[cA.id] || []).some(function (m) { return m.sender === 'system'; })) {
-      throw new Error('放出小黑屋没有系统提示');
+    sysMsgs = messagesByContact[cA.id].filter(function (m) { return m.sender === 'system'; });
+    if (sysMsgs[sysMsgs.length - 1].text !== '小黑屋的门打开了，TA 探出了头') {
+      throw new Error('放出小黑屋系统消息文案不正确');
     }
+    if (emojiRe.test(sysMsgs[sysMsgs.length - 1].text)) {
+      throw new Error('放出小黑屋系统消息带了表情');
+    }
+    releasePopup.querySelector('.darkroom-btn').click();
+    if (document.getElementById('darkroom-popup-mask')) throw new Error('放出回应弹窗无法关闭');
 
-    return new Promise(function (resolve) {
-      setTimeout(function () {
-        try {
-          var list = messagesByContact[cA.id] || [];
-          if (!list.some(function (m) { return m.sender === 'partner' && m.type === 'normal'; })) {
-            throw new Error('放出后没有收到 TA 的回应');
-          }
-          if (!darkroomConfine(cA.id, 5)) throw new Error('关小黑屋失败');
-          var st = cA.darkroom;
-          if (!st || st.until - st.startedAt !== 5 * 60000 || !darkroomBlocks(cA.id)) {
-            throw new Error('关小黑屋时长或状态不正确');
-          }
-          if (darkroomConfine(cA.id, 15) !== false) throw new Error('小黑屋期间被重复关入');
-          if (cA.darkroom.until - cA.darkroom.startedAt !== 5 * 60000) {
-            throw new Error('重复关入改写了剩余时长');
-          }
-          resolve({ status: 'pass', detail: '反省期间消息 / 活动拦截、放出回应与活动重排、再次关入均正常' });
-        } catch (e) {
-          resolve(_scFlowFail(e));
-        }
-      }, 1150);
-    });
+    // 4) 自定义 180 分钟 + 到点自动放出：弹窗回应，同样不发普通消息
+    if (!darkroomConfine(cA.id, 180)) throw new Error('自定义 180 分钟关入失败');
+    if (cA.darkroom.until - cA.darkroom.startedAt !== 180 * 60000) {
+      throw new Error('自定义 180 分钟时长不正确');
+    }
+    cA.darkroom.until = Date.now() - 1;
+    darkroomTick();
+    if (cA.darkroom || darkroomBlocks(cA.id)) throw new Error('到点没有自动放出');
+    var autoPopup = document.getElementById('darkroom-popup-mask');
+    if (!autoPopup) throw new Error('自动放出后没有弹出回应弹窗');
+    var autoText = autoPopup.querySelector('.darkroom-popup-text').textContent;
+    if (DARKROOM_RELEASE_AUTO.indexOf(autoText) === -1) throw new Error('自动放出弹窗文案不正确');
+    if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner'; })) {
+      throw new Error('自动放出后仍向聊天里投递了普通消息');
+    }
+    autoPopup.querySelector('.darkroom-btn').click();
+    if (document.getElementById('darkroom-popup-mask')) throw new Error('自动放出弹窗无法关闭');
+    return { status: 'pass', detail: '加号入口、1~180 分钟自定义、无表情系统提示、随机敲门求和好弹窗、放出弹窗不发消息均正常' };
   }).then(null, _scFlowFail);
 }
 

@@ -3981,3 +3981,58 @@ html[data-theme="dark"] #rq-modal {
   color: var(--secondary-bg);
   font-weight: 600;
 }
+.darkroom-custom-row {
+  display: flex; align-items: center; gap: 8px;
+  margin: -4px 0 12px;
+  padding: 0 2px;
+}
+.darkroom-custom-label {
+  flex: 1 1 auto;
+  font-size: 12px;
+  color: var(--ink-2, var(--text-secondary));
+}
+.darkroom-custom-unit {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ink-2, var(--text-secondary));
+}
+.darkroom-custom-input {
+  width: 76px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--secondary-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 14px;
+  text-align: center;
+  -moz-appearance: textfield;
+}
+.darkroom-custom-input:focus {
+  outline: none;
+  border-color: var(--accent-color);
+}
+.darkroom-custom-input::-webkit-outer-spin-button,
+.darkroom-custom-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.darkroom-sheet-err {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--badge);
+  text-align: center;
+  margin: -4px 0 10px;
+}
+.darkroom-sheet-err:empty { display: none; }
+.darkroom-popup-mask { z-index: 420; }
+.darkroom-popup { max-width: 320px; }
+.darkroom-popup-text {
+  font-size: 15px;
+  line-height: 1.65;
+  text-align: center;
+  color: var(--text-primary);
+  margin: 4px 0 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

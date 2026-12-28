@@ -46,6 +46,10 @@ function initInputBar() {
       if (window.CallFeature) window.CallFeature.start();
     } else if (act === 'continue') {
       triggerContinue();
+    } else if (act === 'darkroom') {
+      var drC = getActiveContact();
+      if (!drC || isGroupContact(drC)) { toast('小黑屋仅支持单聊梦角'); return; }
+      if (typeof darkroomOpenSheet === 'function') darkroomOpenSheet(drC.id);
     }
   });
 
