@@ -1144,10 +1144,72 @@ function buildMsgRow(msg) {
       '</div>' +
     '</div>';
 
-  // 点击气泡 → 操作菜单（红包点击拆开；问问你卡片进操作菜单便于删除）
+  // 长按气泡（文字 / 图片 / 表情 / 语音）→ 操作菜单；长按松手后补发的 click 要吞掉，
+  // 否则图片/表情会紧接着弹出看图、文字会重复打开菜单。
+  var _rowLongPressAt = 0;
+  var _consumeLongPress = function () {
+    if (_rowLongPressAt && Date.now() - _rowLongPressAt < 800) {
+      _rowLongPressAt = 0;
+      return true;
+    }
+    return false;
+  };
   var bubble = row.querySelector('.bubble');
   if (bubble) {
+    var _lpTimer = null, _lpX = 0, _lpY = 0, _lpId = null, _lpTouchAt = 0;
+    var _lpClear = function (e) {
+      if (e && e.pointerId !== undefined && _lpId !== null && e.pointerId !== _lpId) return;
+      if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; }
+      _lpId = null;
+    };
+    var _lpSkip = (msg.type === 'invite' || msg.type === 'reverse-questionnaire' ||
+      msg.type === 'reverse-result' || msg.type === 'question' || msg.type === 'redpacket');
+    var _lpOpen = function () {
+      if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; }
+      _lpId = null;
+      if (_lpSkip) return;
+      if (_rowLongPressAt && Date.now() - _rowLongPressAt < 350) return;
+      _rowLongPressAt = Date.now();
+      try { if (navigator.vibrate) navigator.vibrate(12); } catch (err) {}
+      openActionSheet(msg);
+    };
+    bubble.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') _lpTouchAt = Date.now();
+      if (_lpSkip) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('button, a, input, textarea, select')) return;
+      _lpClear();
+      _lpX = e.clientX; _lpY = e.clientY;
+      _lpId = e.pointerId;
+      _lpTimer = setTimeout(function () {
+        _lpTimer = null;
+        if (_lpId === null) return;
+        _lpOpen();
+      }, 550);
+    });
+    bubble.addEventListener('pointermove', function (e) {
+      if (!_lpTimer) return;
+      if (_lpId !== null && e.pointerId !== undefined && e.pointerId !== _lpId) return;
+      if (Math.abs(e.clientX - _lpX) > 10 || Math.abs(e.clientY - _lpY) > 10) _lpClear();
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) {
+      bubble.addEventListener(ev, _lpClear);
+    });
+    bubble.addEventListener('contextmenu', function (e) {
+      // 触屏长按时系统会先弹自己的选字 / 保存图片菜单（部分 WebView 还会先发 pointercancel
+      // 把上面的定时器取消掉）：这里拦下系统菜单，并当作长按直接打开我们的操作菜单。
+      if (_lpTouchAt && Date.now() - _lpTouchAt < 2500) {
+        e.preventDefault();
+        _lpOpen();
+        _lpTouchAt = 0;
+      }
+    });
+  }
+
+  // 点击气泡 → 操作菜单（红包点击拆开；问问你卡片进操作菜单便于删除）
+  if (bubble) {
     bubble.addEventListener('click', function (e) {
+      if (_consumeLongPress()) return;
       // 邀请卡 / 反向问卷卡片：按钮自己处理，点空白处不弹消息操作菜单
       if (msg.type === 'invite' || msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') return;
       if (msg.type === 'redpacket' && !msg.recalled) {
@@ -1164,6 +1226,8 @@ function buildMsgRow(msg) {
   var img = row.querySelector('.chat-img');
   if (img) {
     img.addEventListener('click', function (e) {
+      // 长按松手后的补发 click 也要拦住冒泡，否则会继续触发气泡的单击菜单
+      if (_consumeLongPress()) { e.stopPropagation(); return; }
       e.stopPropagation();
       openImageViewer(msg.image);
     });
@@ -1172,6 +1236,7 @@ function buildMsgRow(msg) {
   var vbar = row.querySelector('.voice-bar');
   if (vbar) {
     vbar.addEventListener('click', function (e) {
+      if (_consumeLongPress()) { e.stopPropagation(); return; }
       e.stopPropagation();
       playVoiceMsg(vbar);
     });

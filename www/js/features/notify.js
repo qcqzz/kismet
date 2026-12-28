@@ -743,7 +743,8 @@ function buildNativeAlarmItems() {
   // lookahead。否则梦角多时，到点较晚的活动（如反向问卷）会被更早的红包/来电
   // /问候挤出上限，后台永远等不到它的通知。
   var EXTRA_CAP = 120;
-  var extrasPicked = [];
+  var EXTRA_GROUP_HARD_CAP = 500;   // 每组保底优先：梦角再多也先保住每组最近一条
+  var extrasFirst = [];
   var extrasRest = [];
   var extraGroups = {};
   extras.forEach(function (it) {
@@ -751,15 +752,30 @@ function buildNativeAlarmItems() {
     // 活动 key 形如 act:<活动名>:<梦角id>[:<lookahead 序号>]，同一组只先保最近一条
     var m = /^act:([^:]+):([^:]+)/.exec(k);
     var grp = m ? ('act:' + m[1] + ':' + m[2]) : k;
-    if (!extraGroups[grp]) { extraGroups[grp] = 1; extrasPicked.push(it); }
+    if (!extraGroups[grp]) { extraGroups[grp] = 1; extrasFirst.push(it); }
     else extrasRest.push(it);
   });
-  extrasPicked = extrasPicked.slice(0, EXTRA_CAP);
-  for (var x = 0; x < extrasRest.length && extrasPicked.length < EXTRA_CAP; x++) {
+  if (extrasFirst.length > EXTRA_GROUP_HARD_CAP) extrasFirst = extrasFirst.slice(0, EXTRA_GROUP_HARD_CAP);
+  var extrasPicked = extrasFirst.slice();
+  var extraTarget = Math.max(EXTRA_CAP, extrasPicked.length);   // 组少时按原上限补 lookahead
+  for (var x = 0; x < extrasRest.length && extrasPicked.length < extraTarget; x++) {
     extrasPicked.push(extrasRest[x]);
   }
   extrasPicked.sort(function (a, b) { return a.atMs - b.atMs; });
   for (var y = 0; y < extrasPicked.length; y++) items.push(extrasPicked[y]);
+
+  // 同一梦角只让最后一条携带头像：原生 sync 按数组顺序提取头像存入 SharedPreferences
+  // （空头像会 remove、非空才 put，因此最后一条生效）。这样最终仍能取到头像，
+  // 同时避免几十条提醒反复塞同一份 Base64 头像把桥接数据撑大。
+  var avatarKeepIdx = {};
+  for (var ai = 0; ai < items.length; ai++) {
+    var acid = items[ai] && items[ai].cid;
+    if (acid) avatarKeepIdx[acid] = ai;
+  }
+  for (var aj = 0; aj < items.length; aj++) {
+    var aitem = items[aj];
+    if (aitem && aitem.cid && avatarKeepIdx[aitem.cid] !== aj) aitem.avatar = '';
+  }
 
   return items;
 }

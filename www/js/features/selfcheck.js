@@ -2,7 +2,9 @@
  * 设置 → 通用设置 → 运行自检
  * 只读检查：不弹系统权限、不改用户数据（只写一条临时探针，读完立即删除）。
  * 覆盖：脚本加载、DOM、localStorage / IndexedDB、存档格式、消息与会话、
- *       图片 / 语音引用、设置完整性、麦克风 / 通知 / 音频能力、未捕获异常。
+ *       图片 / 语音引用、设置完整性、麦克风 / 通知 / 音频能力、未捕获异常；
+ *       以及真实使用流程（消息收发与渲染、引用、时间戳、消息菜单、小黑屋、
+ *       主动发送、反向问卷、后台排期）——流程检查都在内存沙盒里跑，结束时原样还原。
  */
 
 var _scSeq = 0;
@@ -251,6 +253,15 @@ function _scBuildChecks() {
     { group: '数据完整性', name: '设置完整性', run: _scCheckSettings },
     { group: '数据完整性', name: '字卡与专属数据', run: _scCheckPools },
     { group: '数据完整性', name: '陪伴数据', run: _scCheckCompanion },
+
+    { group: '功能流程', name: '消息渲染与转义', run: _scCheckMsgRender },
+    { group: '功能流程', name: '发送与引用回复', run: _scCheckSendQuote },
+    { group: '功能流程', name: '时间戳与日期显示', run: _scCheckTimestamp },
+    { group: '功能流程', name: '消息操作菜单', run: _scCheckActionSheet },
+    { group: '功能流程', name: '小黑屋反省', run: _scCheckDarkroomFlow },
+    { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
+    { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
+    { group: '功能流程', name: '后台通知排期', run: _scCheckNativeSchedule },
 
     { group: '功能能力', name: '录音能力', run: _scCheckMic },
     { group: '功能能力', name: '音频播放', run: _scCheckAudio },
@@ -928,6 +939,717 @@ function _scCheckCompanion() {
   }).catch(function (e) {
     return { status: 'warn', detail: '读取陪伴数据失败：' + ((e && e.message) || e) };
   });
+}
+
+// ---------- 功能流程检查（内存沙盒；结束时原样还原，不写存档、不动真实界面） ----------
+function _scNoop() {}
+
+function _scSandbox(fn, opts) {
+  opts = opts || {};
+  var hadSuspended = (typeof _savingSuspended !== 'undefined') && !!_savingSuspended;
+  var hadPendingSave = !hadSuspended && (typeof _saveTimer !== 'undefined') && !!_saveTimer;
+  var restores = [];
+
+  function stash(obj, key, val) {
+    if (!obj) return;
+    var had = Object.prototype.hasOwnProperty.call(obj, key);
+    var old = obj[key];
+    obj[key] = val;
+    restores.push(function () {
+      if (had) obj[key] = old;
+      else { try { delete obj[key]; } catch (e) { obj[key] = undefined; } }
+    });
+  }
+
+  // 快照全局数据 / DOM 引用 / 用户草稿，测试期间统一换成隔离副本
+  var snap = {
+    contacts: contacts,
+    messagesByContact: messagesByContact,
+    activeContactId: activeContactId,
+    partnerActivities: partnerActivities,
+    contactReplyPools: contactReplyPools,
+    settings: settings,
+    currentReplyTo: currentReplyTo,
+    chatStream: DOMElements.chatStream,
+    messageInput: DOMElements.messageInput,
+    sheetMask: DOMElements.sheetMask,
+    actionSheet: DOMElements.actionSheet
+  };
+  var rpv = document.getElementById('reply-preview');
+  // 存原始子节点而不是 innerHTML：showReplyPreview 会重写内容，innerHTML 还原会丢掉
+  // 原按钮上挂着的 onclick 等状态；子节点原样装回才能保证引用预览条完全恢复。
+  var rpvKids = rpv ? Array.prototype.slice.call(rpv.childNodes) : null;
+  var rpvDisplay = rpv ? rpv.style.display : null;
+
+  var winNames = [
+    'playSound', 'toast', 'startAutoSend', 'envelopeTick', 'notifySyncNativeAlarms',
+    '_onUserMessage', '_onPartnerMessage', '__kisSilentNotify',
+    // 这些会改真实界面（会话列表 / 底栏红点 / 聊天页小黑屋横幅），沙盒里一律静音，结束后再刷回
+    'renderContactList', 'updateNavBadge', 'darkroomSyncUi'
+  ];
+  var winSnap = winNames.map(function (k) {
+    return { k: k, had: Object.prototype.hasOwnProperty.call(window, k), v: window[k] };
+  });
+  var savedRandom = Math.random;
+  // 长按流程检查里会触发震动反馈；无用户手势的合成事件会在控制台刷警告，测试期间先静音
+  var vibrateDesc = null, vibratePatched = false;
+  try {
+    vibrateDesc = Object.getOwnPropertyDescriptor(navigator, 'vibrate');
+    Object.defineProperty(navigator, 'vibrate', {
+      value: function () { return false; },
+      configurable: true,
+      writable: true
+    });
+    vibratePatched = true;
+  } catch (e) {}
+
+  if (!hadSuspended) suspendSaving();
+  contacts = [];
+  messagesByContact = {};
+  activeContactId = null;
+  partnerActivities = {};
+  contactReplyPools = {};
+  settings = Object.assign({}, snap.settings || {});
+  currentReplyTo = null;
+  DOMElements.chatStream = document.createElement('div');
+  DOMElements.messageInput = document.createElement('textarea');
+  DOMElements.sheetMask = document.createElement('div');
+  DOMElements.actionSheet = document.createElement('div');
+
+  window.playSound = _scNoop;
+  window.toast = _scNoop;
+  window.startAutoSend = _scNoop;
+  window.envelopeTick = _scNoop;
+  window.notifySyncNativeAlarms = _scNoop;
+  window._onUserMessage = _scNoop;
+  window._onPartnerMessage = _scNoop;
+  window.renderContactList = _scNoop;
+  window.updateNavBadge = _scNoop;
+  window.darkroomSyncUi = _scNoop;
+  window.__kisSilentNotify = true;
+  Math.random = (typeof opts.random === 'function') ? opts.random : function () { return 0.5; };
+
+  if (typeof opts.patch === 'function') {
+    try { opts.patch({ stash: stash, noop: _scNoop }); } catch (e) {}
+  }
+
+  function restore() {
+    for (var i = restores.length - 1; i >= 0; i--) {
+      try { restores[i](); } catch (e) {}
+    }
+    winSnap.forEach(function (x) {
+      if (x.had) window[x.k] = x.v;
+      else { try { delete window[x.k]; } catch (e) { window[x.k] = undefined; } }
+    });
+    contacts = snap.contacts;
+    messagesByContact = snap.messagesByContact;
+    activeContactId = snap.activeContactId;
+    partnerActivities = snap.partnerActivities;
+    contactReplyPools = snap.contactReplyPools;
+    settings = snap.settings;
+    currentReplyTo = snap.currentReplyTo;
+    DOMElements.chatStream = snap.chatStream;
+    DOMElements.messageInput = snap.messageInput;
+    DOMElements.sheetMask = snap.sheetMask;
+    DOMElements.actionSheet = snap.actionSheet;
+    if (rpv) {
+      rpv.innerHTML = '';
+      rpvKids.forEach(function (n) { rpv.appendChild(n); });
+      rpv.style.display = rpvDisplay;
+    }
+    Math.random = savedRandom;
+    if (vibratePatched) {
+      try {
+        if (vibrateDesc) Object.defineProperty(navigator, 'vibrate', vibrateDesc);
+        else delete navigator.vibrate;
+      } catch (e) {}
+    }
+    try { if (typeof darkroomSyncUi === 'function') darkroomSyncUi(); } catch (e) {}
+    try { if (typeof updateSendBtnState === 'function') updateSendBtnState(); } catch (e) {}
+    if (!hadSuspended) {
+      resumeSaving();
+      // 自检前如果有还没落盘的改动（防抖中），恢复后重新排一次保存
+      if (hadPendingSave) { try { saveData(); } catch (e) {} }
+    }
+  }
+
+  var p;
+  try { p = Promise.resolve(fn({ stash: stash, noop: _scNoop })); }
+  catch (e) { restore(); return Promise.reject(e); }
+  return p.then(function (r) { restore(); return r; }, function (e) { restore(); throw e; });
+}
+
+function _scFlowFail(e) {
+  return { status: 'fail', detail: '流程校验未通过：' + ((e && e.message) || e) };
+}
+
+function _scCheckMsgRender() {
+  if (typeof renderAllMessages !== 'function' || typeof buildMsgRow !== 'function') {
+    return { status: 'fail', detail: '消息渲染函数未加载，聊天记录可能无法显示' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    var c = { id: '__sc_c_render', name: '自检梦角', type: 'dream', unread: 0, lastTime: now };
+    contacts = [c];
+    activeContactId = c.id;
+    var imgData = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    var msgs = [
+      { id: 990001, contactId: c.id, sender: 'partner', text: '你好 <img src=x onerror=1>', image: null, voice: null, timestamp: now - 3000, status: 'read', type: 'normal' },
+      { id: 990002, contactId: c.id, sender: 'user', text: '看这张图', image: imgData, voice: null, timestamp: now - 2000, status: 'read', type: 'normal', replyTo: { text: '你好 <img src=x onerror=1>', sender: 'partner', senderName: c.name } },
+      { id: 990003, contactId: c.id, sender: 'partner', text: '', image: imgData, isSticker: true, voice: null, timestamp: now - 1000, status: 'read', type: 'normal' },
+      { id: 990004, contactId: c.id, sender: 'user', text: '', image: null, voice: { audioId: 'sc_voice', duration: 3, text: '语音内容' }, timestamp: now, status: 'read', type: 'normal' },
+      { id: 990005, contactId: c.id, sender: 'user', text: '撤回了', image: null, voice: null, timestamp: now, status: 'read', recalled: true, type: 'normal' }
+    ];
+    messagesByContact[c.id] = msgs;
+
+    renderAllMessages();
+    var stream = DOMElements.chatStream;
+    var rows = stream.querySelectorAll('.msg-row');
+    if (rows.length !== msgs.length) throw new Error('消息行数 ' + rows.length + '，应为 ' + msgs.length);
+    if (stream.querySelectorAll('.day-divider').length !== 1) throw new Error('同一天消息的日期分隔数量不正确');
+    if (stream.querySelectorAll('.chat-img').length !== 2) throw new Error('图片 / 表情渲染数量不正确');
+    if (stream.querySelectorAll('.sticker-bubble').length !== 1) throw new Error('表情包没有按表情样式渲染');
+    if (stream.querySelectorAll('.voice-bar').length !== 1) throw new Error('语音条没有渲染');
+
+    var textBubble = null;
+    rows.forEach(function (row) {
+      var b = row.querySelector('.bubble');
+      if (b && b.textContent.indexOf('你好') === 0) textBubble = b;
+    });
+    if (!textBubble) throw new Error('找不到文字消息气泡');
+    if (textBubble.querySelector('img') || textBubble.querySelector('script')) {
+      throw new Error('消息文本被当成 HTML 执行了');
+    }
+    if (textBubble.textContent.indexOf('<img') === -1) throw new Error('消息文本没有按原文显示');
+
+    var quoteBoxes = stream.querySelectorAll('.quote-box');
+    if (quoteBoxes.length !== 1) throw new Error('引用消息缺少引用框');
+    if (quoteBoxes[0].textContent.indexOf(c.name) === -1 ||
+        quoteBoxes[0].textContent.indexOf('你好') === -1) {
+      throw new Error('引用框内容不完整');
+    }
+    return { status: 'pass', detail: '文字 / 图片 / 表情 / 语音 / 引用 / 撤回共 ' + msgs.length + ' 条消息渲染正常，HTML 已转义' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckSendQuote() {
+  if (typeof sendMessage !== 'function' || typeof showReplyPreview !== 'function' ||
+      typeof buildUserQuote !== 'function') {
+    return { status: 'fail', detail: '发送或引用相关函数未加载' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    var c = { id: '__sc_c_send', name: '自检引用', type: 'dream', unread: 0, lastTime: now };
+    contacts = [c];
+    activeContactId = c.id;
+    settings.replyEnabled = false;          // 不让自动回复排队，避免异步定时器影响自检
+    settings.quoteReplyEnabled = true;
+    var target = {
+      id: 990101, contactId: c.id, sender: 'partner', text: '被引用的原文',
+      image: null, voice: null, timestamp: now, status: 'read', type: 'normal'
+    };
+    messagesByContact[c.id] = [target];
+    DOMElements.messageInput.value = '不应被保留';
+
+    var q = buildUserQuote(target);
+    if (!q || q.text !== '被引用的原文' || q.sender !== 'partner' || q.senderName !== c.name) {
+      throw new Error('引用对象字段不正确');
+    }
+    if (buildUserQuote({ image: 'x' }).text !== '[图片]' ||
+        buildUserQuote({ image: 'x', isSticker: true }).text !== '[表情]' ||
+        buildUserQuote({ voice: { audioId: 'a' } }).text !== '[语音]' ||
+        buildUserQuote({ recalled: true, text: 'x' }).text !== '（已撤回）') {
+      throw new Error('图片 / 表情 / 语音 / 撤回消息的引用文字不正确');
+    }
+
+    showReplyPreview(target);
+    if (currentReplyTo !== target) throw new Error('引用消息后没有记录引用对象');
+    var rp = document.getElementById('reply-preview');
+    if (!rp || rp.style.display !== 'flex' || rp.textContent.indexOf('引用') === -1) {
+      throw new Error('引用预览条没有显示');
+    }
+
+    sendMessage('自检引用发送', 'normal', c.id);
+    if (currentReplyTo !== null) throw new Error('发送后引用状态没有清空');
+    if (DOMElements.messageInput.value !== '') throw new Error('发送后输入框没有清空');
+    var list = messagesByContact[c.id] || [];
+    var sent = list[list.length - 1];
+    if (!sent || sent.sender !== 'user' || sent.text !== '自检引用发送' || sent.contactId !== c.id) {
+      throw new Error('发送的消息没有追加到当前会话');
+    }
+    if (!sent.replyTo || sent.replyTo.text !== '被引用的原文' || sent.replyTo.senderName !== c.name) {
+      throw new Error('发送的消息没有带上引用');
+    }
+    if (DOMElements.chatStream.textContent.indexOf('自检引用发送') === -1) {
+      throw new Error('发送后聊天区没有刷新');
+    }
+    renderAllMessages();
+    var userRows = DOMElements.chatStream.querySelectorAll('.msg-row.user');
+    var lastUser = userRows[userRows.length - 1];
+    if (!lastUser || !lastUser.querySelector('.quote-box') ||
+        lastUser.textContent.indexOf('被引用的原文') === -1) {
+      throw new Error('引用回复气泡没有显示引用内容');
+    }
+    return { status: 'pass', detail: '引用对象、预览条、发送清空输入框、气泡引用显示均正常' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckTimestamp() {
+  if (typeof formatMsgTimestamp !== 'function' || typeof formatDayLabel !== 'function' ||
+      typeof formatTimeHM !== 'function') {
+    return { status: 'fail', detail: '时间格式化函数未加载' };
+  }
+  var orig = settings;
+  try {
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 5, 7).getTime();
+    var yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 21, 30, 0).getTime();
+    var prevYear = new Date(now.getFullYear() - 1, 2, 5, 8, 7, 0).getTime();
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    var todayPrefix = pad(now.getMonth() + 1) + '/' + pad(now.getDate());
+    settings = Object.assign({}, orig || {});
+
+    settings.timestampFormat = 'HH:mm'; settings.timestampShowDate = true;
+    if (formatMsgTimestamp(today) !== todayPrefix + ' 09:05') {
+      throw new Error('日期 + 24 小时制时间格式不正确：' + formatMsgTimestamp(today));
+    }
+    settings.timestampShowDate = false;
+    if (formatMsgTimestamp(today) !== '09:05') {
+      throw new Error('关闭日期后仍显示日期：' + formatMsgTimestamp(today));
+    }
+    settings.timestampShowDate = true; settings.timestampFormat = 'HH:mm:ss';
+    if (formatMsgTimestamp(today) !== todayPrefix + ' 09:05:07') throw new Error('秒数格式不正确');
+    settings.timestampFormat = 'h:mm A';
+    if (formatMsgTimestamp(today) !== todayPrefix + ' 9:05 AM') throw new Error('12 小时制格式不正确');
+    settings.timestampFormat = 'off';
+    if (formatMsgTimestamp(today) !== '') throw new Error('关闭时间后仍显示时间');
+    settings.timestampFormat = 'HH:mm';
+    var prevLabel = formatMsgTimestamp(prevYear);
+    if (prevLabel.indexOf(String(now.getFullYear() - 1) + '/03/05 08:07') === -1) {
+      throw new Error('跨年日期格式不正确：' + prevLabel);
+    }
+    if (formatDayLabel(today).indexOf('今天 09:05') !== 0) {
+      throw new Error('今天分隔标签不正确：' + formatDayLabel(today));
+    }
+    if (formatDayLabel(yest).indexOf('昨天 21:30') !== 0) {
+      throw new Error('昨天分隔标签不正确：' + formatDayLabel(yest));
+    }
+    return { status: 'pass', detail: '日期开关、24/12 小时制、秒数、关闭显示与跨年日期均正常' };
+  } catch (e) {
+    return _scFlowFail(e);
+  } finally {
+    settings = orig;
+  }
+}
+
+function _scCheckActionSheet() {
+  if (typeof openActionSheet !== 'function' || typeof closeSheet !== 'function' ||
+      typeof renderAllMessages !== 'function') {
+    return { status: 'fail', detail: '消息操作菜单函数未加载' };
+  }
+  var sheetOpenCalls = 0, openViewerCalls = 0, playVoiceCalls = 0;
+  return _scSandbox(function () {
+    var now = Date.now();
+    var c = { id: '__sc_c_sheet', name: '自检操作', type: 'dream', unread: 0, lastTime: now };
+    contacts = [c];
+    activeContactId = c.id;
+    var imgData = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    var textMsg = { id: 990201, contactId: c.id, sender: 'user', text: '操作菜单测试', image: null, voice: null, timestamp: now, status: 'read', type: 'normal' };
+    var sticker = { id: 990202, contactId: c.id, sender: 'partner', text: '', image: imgData, isSticker: true, voice: null, timestamp: now, status: 'read', type: 'normal' };
+    var voiceMsg = { id: 990203, contactId: c.id, sender: 'user', text: '', image: null, voice: { audioId: 'sc_voice', duration: 3, text: '语音内容' }, timestamp: now + 1, status: 'read', type: 'normal' };
+    messagesByContact[c.id] = [textMsg, sticker, voiceMsg];
+    renderAllMessages();
+    var stream = DOMElements.chatStream;
+    var sheet = DOMElements.actionSheet;
+    var mask = DOMElements.sheetMask;
+
+    function menuLabels() {
+      return Array.prototype.map.call(sheet.querySelectorAll('.sheet-item'), function (b) {
+        return b.textContent || '';
+      }).join('|');
+    }
+    function needWords(labels, words, what) {
+      words.forEach(function (w) {
+        if (labels.indexOf(w) === -1) throw new Error(what + '菜单缺少「' + w + '」');
+      });
+    }
+
+    // 1) 文字消息：单击气泡仍打开菜单
+    var textRow = stream.querySelector('.msg-row[data-id="990201"]');
+    if (!textRow) throw new Error('文字消息行不存在');
+    textRow.querySelector('.bubble').click();
+    if (sheet.style.display !== 'block' || mask.style.display !== 'block') {
+      throw new Error('点击文字气泡没有打开操作菜单');
+    }
+    needWords(menuLabels(), ['引用', '收藏', '复制', '撤回', '删除'], '文字消息');
+    closeSheet();
+
+    // 2) 表情包 / 图片：长按打开菜单；松手后的补发 click 既不能打开看图，也不能把菜单重开一遍
+    var stickerRow = stream.querySelector('.msg-row[data-id="990202"]');
+    var imgEl = stickerRow ? stickerRow.querySelector('.chat-img') : null;
+    if (!imgEl) throw new Error('表情包图片不存在');
+    var PE = window.PointerEvent || window.MouseEvent;
+    var evInit = { bubbles: true, cancelable: true, clientX: 24, clientY: 24, pointerId: 7, pointerType: 'touch', button: 0 };
+    imgEl.dispatchEvent(new PE('pointerdown', evInit));
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        try {
+          if (sheet.style.display !== 'block') throw new Error('长按图片 / 表情没有弹出操作菜单');
+          if (sheetOpenCalls !== 2) throw new Error('长按图片 / 表情时菜单打开次数异常（' + sheetOpenCalls + ' 次）');
+          needWords(menuLabels(), ['引用', '收藏', '保存/分享图片', '撤回', '删除'], '图片 / 表情');
+          imgEl.dispatchEvent(new PE('pointerup', evInit));
+          imgEl.click();
+          if (openViewerCalls !== 0) throw new Error('长按松手后的点击误打开了看图');
+          if (sheetOpenCalls !== 2) throw new Error('长按松手后的点击把操作菜单又重开了一遍');
+          if (sheet.style.display !== 'block') throw new Error('长按松手后操作菜单被意外关闭');
+          var quoteBtn = sheet.querySelector('.sheet-item[data-act="quote"]');
+          if (!quoteBtn) throw new Error('图片 / 表情菜单缺少引用按钮');
+          quoteBtn.click();
+          if (currentReplyTo !== sticker) throw new Error('图片 / 表情的引用操作没有生效');
+          if (sheet.style.display !== 'none') throw new Error('点击菜单项后菜单没有关闭');
+
+          // 3) 语音条：长按打开菜单，松手后的点击不能误播放；随后正常单击仍能播放
+          var voiceRow = stream.querySelector('.msg-row[data-id="990203"]');
+          var vbar = voiceRow ? voiceRow.querySelector('.voice-bar') : null;
+          if (!vbar) throw new Error('语音条不存在');
+          var evV = { bubbles: true, cancelable: true, clientX: 30, clientY: 30, pointerId: 8, pointerType: 'touch', button: 0 };
+          vbar.dispatchEvent(new PE('pointerdown', evV));
+          setTimeout(function () {
+            try {
+              if (sheet.style.display !== 'block') throw new Error('长按语音条没有弹出操作菜单');
+              if (sheetOpenCalls !== 3) throw new Error('长按语音条时菜单打开次数异常（' + sheetOpenCalls + ' 次）');
+              needWords(menuLabels(), ['引用', '收藏', '撤回', '删除'], '语音');
+              vbar.dispatchEvent(new PE('pointerup', evV));
+              vbar.click();
+              if (playVoiceCalls !== 0) throw new Error('长按语音条松手后的点击误触发了播放');
+              if (sheetOpenCalls !== 3) throw new Error('长按语音条松手后的点击把操作菜单又重开了一遍');
+              var vQuote = sheet.querySelector('.sheet-item[data-act="quote"]');
+              if (!vQuote) throw new Error('语音菜单缺少引用按钮');
+              vQuote.click();
+              if (currentReplyTo !== voiceMsg) throw new Error('语音的引用操作没有生效');
+              vbar.click();
+              if (playVoiceCalls !== 1) throw new Error('单击语音条无法播放');
+              if (sheetOpenCalls !== 3) throw new Error('单击语音条误打开了操作菜单');
+
+              // 4) 系统长按兜底：部分 WebView 会先发 pointercancel 再发 contextmenu，
+              //    也要能弹出操作菜单，并把系统自带的选字 / 保存图片菜单拦住。
+              var evC = { bubbles: true, cancelable: true, clientX: 24, clientY: 24, pointerId: 9, pointerType: 'touch', button: 0 };
+              imgEl.dispatchEvent(new PE('pointerdown', evC));
+              imgEl.dispatchEvent(new PE('pointercancel', evC));
+              var ce = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 24, clientY: 24 });
+              imgEl.dispatchEvent(ce);
+              if (!ce.defaultPrevented) throw new Error('触屏长按没有拦住系统菜单');
+              if (sheetOpenCalls !== 4 || sheet.style.display !== 'block') {
+                throw new Error('系统长按触发 contextmenu 时没有打开操作菜单');
+              }
+              closeSheet();
+              resolve({ status: 'pass', detail: '文字单击、图片 / 表情与语音长按都能正确打开菜单，松手不会误触看图 / 播放，系统长按兜底正常' });
+            } catch (e2) {
+              resolve(_scFlowFail(e2));
+            }
+          }, 650);
+        } catch (e) {
+          resolve(_scFlowFail(e));
+        }
+      }, 650);
+    });
+  }, {
+    patch: function (api) {
+      var realOpen = window.openActionSheet;
+      api.stash(window, 'openActionSheet', function (msg) {
+        sheetOpenCalls++;
+        return realOpen(msg);
+      });
+      api.stash(window, 'openImageViewer', function () { openViewerCalls++; });
+      api.stash(window, 'playVoiceMsg', function () { playVoiceCalls++; });
+    }
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckDarkroomFlow() {
+  var need = ['darkroomBlocks', 'darkroomConfine', 'darkroomRelease', 'darkroomSubtitleFor', 'darkroomRemaining'];
+  if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
+    return { status: 'fail', detail: '小黑屋模块未加载' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    var cA = { id: '__sc_c_dark_a', name: '自检小黑屋A', type: 'dream', unread: 0, lastTime: now };
+    var cB = { id: '__sc_c_dark_b', name: '自检小黑屋B', type: 'dream', unread: 0, lastTime: now };
+    contacts = [cA, cB];
+    messagesByContact[cA.id] = [];
+    messagesByContact[cB.id] = [];
+    activeContactId = cB.id;
+    contactReplyPools[cA.id] = ['测试'];
+    contactReplyPools[cB.id] = ['测试'];
+    partnerActivities[cA.id] = { 'reverse-questionnaire': now - 5000, 'redpacket': now - 5000 };
+    partnerActivities[cB.id] = { 'reverse-questionnaire': now + 3600000 };
+    cA.darkroom = { startedAt: now, until: now + 5 * 60000, minutes: 5 };
+
+    if (!darkroomBlocks(cA.id) || darkroomBlocks(cB.id)) throw new Error('小黑屋状态判定不正确');
+    if (darkroomRemaining(cA) <= 0 || darkroomRemaining(cA) > 5 * 60000) {
+      throw new Error('小黑屋剩余时间异常');
+    }
+    if (!darkroomSubtitleFor(cA) || darkroomSubtitleFor(cA).indexOf('反省') === -1) {
+      throw new Error('小黑屋副标题未生效');
+    }
+    deliverPartnerMsg('应被拦截', null, { contactId: cA.id });
+    if ((messagesByContact[cA.id] || []).length !== 0) {
+      throw new Error('小黑屋期间仍能收到梦角消息');
+    }
+    deliverPartnerMsg('应正常送达', null, { contactId: cB.id });
+    if ((messagesByContact[cB.id] || []).length !== 1) {
+      throw new Error('未关小黑屋的梦角消息被误拦截');
+    }
+
+    Math.random = function () { return 0; };
+    var fired = partnerActivityTick();
+    if ((fired || []).some(function (x) { return String(x).indexOf(cA.name) === 0; })) {
+      throw new Error('小黑屋期间仍触发了主动活动');
+    }
+    if ((partnerActivities[cA.id]['reverse-questionnaire'] || 0) > now) {
+      throw new Error('小黑屋期间活动排期被错误推进');
+    }
+    if ((messagesByContact[cA.id] || []).some(function (m) { return m.type === 'reverse-questionnaire'; })) {
+      throw new Error('小黑屋期间仍生成了反向问卷');
+    }
+
+    if (!darkroomRelease(cA.id)) throw new Error('手动放出小黑屋失败');
+    if (cA.darkroom || darkroomBlocks(cA.id)) throw new Error('放出后小黑屋状态没有清除');
+    if (!(partnerActivities[cA.id]['reverse-questionnaire'] > Date.now())) {
+      throw new Error('放出后过期活动没有重新排期');
+    }
+    if (!(messagesByContact[cA.id] || []).some(function (m) { return m.sender === 'system'; })) {
+      throw new Error('放出小黑屋没有系统提示');
+    }
+
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        try {
+          var list = messagesByContact[cA.id] || [];
+          if (!list.some(function (m) { return m.sender === 'partner' && m.type === 'normal'; })) {
+            throw new Error('放出后没有收到 TA 的回应');
+          }
+          if (!darkroomConfine(cA.id, 5)) throw new Error('关小黑屋失败');
+          var st = cA.darkroom;
+          if (!st || st.until - st.startedAt !== 5 * 60000 || !darkroomBlocks(cA.id)) {
+            throw new Error('关小黑屋时长或状态不正确');
+          }
+          if (darkroomConfine(cA.id, 15) !== false) throw new Error('小黑屋期间被重复关入');
+          if (cA.darkroom.until - cA.darkroom.startedAt !== 5 * 60000) {
+            throw new Error('重复关入改写了剩余时长');
+          }
+          resolve({ status: 'pass', detail: '反省期间消息 / 活动拦截、放出回应与活动重排、再次关入均正常' });
+        } catch (e) {
+          resolve(_scFlowFail(e));
+        }
+      }, 1150);
+    });
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckAutoSend() {
+  if (typeof runAutoSend !== 'function') {
+    return { status: 'fail', detail: '主动发送函数未加载' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    var cDark = { id: '__sc_c_as_dark', name: '自检主动D', type: 'dream', unread: 0, lastTime: now,
+      darkroom: { startedAt: now, until: now + 5 * 60000, minutes: 5 } };
+    var cOk = { id: '__sc_c_as_ok', name: '自检主动N', type: 'dream', unread: 0, lastTime: now };
+    messagesByContact[cDark.id] = [];
+    messagesByContact[cOk.id] = [];
+    contactReplyPools[cDark.id] = ['小黑屋里不会发'];
+    contactReplyPools[cOk.id] = ['主动发送测试'];
+    settings.replyEnabled = true;
+    settings.autoSendEnabled = true;
+    settings.emojiMixEnabled = false;
+    activeContactId = cOk.id;
+
+    contacts = [cDark];
+    if (runAutoSend() !== false) throw new Error('只有小黑屋梦角时仍触发了主动发送');
+    if ((messagesByContact[cDark.id] || []).length !== 0) throw new Error('小黑屋梦角收到了主动消息');
+
+    contacts = [cDark, cOk];
+    if (runAutoSend() !== true) throw new Error('有正常梦角时主动发送没有触发');
+    var got = messagesByContact[cOk.id] || [];
+    if (got.length !== 1 || got[0].sender !== 'partner' || got[0].text !== '主动发送测试') {
+      throw new Error('主动发送的消息内容或发送者不正确');
+    }
+    if ((messagesByContact[cDark.id] || []).length !== 0) {
+      throw new Error('主动发送误发给了小黑屋梦角');
+    }
+    return { status: 'pass', detail: '主动发送只会发给未关小黑屋且有字卡的梦角' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckReverseQuestionnaire() {
+  if (typeof receivePartnerReverseQuestionnaire !== 'function' ||
+      typeof _naActivitySpec !== 'function' || typeof _partnerActivities === 'undefined') {
+    return { status: 'fail', detail: '反向问卷或伙伴活动模块未加载' };
+  }
+  var spec = null;
+  _partnerActivities.forEach(function (a) {
+    if (a && a.key === 'reverse-questionnaire') spec = a;
+  });
+  if (!spec || typeof spec.nextAt !== 'function' || typeof spec.chance !== 'function') {
+    return { status: 'fail', detail: '反向问卷没有登记为梦角主动活动，真机永远不会主动发' };
+  }
+  var naSpec = null;
+  try { naSpec = _naActivitySpec('reverse-questionnaire'); } catch (e) {}
+  if (!naSpec || naSpec.kind !== 'reverse-questionnaire') {
+    return { status: 'fail', detail: '后台原生通知缺少反向问卷配置，切到后台后收不到' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    function mkContact(id, name) {
+      return { id: id, name: name, type: 'dream', unread: 0, lastTime: now };
+    }
+    var c1 = mkContact('__sc_c_rq1', '自检问卷1');
+    var c2 = mkContact('__sc_c_rq2', '自检问卷2');
+    contacts = [c1, c2];
+    activeContactId = c1.id;
+    messagesByContact[c1.id] = [
+      { id: 'rq_m1', contactId: c1.id, sender: 'user', text: '今天好累呀', image: null, voice: null, timestamp: now - 120000, status: 'read', type: 'normal' },
+      { id: 'rq_m2', contactId: c1.id, sender: 'partner', text: '那早点休息，我陪着你', image: null, voice: null, timestamp: now - 60000, status: 'read', type: 'normal' }
+    ];
+    messagesByContact[c2.id] = [
+      { id: 'rq2_m1', contactId: c2.id, sender: 'user', text: '周末想去看电影', image: null, voice: null, timestamp: now - 120000, status: 'read', type: 'normal' },
+      { id: 'rq2_m2', contactId: c2.id, sender: 'partner', text: '好呀，我陪你', image: null, voice: null, timestamp: now - 60000, status: 'read', type: 'normal' }
+    ];
+    contactReplyPools[c1.id] = ['我在'];
+    contactReplyPools[c2.id] = ['我在'];
+    settings.reverseQuestionnaireEnabled = true;
+
+    // 首次排期：firstAt 应明显早于后续 nextAt，避免装好后几个小时都没动静
+    Math.random = function () { return 0.5; };
+    partnerActivityTick();
+    var st1 = partnerActivities[c1.id] && partnerActivities[c1.id]['reverse-questionnaire'];
+    if (!(st1 > now)) throw new Error('反向问卷没有首次排期');
+    var firstDelta = st1 - now;
+
+    Math.random = function () { return 0; };
+    var firstMin = (typeof spec.firstAt === 'function') ? (spec.firstAt() - Date.now()) : 0;
+    var nextMin = spec.nextAt() - Date.now();
+    if (!(firstMin > 0 && firstMin <= 25 * 60000)) {
+      throw new Error('首次检查时间过远：约 ' + Math.round(firstMin / 60000) + ' 分钟');
+    }
+    if (!(nextMin >= 25 * 60000)) {
+      throw new Error('后续检查间隔异常：约 ' + Math.round(nextMin / 60000) + ' 分钟');
+    }
+    if (!(Number(spec.chance(c1)) > 0)) throw new Error('主动触发概率为 0');
+
+    partnerActivities[c1.id]['reverse-questionnaire'] = Date.now() - 1;
+    var fired = partnerActivityTick();
+    if (!fired || fired.indexOf(c1.name + ':reverse-questionnaire') === -1) {
+      throw new Error('到期后反向问卷没有触发');
+    }
+    if (!(partnerActivities[c1.id]['reverse-questionnaire'] > Date.now())) {
+      throw new Error('触发后没有重新排期');
+    }
+
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        try {
+          var cards = (messagesByContact[c1.id] || []).filter(function (m) {
+            return m && m.type === 'reverse-questionnaire' && m.sender === 'partner';
+          });
+          if (cards.length !== 1) throw new Error('触发后没有生成问卷卡片');
+          if (!Array.isArray(cards[0].rqQuestions) || !cards[0].rqQuestions.length) {
+            throw new Error('问卷卡片没有题目');
+          }
+          var viaNative = receivePartnerReverseQuestionnaire(c2.id, Date.now());
+          if (!viaNative || viaNative.type !== 'reverse-questionnaire') {
+            throw new Error('后台通知补投没有生成问卷卡片');
+          }
+          var dup = receivePartnerReverseQuestionnaire(c2.id, Date.now());
+          if (dup !== null) throw new Error('后台补投没有去重');
+          resolve({
+            status: 'pass',
+            detail: '首次约 ' + Math.round((firstDelta / 60000) * 10) / 10 + ' 分钟后检查；到期触发、后台补投与去重均正常'
+          });
+        } catch (e) {
+          resolve(_scFlowFail(e));
+        }
+      }, 1050);
+    });
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckNativeSchedule() {
+  if (typeof buildNativeAlarmItems !== 'function' || typeof _naActivitySpec !== 'function') {
+    return { status: 'fail', detail: '后台通知排期函数未加载' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    var ids = [];
+    var dummyCount = 20;
+    for (var i = 0; i < dummyCount; i++) {
+      var c = { id: '__sc_c_na_' + i, name: '排期梦角' + i, type: 'dream', unread: 0, lastTime: now };
+      contacts.push(c);
+      ids.push(c.id);
+      messagesByContact[c.id] = [];
+      contactReplyPools[c.id] = ['我在'];
+    }
+    settings.notifyEnabled = true;
+    settings.notifyChat = true;
+    settings.notifyLetters = true;
+    settings.notifyMoments = true;
+    settings.autoSendEnabled = false;
+    settings.replyEnabled = true;
+    settings.redPacketEnabled = true;
+    settings.reverseQuestionnaireEnabled = true;
+
+    var keys = [];
+    if (typeof _partnerActivities !== 'undefined') {
+      _partnerActivities.forEach(function (a) {
+        if (a && a.key && _naActivitySpec(a.key)) keys.push(a.key);
+      });
+    }
+    // 让其他活动都排得更早、反向问卷最晚：旧实现按时间只取前 48 条时会被挤掉
+    contacts.forEach(function (c, idx) {
+      var st = {};
+      keys.forEach(function (k, ki) {
+        st[k] = (k === 'reverse-questionnaire')
+          ? now + (50 + idx) * 60000
+          : now + 5 * 60000 + idx * 60000 + ki * 1000;
+      });
+      partnerActivities[c.id] = st;
+    });
+
+    Math.random = function () { return 0; };
+    var items = buildNativeAlarmItems();
+    if (!Array.isArray(items) || !items.length) throw new Error('没有生成任何后台提醒排期');
+    var rqByCid = {};
+    items.forEach(function (it) {
+      if (it && it.kind === 'reverse-questionnaire') rqByCid[it.cid] = (rqByCid[it.cid] || 0) + 1;
+    });
+    var missing = ids.filter(function (id) { return !rqByCid[id]; });
+    if (missing.length) {
+      throw new Error('有 ' + missing.length + ' 位梦角在后台排期里没有反向问卷（被其他提醒挤出上限）');
+    }
+    return {
+      status: 'pass',
+      detail: dummyCount + ' 位梦角同时存在时，后台排期仍为每人保留反向问卷（共 ' + items.length + ' 条提醒）'
+    };
+  }, {
+    patch: function (api) {
+      if (window.InviteCenter && typeof InviteCenter.listReminders === 'function') {
+        api.stash(InviteCenter, 'listReminders', function () { return []; });
+      }
+      if (window.ScheduleApp && typeof ScheduleApp.listPendingReminders === 'function') {
+        api.stash(ScheduleApp, 'listPendingReminders', function () { return []; });
+      }
+      if (window.PeriodApp && typeof PeriodApp.listPendingReminders === 'function') {
+        api.stash(PeriodApp, 'listPendingReminders', function () { return []; });
+      }
+      if (typeof window.listPendingMoments === 'function') {
+        api.stash(window, 'listPendingMoments', function () { return []; });
+      }
+      if (typeof window.listPendingReplies === 'function') {
+        api.stash(window, 'listPendingReplies', function () { return []; });
+      }
+    }
+  }).then(null, _scFlowFail);
 }
 
 function _scCheckMic() {

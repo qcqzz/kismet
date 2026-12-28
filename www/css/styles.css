@@ -449,6 +449,13 @@ body.no-chat-avatar .msg-avatar { display: none; }
    否则它会以 (0,3,0) 压过用户手写的 .chat-stream .bubble (0,2,0)，
    导致自定义 CSS 改不动自己气泡的颜色。 */
 :where(.msg-row.user) .bubble { background: var(--bubble-user); color: var(--bubble-user-ink, var(--ink)); }
+/* 长按气泡（文字 / 图片 / 表情）打开操作菜单：关掉系统长按选字与图片菜单，避免两边打架 */
+.chat-stream .bubble:not(.rp-card-bubble):not(.question-bubble):not(.rq-card-bubble):not(.invite-card-bubble) {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.chat-stream .bubble .chat-img { -webkit-user-drag: none; user-drag: none; }
 /* 小三角不再由基础样式提供；想要的话由「经典尖角」预设自己画。 */
 .bubble img.chat-img { max-width: 100%; border-radius: 6px; display: block; }
 /* 表情包：和微信一样不套气泡外框，按图片原始比例显示，最大边 120px。
