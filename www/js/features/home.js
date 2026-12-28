@@ -46,6 +46,11 @@ function initHome() {
     }
     else if (act === 'cap') editP2Cap(Number(el.dataset.cap));
     else if (act === 'p2cover') openP2CoverSheet();
+    else if (act === 'p3app') {
+      var p3 = el.dataset.p3;
+      if (p3 === 'study' || p3 === 'realm') toast((el.dataset.name || '这个入口') + '正在筹备中，敬请期待');
+      else toast('这个位置还在等你来定');
+    }
   });
 
   // 方框长按 → 编辑背景图
@@ -87,7 +92,7 @@ function _ensureHomePager() {
         '<div class="home-fit home-fit-apps" id="home-fit-1"></div>' +
       '</section>' +
       '<section class="home-page" data-page="2">' +
-        '<div class="home-fit home-fit-blank" id="home-fit-2"></div>' +
+        '<div class="home-fit home-fit-p3" id="home-fit-2"></div>' +
       '</section>' +
     '</div>' +
     '<div class="home-dots" id="home-dots">' +
@@ -269,15 +274,71 @@ function p2AppHtml(app, name, svg) {
   '</button>';
 }
 
-// 第三页：先留白占位，之后再填内容
+// 第三页：栖心小筑（沿用第二页的卡片 + 玻璃图标风格；书房 / 灵境先占位，另外两个待定）
+var _P3_ICON_PLUS = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.2"/><path d="M12 8.6v6.8M8.6 12h6.8"/></svg>';
+var HOME_P3_APPS = [
+  {
+    id: 'study', name: '书房',
+    icon: '<svg viewBox="0 0 24 24"><path d="M12 6.4C10.4 5.2 8.3 4.6 5.5 4.8a.8.8 0 0 0-.7.8v11.6c0 .5.4.8.9.8 2.6-.2 4.6.4 6 1.5 1.4-1.1 3.4-1.7 6-1.5.5 0 .9-.3.9-.8V5.6a.8.8 0 0 0-.7-.8c-2.8-.2-4.9.4-6.5 1.6z"/><path d="M12 6.4v13"/><path d="M8.2 9.2h1.4M8.2 12h1.4M14.4 9.2h1.4M14.4 12h1.4"/></svg>'
+  },
+  {
+    id: 'realm', name: '灵境',
+    icon: '<svg viewBox="0 0 24 24"><path d="M19.6 14.5A8 8 0 0 1 9.5 4.4a8 8 0 1 0 10.1 10.1z"/><path d="M17.4 4.2l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/><path d="M6.3 15.6l.5 1.2 1.2.5-1.2.5-.5 1.2-.5-1.2-1.2-.5 1.2-.5z"/></svg>'
+  },
+  { id: 'tbd1', name: '待定', pending: true, icon: _P3_ICON_PLUS },
+  { id: 'tbd2', name: '待定', pending: true, icon: _P3_ICON_PLUS }
+];
+
+function _p3AppHtml(app) {
+  return '<button class="p3-app' + (app.pending ? ' p3-app-pending' : '') + '" type="button"' +
+    ' data-act="p3app" data-p3="' + escapeHtml(app.id) + '" data-name="' + escapeHtml(app.name) + '">' +
+    '<span class="p3-app-ico">' + app.icon + '</span>' +
+    '<span class="p3-app-name">' + escapeHtml(app.name) + '</span>' +
+  '</button>';
+}
+
 function renderHomePage3() {
   var fit = document.getElementById('home-fit-2');
   if (!fit) return;
+  var apps = HOME_P3_APPS.map(_p3AppHtml).join('');
   fit.innerHTML =
-    '<div class="home-empty">' +
-      '<div class="home-empty-ico"><i class="fas fa-star"></i></div>' +
-      '<div class="home-empty-t">第三页</div>' +
-      '<div class="home-empty-s">内容稍后再填</div>' +
+    '<div class="home-p3">' +
+      '<div class="p3-hero">' +
+        '<div class="p3-card">' +
+          '<div class="p3-cover">' +
+            '<div class="p3-art" aria-hidden="true">' +
+              '<svg viewBox="38 10 104 104" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">' +
+                '<circle cx="92" cy="58" r="43" stroke-dasharray="2 7"/>' +
+                '<path d="M101 31a27 27 0 1 0 25 39 22 22 0 1 1-25-39z"/>' +
+                '<path d="M124 30l2.1 6.4 6.4 2.1-6.4 2.1-2.1 6.4-2.1-6.4-6.4-2.1 6.4-2.1z"/>' +
+                '<path d="M67 93l1.4 4.2 4.2 1.4-4.2 1.4-1.4 4.2-1.4-4.2-4.2-1.4 4.2-1.4z"/>' +
+                '<circle cx="116" cy="92" r="2.4"/>' +
+                '<circle cx="57" cy="33" r="1.8"/>' +
+                '<path d="M40 73c8-8 14-8 22 0" opacity=".55"/>' +
+              '</svg>' +
+            '</div>' +
+          '</div>' +
+          '<div class="p3-body">' +
+            '<div class="p3-emblem" aria-hidden="true">' +
+              '<svg viewBox="0 0 24 24">' +
+                '<path d="M12 3.6l2.2 6.2 6.2 2.2-6.2 2.2L12 20.4l-2.2-6.2L3.6 12l6.2-2.2z"/>' +
+                '<path d="M18.6 3.4l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z"/>' +
+              '</svg>' +
+            '</div>' +
+            '<div class="p3-head">' +
+              '<div class="p3-name">栖心小筑</div>' +
+              '<div class="p3-handle">第三页 · 书房与灵境</div>' +
+            '</div>' +
+            '<div class="p3-fade">' +
+              '<div class="p3-sign">把喜欢的事，慢慢收进这里。</div>' +
+              '<div class="p3-meta"><i class="fas fa-star"></i> 一室清欢 · 半窗月色</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="p3-lower">' +
+        '<div class="p3-grid">' + apps + '</div>' +
+      '</div>' +
     '</div>';
 }
 
@@ -356,8 +417,13 @@ function _fitHomeOne(fit) {
   fit.style.transform = 'none';
   fit.style.width = '100%';
 
-  var avail = fit.clientHeight;
-  if (!avail) return;   // 视图隐藏时量不到，等 showView('home') 再量
+  // 视图隐藏时量不到，等 showView('home') 再量。
+  // clientHeight 含上下 padding，内容区从 padding 之内开始，可用高度要把 padding 扣掉，
+  // 否则需要缩放时底部会多出 padding 那一截，字和入口会被裁掉一点。
+  if (!fit.clientHeight) return;
+  var fitCs = getComputedStyle(fit);
+  var avail = fit.clientHeight - (parseFloat(fitCs.paddingTop) || 0) - (parseFloat(fitCs.paddingBottom) || 0);
+  if (avail <= 0) return;
 
   // 内容自然高度（未缩放）。用 getBoundingClientRect 拿亚像素值：
   // offsetHeight 会取整，几块累加后误差足以让本该不缩的屏幕也缩 0.999。

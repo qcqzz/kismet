@@ -179,6 +179,129 @@ html[data-theme="dark"] .p2-ava { border-color: rgba(45, 42, 52, .95); }
 .p2-app-wide:active { transform: scale(.97); }
 .p2-app-wide:active .p2-app-ico { transform: none; }
 
+/* ── 主页第三页：栖心小筑（沿用第二页的卡片与入口风格） ── */
+:root {
+  --p3-art-color: rgba(128, 106, 154, .32);
+}
+html[data-theme="dark"] {
+  --p3-art-color: rgba(224, 204, 236, .24);
+}
+.home-fit-p3 {
+  justify-content: stretch;
+  align-items: stretch;
+  padding: 10px 16px 4px;
+}
+/* flex-basis auto + 不收缩：正常屏幕撑满一屏，矮屏时内容高度如实上报给 fitHomeToScreen 缩放 */
+.home-p3 {
+  flex: 1 0 auto;
+  width: 100%; max-width: 430px; margin: 0 auto;
+  display: flex; flex-direction: column;
+  padding: 6px 0 0;
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* 头部卡片：与第二页资料卡同宽同圆角，封面是柔光渐变 + 月星线稿 */
+.p3-hero {
+  position: relative; flex: 0 0 auto;
+  width: 100%; max-width: 372px; margin: 0 auto;
+}
+.p3-card { position: relative; }
+.p3-cover {
+  position: relative;
+  width: 100%; height: 140px;
+  border-radius: 24px 24px 0 0; overflow: hidden;
+  background-color: #f2e7ee;
+  background-image: linear-gradient(135deg, #f8eaf0 0%, #eae9f7 56%, #f7eee2 100%);
+  background-size: cover; background-position: center;
+}
+html[data-theme="dark"] .p3-cover {
+  background-color: #262330;
+  background-image: linear-gradient(135deg, #2c2836 0%, #232230 56%, #2b2731 100%);
+}
+.p3-art {
+  position: absolute; top: 50%; right: 8px;
+  width: 132px; height: 132px;
+  transform: translateY(-50%);
+  color: var(--p3-art-color);
+  pointer-events: none;
+}
+.p3-art svg { display: block; width: 100%; height: 100%; }
+
+/* 下半部分：emblem 骑在封面边上，签名往下渐隐，和资料卡一致 */
+.p3-body { position: relative; text-align: center; }
+.p3-emblem {
+  position: absolute; top: -38px; left: 50%;
+  transform: translateX(-50%);
+  width: 76px; height: 76px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--card-bg); border: 2px solid rgba(255, 255, 255, .95);
+  box-shadow: 0 6px 20px rgba(40, 30, 40, .22);
+  color: var(--ink); z-index: 2;
+}
+html[data-theme="dark"] .p3-emblem { border-color: rgba(45, 42, 52, .95); }
+.p3-emblem svg {
+  width: 32px; height: 32px; fill: none; stroke: currentColor;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round;
+}
+.p3-head { padding: 46px 14px 0; background: var(--card-bg); }
+.p3-name {
+  font-size: 18px; font-weight: 800; letter-spacing: 2.4px; line-height: 1.35;
+  color: var(--ink);
+}
+.p3-handle {
+  margin-top: 3px; font-size: 12.5px; color: var(--ink-3);
+  letter-spacing: .3px;
+}
+.p3-fade {
+  padding: 10px 20px 24px;
+  background: linear-gradient(180deg, var(--card-bg) 0%, rgba(0, 0, 0, 0) 100%);
+}
+.p3-sign { margin-top: 0; font-size: 13px; line-height: 1.55; color: var(--ink); opacity: .85; }
+.p3-meta { margin-top: 8px; font-size: 12px; color: var(--ink-3); }
+.p3-meta i { margin-right: 4px; font-size: 10px; opacity: .8; }
+
+/* 底部四个入口：复用第二页的玻璃图标块与文字规格 */
+.p3-lower {
+  position: relative; z-index: 1;
+  width: 100%; max-width: 372px; margin: auto auto 0;
+  padding-top: 14px;
+  display: flex; justify-content: center;
+}
+.p3-grid {
+  display: grid; grid-template-columns: repeat(4, 62px);
+  gap: 10px; justify-content: center;
+}
+.p3-app {
+  display: flex; flex-direction: column; align-items: center; gap: 5px;
+  padding: 0; border: 0; background: none; cursor: pointer;
+  color: var(--ink); font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+.p3-app-ico {
+  width: 62px; height: 48px; border-radius: 16px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--home-card-bg, var(--card-bg));
+  border: 1px solid var(--line);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 14px rgba(60, 40, 50, .08);
+  transition: transform .12s ease;
+}
+.p3-app-ico svg {
+  width: 24px; height: 24px; fill: none; stroke: currentColor;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.p3-app:active .p3-app-ico { transform: scale(.94); }
+.p3-app-name {
+  font-size: 11px; font-weight: 600; letter-spacing: .2px; opacity: .9;
+  white-space: nowrap;
+}
+.p3-app-pending .p3-app-ico {
+  background: transparent; border-style: dashed; border-color: var(--line-strong);
+  color: var(--ink-3); box-shadow: none;
+}
+.p3-app-pending .p3-app-name { color: var(--ink-3); opacity: .85; }
+
 /* ── 全屏次级页通用 ── */
 .app-page {
   flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
