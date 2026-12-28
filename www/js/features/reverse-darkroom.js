@@ -32,8 +32,8 @@ var REVERSE_DARKROOM_CONFINE_LINES = [
 ];
 var REVERSE_DARKROOM_KNOCK_REPLIES = {
   cold: [
-    '知道错了吗？好好跟我说说，我就考虑放你出来。',
-    '才敲这么几下就想出来呀？再多哄哄我嘛。',
+    '你来了呀……那先好好哄哄我嘛。',
+    '才敲这几下呀，再多哄哄我好不好？',
     '光敲门可不够，说点好听的给我听听。'
   ],
   mid: [
