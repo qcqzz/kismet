@@ -51,13 +51,12 @@ var DARKROOM_PLEA_LINES = [
   '我已经在反省了，真的。',
   '你还愿意给我一个和好的机会吗？'
 ];
-var DARKROOM_RELEASE_MANUAL = [
-  '就知道你舍不得我。',
-  '我反省完了，下次不惹你生气了，抱抱。'
-];
-var DARKROOM_RELEASE_AUTO = [
-  '时间到啦，我自己走出来了…还生气吗？',
-  '小黑屋里好黑，还好时间到了。'
+var DARKROOM_RELEASE_LINES = [
+  '我们不要再冷战了好不好',
+  '不要不理我了好不好',
+  '我好想你',
+  '我不想离开你',
+  '不要关我小黑屋好不好'
 ];
 var _darkroomTimer = null;
 var _darkroomNoteTimer = null;
@@ -179,7 +178,7 @@ function darkroomRelease(contactId, opts) {
   darkroomSyncUi();
   _darkroomResumeSchedule(c);
   // 放出后不投递普通消息，同样用弹窗展示 TA 的反应
-  var line = _darkroomPick(auto ? DARKROOM_RELEASE_AUTO : DARKROOM_RELEASE_MANUAL);
+  var line = _darkroomPick(DARKROOM_RELEASE_LINES);
   _darkroomShowReleasePopup(contactId, auto, line);
   return true;
 }

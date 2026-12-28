@@ -1497,7 +1497,7 @@ function _scCheckDarkroomFlow() {
     var releasePopup = document.getElementById('darkroom-popup-mask');
     if (!releasePopup) throw new Error('放出后没有弹出回应弹窗');
     var relText = releasePopup.querySelector('.darkroom-popup-text').textContent;
-    if (DARKROOM_RELEASE_MANUAL.indexOf(relText) === -1) throw new Error('手动放出弹窗文案不正确');
+    if (DARKROOM_RELEASE_LINES.indexOf(relText) === -1) throw new Error('手动放出弹窗文案不正确');
     if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner'; })) {
       throw new Error('放出后仍向聊天里投递了普通消息');
     }
@@ -1525,7 +1525,7 @@ function _scCheckDarkroomFlow() {
     var autoPopup = document.getElementById('darkroom-popup-mask');
     if (!autoPopup) throw new Error('自动放出后没有弹出回应弹窗');
     var autoText = autoPopup.querySelector('.darkroom-popup-text').textContent;
-    if (DARKROOM_RELEASE_AUTO.indexOf(autoText) === -1) throw new Error('自动放出弹窗文案不正确');
+    if (DARKROOM_RELEASE_LINES.indexOf(autoText) === -1) throw new Error('自动放出弹窗文案不正确');
     if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner'; })) {
       throw new Error('自动放出后仍向聊天里投递了普通消息');
     }
