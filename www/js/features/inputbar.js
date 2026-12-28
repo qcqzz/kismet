@@ -202,6 +202,7 @@ function hideAllPopups() {
 function sendImageMessage(dataUrl, imageCid, imageReplyTo) {
   var cid = imageCid || activeContactId;
   var targetContact = contacts.find(function (x) { return x.id === cid; }) || null;
+  if (typeof reverseDarkroomBlocks === 'function' && reverseDarkroomBlocks(cid)) return;
   if (targetContact && typeof blockGroupUserAction === 'function' && blockGroupUserAction(targetContact)) return;
   var quote = (imageReplyTo !== undefined) ? imageReplyTo : snapshotReplyTarget(currentReplyTo);
   var msg = {
@@ -251,6 +252,7 @@ function doMyPoke(action, targetId) {
     toast('还没有「我的拍一拍」动作，去设置里添加');
     return;
   }
+  if (typeof reverseDarkroomBlocks === 'function' && reverseDarkroomBlocks(cid)) return;
   var activeC = getActiveContact();
   var activeGroup = isGroupContact(activeC) ? activeC : null;
   if (activeGroup && typeof blockGroupUserAction === 'function' && blockGroupUserAction(activeGroup)) return;
@@ -296,6 +298,7 @@ function doMyPoke(action, targetId) {
 // 让对方继续说：跳过已读不回，直接排队一条回复（群聊由随机成员接着说）
 function triggerContinue() {
   if (!activeContactId) return;
+  if (typeof reverseDarkroomBlocks === 'function' && reverseDarkroomBlocks(activeContactId)) return;
   var chatId = activeContactId;   // 锁定发起时的会话，切走也不会发错地方
   var contact = getActiveContact();
   var group = isGroupContact(contact) ? contact : null;
@@ -493,6 +496,7 @@ function initVoiceHold() {
         // 音频本体放 IndexedDB，消息里只留 audioId，和梦角语音条保持同一种格式
         AudioStore.put(audioId, blob).then(function () {
           if (!contactAlive(cid)) return;
+          if (typeof reverseDarkroomBlocks === 'function' && reverseDarkroomBlocks(cid)) return;
           var voiceMsg = {
             id: newId(), contactId: cid, sender: 'user',
             text: '', image: null,

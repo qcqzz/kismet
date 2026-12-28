@@ -1334,6 +1334,8 @@ function sendMessage(textOverride, type, contactIdOverride) {
   var text = textOverride || DOMElements.messageInput.value.trim();
   if (!text && type === 'normal') return;
   if (!cid) return;
+  // 反向小黑屋期间只能敲门和在专属面板哄 TA，普通消息不通过
+  if (typeof reverseDarkroomBlocks === 'function' && reverseDarkroomBlocks(cid)) return;
 
   // 用户在群聊里被管理员禁言：该群禁止发言（草稿保留，不移除输入内容）
   var contactForMsg = contacts.find(function (c) { return c.id === cid; }) || null;

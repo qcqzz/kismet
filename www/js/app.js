@@ -117,6 +117,7 @@
     initContacts();
     initContactInfo();
     if (typeof initDarkroom === 'function') initDarkroom();
+    if (typeof initReverseDarkroom === 'function') initReverseDarkroom();
     initStickers();
     initMoments();
     initTransfer();
@@ -414,5 +415,8 @@
       else if (name === 'entertainment' && window.EntertainmentApp) EntertainmentApp.onShow();
       else if (name === 'games' && window.GamesApp) GamesApp.onShow();
     } catch (e) { console.warn('[showView] 页面初始化失败:', name, e); }
+
+    // 反向小黑屋：只在对应梦角的聊天页盖全屏遮罩，离开聊天页时收起
+    try { if (typeof reverseDarkroomSyncUi === 'function') reverseDarkroomSyncUi(); } catch (e) {}
   };
 })();

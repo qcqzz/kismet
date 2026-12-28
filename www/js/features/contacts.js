@@ -136,6 +136,8 @@ function openChat(contactId) {
   }
   // 小黑屋提示条 / 倒计时 / 副标题
   if (typeof darkroomSyncUi === 'function') darkroomSyncUi();
+  // 反向小黑屋：进入正在关人的梦角聊天时盖上全屏遮罩
+  if (typeof reverseDarkroomSyncUi === 'function') reverseDarkroomSyncUi();
   // 每位梦角的气泡样式各自独立，切到谁就套谁的
   if (typeof applyChatBackground === 'function') applyChatBackground(contactId);
   if (typeof applyBubbleCss === 'function') applyBubbleCss(contactId);

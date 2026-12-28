@@ -97,9 +97,12 @@ function darkroomFormatClock(ms) {
 }
 
 // 供其他模块判断：这位梦角现在是否被关在小黑屋里（群聊永远不受影响）
+// 反向小黑屋期间也暂停这位梦角的普通主动行为与普通消息，避免打扰哄人流程。
 function darkroomBlocks(contactId) {
   if (!contactId) return false;
-  return darkroomIsActive(darkroomContact(contactId));
+  var c = darkroomContact(contactId);
+  if (darkroomIsActive(c)) return true;
+  return !!(typeof reverseDarkroomIsActive === 'function' && reverseDarkroomIsActive(c));
 }
 
 function darkroomSubtitleFor(c) {
@@ -148,6 +151,8 @@ function darkroomConfine(contactId, minutes) {
   minutes = _darkroomNormalizeMinutes(minutes);
   if (!minutes) return false;
   if (darkroomIsActive(c)) return false;
+  // 同一位梦角不能同时被关进普通小黑屋和反向小黑屋
+  if (typeof reverseDarkroomIsActive === 'function' && reverseDarkroomIsActive(c)) return false;
   var now = Date.now();
   c.darkroom = {
     startedAt: now,
@@ -248,6 +253,8 @@ function darkroomTick() {
     }
   }
   darkroomSyncUi();
+  // 反向小黑屋共用同一个 1 秒 tick（到点自动放出 / 刷新倒计时与心软值）
+  try { if (typeof reverseDarkroomTick === 'function') reverseDarkroomTick(); } catch (e) {}
   return changed;
 }
 
@@ -404,6 +411,11 @@ function _closeDarkroomSheet() {
 function darkroomOpenSheet(contactId) {
   var c = darkroomContact(contactId);
   if (!c || isGroupContact(c)) return;
+  // 同一位梦角正在反向小黑屋里时，先哄好 TA 再谈关小黑屋
+  if (typeof reverseDarkroomIsActive === 'function' && reverseDarkroomIsActive(c)) {
+    toast('TA 正把你关在小黑屋里，先哄好 TA 吧');
+    return;
+  }
   _closeDarkroomSheet();
   var active = darkroomIsActive(c);
   var picked = 15;

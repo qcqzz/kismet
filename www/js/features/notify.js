@@ -117,6 +117,7 @@ function _nbIco(kind) {
   if (kind === 'schedule') return '<i class="fas fa-calendar-check"></i>';
   if (String(kind).indexOf('moment') === 0) return '<i class="fas fa-images"></i>';
   if (kind === 'poke') return '<i class="fas fa-hand-pointer"></i>';
+  if (kind === 'reverse-darkroom') return '<i class="fas fa-door-closed"></i>';
   return '<i class="fas fa-comment-dots"></i>';
 }
 
@@ -474,6 +475,7 @@ function _naActivitySpec(key) {
   if (key === 'incoming-call') return { kind: 'call', text: '想和你视频通话', payload: {} };
   if (key === 'redpacket') return { kind: 'redpacket', text: '给你发了一个红包', payload: {} };
   if (key === 'reverse-questionnaire') return { kind: 'reverse-questionnaire', text: '给你发来一份反向问卷，快去填写吧', payload: {} };
+  if (key === 'reverse-darkroom') return { kind: 'reverse-darkroom', text: 'TA 把你关进了小黑屋，快去哄哄 TA', payload: {} };
   if (key === 'pinyin-typing') return { kind: 'pinyin-typing', text: '给你发来一条消息', payload: {} };
   if (key === 'english-typing') return { kind: 'english-typing', text: '给你发来一条消息', payload: {} };
   if (key === 'companion-invite') return { kind: 'companion', text: '想和你一起待一会儿', payload: { companionInvite: true } };
@@ -884,12 +886,14 @@ function notifyDrainNativeAlarms() {
 
         // ---------- 小黑屋：反省期间到点的后台事件只推进活动排期，不补任何内容 ----------
         var _drKind = (kind === 'invite' || kind === 'letter' || kind === 'call' || kind === 'redpacket'
-          || kind === 'reverse-questionnaire' || kind === 'pinyin-typing' || kind === 'english-typing'
+          || kind === 'reverse-questionnaire' || kind === 'reverse-darkroom'
+          || kind === 'pinyin-typing' || kind === 'english-typing'
           || kind === 'companion' || kind === 'chat');
         if (_drKind && typeof darkroomBlocks === 'function' && darkroomBlocks(it.cid)) {
           if (kind === 'call') _naAdvanceActivity(it.cid, 'incoming-call', at);
           else if (kind === 'redpacket') _naAdvanceActivity(it.cid, 'redpacket', at);
           else if (kind === 'reverse-questionnaire') _naAdvanceActivity(it.cid, 'reverse-questionnaire', at);
+          else if (kind === 'reverse-darkroom') _naAdvanceActivity(it.cid, 'reverse-darkroom', at);
           else if (kind === 'pinyin-typing') _naAdvanceActivity(it.cid, 'pinyin-typing', at);
           else if (kind === 'english-typing') _naAdvanceActivity(it.cid, 'english-typing', at);
           else if (kind === 'invite') _naAdvanceActivity(it.cid, 'invite-' + (payload.inviteKind || 'cinema'), at);
@@ -985,6 +989,16 @@ function notifyDrainNativeAlarms() {
               }
             } catch (e) {}
             _naAdvanceActivity(it.cid, 'reverse-questionnaire', at);
+            return;
+          }
+          if (kind === 'reverse-darkroom') {
+            // 后台原生通知已经弹过：回到前台按通知时间补上反向小黑屋状态，再推进活动排期
+            try {
+              if (typeof receivePartnerReverseDarkroom === 'function') {
+                receivePartnerReverseDarkroom(it.cid, at || Date.now());
+              }
+            } catch (e) {}
+            _naAdvanceActivity(it.cid, 'reverse-darkroom', at);
             return;
           }
           if (kind === 'pinyin-typing') {

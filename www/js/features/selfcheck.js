@@ -259,6 +259,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '时间戳与日期显示', run: _scCheckTimestamp },
     { group: '功能流程', name: '消息操作菜单', run: _scCheckActionSheet },
     { group: '功能流程', name: '小黑屋反省', run: _scCheckDarkroomFlow },
+    { group: '功能流程', name: '反向小黑屋', run: _scCheckReverseDarkroomFlow },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
     { group: '功能流程', name: '后台通知排期', run: _scCheckNativeSchedule },
@@ -286,7 +287,8 @@ function _scCheckScripts() {
     ['备份导出', 'exportData', 'function'],
     ['自动备份', 'AutoBackup', 'object'],
     ['陪伴入口', 'CompanionEntry', 'object'],
-    ['陪伴导航', 'CompanionNav', 'object']
+    ['陪伴导航', 'CompanionNav', 'object'],
+    ['反向小黑屋', 'reverseDarkroomConfine', 'function']
   ];
   var missing = need.filter(function (x) { return typeof window[x[1]] !== x[2]; });
   if (missing.length) {
@@ -1067,6 +1069,12 @@ function _scSandbox(fn, opts) {
     // 小黑屋流程检查可能弹出过小黑屋弹层 / 梦角弹窗 / 门缝纸条，结束时一律清掉
     try { if (typeof _closeDarkroomSheet === 'function') _closeDarkroomSheet(); } catch (e) {}
     try { if (typeof darkroomClosePopup === 'function') darkroomClosePopup(); } catch (e) {}
+    // 反向小黑屋流程检查可能创建过全屏遮罩，结束时一律收掉
+    try { if (typeof reverseDarkroomCloseOverlay === 'function') reverseDarkroomCloseOverlay(); } catch (e) {}
+    try {
+      var rdOverlay = document.getElementById('reverse-darkroom-overlay');
+      if (rdOverlay && rdOverlay.parentNode) rdOverlay.parentNode.removeChild(rdOverlay);
+    } catch (e) {}
     try {
       var drNote = document.getElementById('darkroom-door-note');
       if (drNote && drNote.parentNode) drNote.parentNode.removeChild(drNote);
@@ -1532,6 +1540,319 @@ function _scCheckDarkroomFlow() {
     autoPopup.querySelector('.darkroom-btn').click();
     if (document.getElementById('darkroom-popup-mask')) throw new Error('自动放出弹窗无法关闭');
     return { status: 'pass', detail: '加号入口、1~180 分钟自定义、无表情系统提示、随机敲门求和好弹窗、放出弹窗不发消息均正常' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckReverseDarkroomFlow() {
+  var need = ['reverseDarkroomBlocks', 'reverseDarkroomConfine', 'reverseDarkroomRelease',
+    'reverseDarkroomIsActive', 'reverseDarkroomKnock', 'reverseDarkroomCoax',
+    'reverseDarkroomTick', 'reverseDarkroomSyncUi', 'reverseDarkroomCloseOverlay',
+    'receivePartnerReverseDarkroom', 'initReverseDarkroom'];
+  if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
+    return { status: 'fail', detail: '反向小黑屋模块未加载' };
+  }
+  var actDef = null;
+  try {
+    (_partnerActivities || []).forEach(function (a) {
+      if (a && a.key === 'reverse-darkroom') actDef = a;
+    });
+  } catch (e) {}
+  if (!actDef || typeof actDef.run !== 'function' || typeof actDef.enabled !== 'function'
+      || typeof actDef.nextAt !== 'function' || typeof actDef.firstAt !== 'function') {
+    return { status: 'fail', detail: '反向小黑屋伙伴活动未注册' };
+  }
+  var spec = (typeof _naActivitySpec === 'function') ? _naActivitySpec('reverse-darkroom') : null;
+  if (!spec || spec.kind !== 'reverse-darkroom' || !spec.text) {
+    return { status: 'fail', detail: '反向小黑屋缺少后台通知规格' };
+  }
+  if (DEFAULT_SETTINGS.reverseDarkroomEnabled !== true) {
+    return { status: 'fail', detail: '默认设置里缺少 reverseDarkroomEnabled' };
+  }
+  var emojiRe = /[\uD800-\uDFFF\u2600-\u27BF\uFE0F]/;
+  return _scSandbox(function () {
+    var now = Date.now();
+    var cA = { id: '__sc_c_rd_a', name: '自检反向A', type: 'dream', unread: 0, lastTime: now };
+    var cB = { id: '__sc_c_rd_b', name: '自检反向B', type: 'dream', unread: 0, lastTime: now };
+    var g = { id: '__sc_c_rd_g', name: '自检反向群', type: 'group', members: [cA.id], unread: 0, lastTime: now };
+    contacts = [cA, cB, g];
+    messagesByContact[cA.id] = [];
+    messagesByContact[cB.id] = [];
+    messagesByContact[g.id] = [];
+    contactReplyPools[cA.id] = ['测试'];
+    contactReplyPools[cB.id] = ['测试'];
+    activeContactId = cA.id;
+    partnerActivities[cA.id] = { 'reverse-questionnaire': now - 5000 };
+    partnerActivities[cB.id] = { 'reverse-questionnaire': now + 3600000 };
+    Math.random = function () { return 0.5; };
+
+    var chatView = document.getElementById('view-chat');
+    var hadChatActive = !!(chatView && chatView.classList.contains('active'));
+    if (chatView) chatView.classList.add('active');
+    try {
+      // 1) 活动开关 / 群聊排除
+      if (actDef.enabled(cA) !== true) throw new Error('反向小黑屋活动默认未启用');
+      settings.reverseDarkroomEnabled = false;
+      if (actDef.enabled(cA) !== false) throw new Error('关闭开关后反向小黑屋活动仍启用');
+      actDef.run(cA);
+      if (cA.reverseDarkroom) throw new Error('关闭开关后仍能把用户关进反向小黑屋');
+      settings.reverseDarkroomEnabled = true;
+      actDef.run(g);
+      if (g.reverseDarkroom) throw new Error('群聊被关进了反向小黑屋');
+      if (receivePartnerReverseDarkroom(g.id, Date.now()) !== null) {
+        throw new Error('后台补投递把群聊关进了反向小黑屋');
+      }
+
+      // 2) 与普通小黑屋互斥：普通 -> 反向被拒；反向 -> 普通被拒
+      if (!darkroomConfine(cA.id, 5)) throw new Error('普通小黑屋关入失败');
+      if (reverseDarkroomConfine(cA.id, 10) !== false || cA.reverseDarkroom) {
+        throw new Error('普通小黑屋期间仍能把同一位梦角反向关入');
+      }
+      if (!darkroomRelease(cA.id, { auto: false })) throw new Error('普通小黑屋放出失败');
+      if (typeof darkroomClosePopup === 'function') darkroomClosePopup();
+
+      // 3) 梦角随机关入：默认 5~15 分钟（随机值 0.5 → 10 分钟），系统提示不带表情
+      if (!reverseDarkroomConfine(cA.id)) throw new Error('反向小黑屋关入失败');
+      var st = cA.reverseDarkroom;
+      if (!st || st.minutes !== 10 || st.until - st.startedAt !== 10 * 60000 || st.softness !== 0) {
+        throw new Error('反向小黑屋关入时长或初始心软值不正确');
+      }
+      if (!reverseDarkroomIsActive(cA) || !reverseDarkroomBlocks(cA.id) || !darkroomBlocks(cA.id)) {
+        throw new Error('反向小黑屋状态判定不正确');
+      }
+      if (darkroomBlocks(cB.id) || reverseDarkroomBlocks(cB.id)) {
+        throw new Error('反向小黑屋影响了另一位梦角');
+      }
+      if (darkroomConfine(cA.id, 5) !== false || cA.darkroom) {
+        throw new Error('反向小黑屋期间仍能把同一位梦角关进普通小黑屋');
+      }
+      if (typeof darkroomOpenSheet === 'function') {
+        darkroomOpenSheet(cA.id);
+        if (document.getElementById('darkroom-sheet-mask')) {
+          throw new Error('反向小黑屋期间仍能打开普通小黑屋弹层');
+        }
+      }
+      var sysMsgs = messagesByContact[cA.id].filter(function (m) { return m.sender === 'system'; });
+      var lastSys = sysMsgs[sysMsgs.length - 1];
+      if (!lastSys || lastSys.text !== 'TA 把你关进了小黑屋，最多关 10 分钟') {
+        throw new Error('反向小黑屋关入系统提示不正确');
+      }
+      if (emojiRe.test(lastSys.text)) throw new Error('反向小黑屋关入系统提示带了表情');
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner' || m.sender === 'user'; })) {
+        throw new Error('关入反向小黑屋时向聊天投递了普通消息');
+      }
+
+      // 4) 全屏遮罩：只在被关梦角的聊天页出现，切到其他梦角时收起
+      var overlay = document.getElementById('reverse-darkroom-overlay');
+      if (!overlay) throw new Error('关入后聊天页没有出现反向小黑屋全屏遮罩');
+      if (overlay.getAttribute('data-rd-cid') !== cA.id) throw new Error('反向小黑屋遮罩绑定的梦角不正确');
+      var logTexts = Array.prototype.map.call(overlay.querySelectorAll('#rd-log .rd-bubble'), function (n) {
+        return n.textContent;
+      });
+      if (logTexts.length !== 1 || REVERSE_DARKROOM_CONFINE_LINES.indexOf(logTexts[0]) === -1) {
+        throw new Error('反向小黑屋遮罩里的关入文案不正确');
+      }
+      if (!/^\d\d:\d\d$/.test(overlay.querySelector('#rd-clock').textContent)) {
+        throw new Error('反向小黑屋遮罩倒计时格式异常');
+      }
+      if (overlay.querySelector('#rd-soft-num').textContent !== '0 / ' + REVERSE_DARKROOM_SOFTNESS_MAX) {
+        throw new Error('反向小黑屋遮罩初始心软值显示不正确');
+      }
+      activeContactId = cB.id;
+      reverseDarkroomSyncUi();
+      if (document.getElementById('reverse-darkroom-overlay')) {
+        throw new Error('切到其他梦角时反向小黑屋遮罩没有收起');
+      }
+      activeContactId = cA.id;
+      reverseDarkroomSyncUi();
+      overlay = document.getElementById('reverse-darkroom-overlay');
+      if (!overlay) throw new Error('回到被关梦角聊天时反向小黑屋遮罩没有重新出现');
+
+      // 5) 其他梦角不受影响；被关梦角的普通消息发出 / 收到都被拦截
+      deliverPartnerMsg('应被反向小黑屋拦截', null, { contactId: cA.id });
+      deliverPartnerMsg('其他梦角正常送达', null, { contactId: cB.id });
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner'; })) {
+        throw new Error('反向小黑屋期间仍收到梦角的普通聊天消息');
+      }
+      if (!messagesByContact[cB.id].some(function (m) { return m.sender === 'partner' && m.text === '其他梦角正常送达'; })) {
+        throw new Error('反向小黑屋误拦了其他梦角的消息');
+      }
+      DOMElements.messageInput.value = '偷偷发出去';
+      sendMessage('偷偷发出去', 'normal');
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'user'; })) {
+        throw new Error('反向小黑屋期间仍能发送普通聊天消息');
+      }
+      DOMElements.messageInput.value = '';
+
+      // 6) 敲门累积心软值（8~14，随机值 0.5 → +11），不产生普通聊天消息
+      overlay.querySelector('#rd-knock-btn').click();
+      st = cA.reverseDarkroom;
+      if (!st || st.knocks !== 1 || st.softness !== 11) {
+        throw new Error('敲门累积心软值不正确（应为 11）');
+      }
+      var logEntries = st.log || [];
+      var lastLog = logEntries[logEntries.length - 1];
+      if (!lastLog || lastLog.who !== 'partner' || REVERSE_DARKROOM_KNOCK_REPLIES.cold.indexOf(lastLog.text) === -1) {
+        throw new Error('敲门回应文案或阶段不正确');
+      }
+      if (overlay.querySelector('#rd-soft-num').textContent !== '11 / 100') {
+        throw new Error('敲门后遮罩心软值没有刷新');
+      }
+      if (overlay.querySelector('#rd-soft-fill').style.width !== '11%') {
+        throw new Error('敲门后心软值进度条没有刷新');
+      }
+      if (overlay.querySelectorAll('#rd-log .rd-bubble').length !== 3) {
+        throw new Error('敲门记录没有显示在遮罩对话里');
+      }
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner' || m.sender === 'user'; })) {
+        throw new Error('敲门时向聊天投递了普通消息');
+      }
+
+      // 7) 专属面板哄 TA：空白内容被拒绝并提示；有效内容写入对话并回复
+      var input = overlay.querySelector('#rd-coax-input');
+      var sendBtn = overlay.querySelector('#rd-coax-send');
+      var errEl = overlay.querySelector('#rd-coax-err');
+      input.value = '   ';
+      sendBtn.click();
+      if (!errEl.textContent) throw new Error('空白的哄人内容没有提示错误');
+      if (cA.reverseDarkroom.softness !== 11) throw new Error('空白的哄人内容也加了心软值');
+      input.value = '别生气啦，我错了';
+      sendBtn.click();
+      st = cA.reverseDarkroom;
+      if (!st || st.coaxCount !== 1 || st.softness !== 29) {
+        throw new Error('哄人累积心软值不正确（应为 29）');
+      }
+      if (errEl.textContent) throw new Error('哄人成功后错误提示没有清空');
+      if (input.value !== '') throw new Error('哄人成功后输入框没有清空');
+      logEntries = st.log || [];
+      var lastTwo = logEntries.slice(-2);
+      if (lastTwo.length !== 2 || lastTwo[0].who !== 'user' || lastTwo[0].text !== '别生气啦，我错了') {
+        throw new Error('哄人的话没有写入遮罩对话');
+      }
+      if (lastTwo[1].who !== 'partner' || REVERSE_DARKROOM_COAX_REPLIES.cold.indexOf(lastTwo[1].text) === -1) {
+        throw new Error('哄人回复文案或阶段不正确');
+      }
+      if (overlay.querySelector('#rd-soft-num').textContent !== '29 / 100') {
+        throw new Error('哄人后遮罩心软值没有刷新');
+      }
+      if (overlay.querySelectorAll('#rd-log .rd-bubble').length !== 5) {
+        throw new Error('哄人对话没有显示在遮罩里');
+      }
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner' || m.sender === 'user'; })) {
+        throw new Error('哄人时向聊天投递了普通消息');
+      }
+
+      // 8) 心软值满 100 提前放出：弹窗回应，系统提示无表情，不发普通消息，过期活动重排
+      for (var ki = 0; ki < 6; ki++) overlay.querySelector('#rd-knock-btn').click();
+      if (!cA.reverseDarkroom || cA.reverseDarkroom.softness !== 95) {
+        throw new Error('连续敲门累积心软值不正确（应为 95）');
+      }
+      overlay.querySelector('#rd-knock-btn').click();
+      if (cA.reverseDarkroom || reverseDarkroomBlocks(cA.id) || darkroomBlocks(cA.id)) {
+        throw new Error('心软值满 100 没有提前放出');
+      }
+      if (document.getElementById('reverse-darkroom-overlay')) {
+        throw new Error('提前放出后反向小黑屋遮罩没有消失');
+      }
+      var popup = document.getElementById('darkroom-popup-mask');
+      if (!popup) throw new Error('提前放出后没有弹出回应弹窗');
+      if (popup.querySelector('.darkroom-sheet-title').textContent !== '你哄好了 TA') {
+        throw new Error('提前放出弹窗标题不正确');
+      }
+      var relText = popup.querySelector('.darkroom-popup-text').textContent;
+      if (REVERSE_DARKROOM_EARLY_RELEASE_LINES.indexOf(relText) === -1) {
+        throw new Error('提前放出弹窗文案不正确');
+      }
+      if (emojiRe.test(relText)) throw new Error('提前放出弹窗文案带了表情');
+      sysMsgs = messagesByContact[cA.id].filter(function (m) { return m.sender === 'system'; });
+      lastSys = sysMsgs[sysMsgs.length - 1];
+      if (!lastSys || lastSys.text !== '你哄好了 TA，小黑屋的门打开了') {
+        throw new Error('提前放出系统提示不正确');
+      }
+      if (emojiRe.test(lastSys.text)) throw new Error('提前放出系统提示带了表情');
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner' || m.sender === 'user'; })) {
+        throw new Error('提前放出时向聊天投递了普通消息');
+      }
+      if (!(partnerActivities[cA.id]['reverse-questionnaire'] > Date.now())) {
+        throw new Error('反向小黑屋放出后过期活动没有重新排期');
+      }
+      popup.querySelector('.darkroom-btn').click();
+      if (document.getElementById('darkroom-popup-mask')) throw new Error('提前放出弹窗无法关闭');
+
+      // 9) 到点自动放出：走普通小黑屋同一个 tick，弹窗回应，同样不发普通消息
+      if (!reverseDarkroomConfine(cA.id, { minutes: 5, skipNotify: true, skipSound: true })) {
+        throw new Error('反向小黑屋二次关入失败');
+      }
+      overlay = document.getElementById('reverse-darkroom-overlay');
+      if (!overlay) throw new Error('二次关入后没有出现反向小黑屋遮罩');
+      cA.reverseDarkroom.until = Date.now() - 1;
+      darkroomTick();
+      if (cA.reverseDarkroom || reverseDarkroomBlocks(cA.id)) {
+        throw new Error('反向小黑屋到点没有自动放出');
+      }
+      if (document.getElementById('reverse-darkroom-overlay')) {
+        throw new Error('到点自动放出后反向小黑屋遮罩没有消失');
+      }
+      popup = document.getElementById('darkroom-popup-mask');
+      if (!popup) throw new Error('到点自动放出后没有弹出回应弹窗');
+      if (popup.querySelector('.darkroom-sheet-title').textContent !== '时间到，TA 把你放出来了') {
+        throw new Error('自动放出弹窗标题不正确');
+      }
+      var autoText = popup.querySelector('.darkroom-popup-text').textContent;
+      if (REVERSE_DARKROOM_AUTO_RELEASE_LINES.indexOf(autoText) === -1) {
+        throw new Error('自动放出弹窗文案不正确');
+      }
+      if (emojiRe.test(autoText)) throw new Error('自动放出弹窗文案带了表情');
+      sysMsgs = messagesByContact[cA.id].filter(function (m) { return m.sender === 'system'; });
+      lastSys = sysMsgs[sysMsgs.length - 1];
+      if (!lastSys || lastSys.text !== '小黑屋到点了，TA 把你放了出来') {
+        throw new Error('自动放出系统提示不正确');
+      }
+      if (emojiRe.test(lastSys.text)) throw new Error('自动放出系统提示带了表情');
+      if (messagesByContact[cA.id].some(function (m) { return m.sender === 'partner' || m.sender === 'user'; })) {
+        throw new Error('自动放出时向聊天投递了普通消息');
+      }
+      popup.querySelector('.darkroom-btn').click();
+      if (document.getElementById('darkroom-popup-mask')) throw new Error('自动放出弹窗无法关闭');
+
+      // 10) 后台原生通知补投递：按通知时间建立状态；已过期的不补；其他梦角不弹当前遮罩
+      var nres = receivePartnerReverseDarkroom(cB.id, Date.now() - 1000);
+      if (!nres || !cB.reverseDarkroom || !reverseDarkroomBlocks(cB.id)) {
+        throw new Error('后台补投递没有建立反向小黑屋状态');
+      }
+      if (cB.reverseDarkroom.minutes !== 10) throw new Error('后台补投递关入时长不正确');
+      if (document.getElementById('reverse-darkroom-overlay')) {
+        throw new Error('后台补投递其他梦角时误弹了当前聊天遮罩');
+      }
+      sysMsgs = messagesByContact[cB.id].filter(function (m) { return m.sender === 'system'; });
+      lastSys = sysMsgs[sysMsgs.length - 1];
+      if (!lastSys || lastSys.text !== 'TA 把你关进了小黑屋，最多关 10 分钟') {
+        throw new Error('后台补投递关入系统提示不正确');
+      }
+      if (receivePartnerReverseDarkroom(cA.id, Date.now() - 60 * 60000) !== null) {
+        throw new Error('已过期的后台补投递仍关入了反向小黑屋');
+      }
+      reverseDarkroomRelease(cB.id, { auto: true });
+      if (typeof darkroomClosePopup === 'function') darkroomClosePopup();
+      if (cB.reverseDarkroom || reverseDarkroomBlocks(cB.id)) throw new Error('清理反向小黑屋状态失败');
+
+      // 11) 伙伴活动 run：到期后能把用户关进去
+      actDef.run(cA);
+      if (!cA.reverseDarkroom || !reverseDarkroomBlocks(cA.id)) {
+        throw new Error('梦角主动活动没有把用户关进反向小黑屋');
+      }
+      reverseDarkroomRelease(cA.id, { auto: true });
+      if (typeof darkroomClosePopup === 'function') darkroomClosePopup();
+
+      return {
+        status: 'pass',
+        detail: '随机关入与 5~15 分钟时长、全屏遮罩、敲门/哄人加心软值、满 100 提前放出、到点自动放出、与普通小黑屋互斥、其他梦角不受影响均正常'
+      };
+    } finally {
+      if (chatView && !hadChatActive) chatView.classList.remove('active');
+      try { reverseDarkroomCloseOverlay(); } catch (e) {}
+      try { if (typeof darkroomClosePopup === 'function') darkroomClosePopup(); } catch (e) {}
+      try { if (typeof _closeDarkroomSheet === 'function') _closeDarkroomSheet(); } catch (e) {}
+    }
   }).then(null, _scFlowFail);
 }
 
