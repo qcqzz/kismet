@@ -53,6 +53,7 @@ function initHome() {
     }
     else if (act === 'p3edit') editHomeP3Field(el.dataset.field);
     else if (act === 'p3avatar') openHomeP3AvatarSheet();
+    else if (act === 'p3img') openHomeP3ImgSheet(el.dataset.slot);
     else if (act === 'p3deco') toast((el.dataset.label || '这个') + '按钮仅作装饰');
   });
 
@@ -291,7 +292,9 @@ var _P3_ICON = {
   share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg>',
   more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.6" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="18.4" r="1.9"/></svg>',
   sort: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 19.6c.9-3.6 3.6-5.5 7.2-5.5s6.3 1.9 7.2 5.5z"/></svg>'
+  user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 19.6c.9-3.6 3.6-5.5 7.2-5.5s6.3 1.9 7.2 5.5z"/></svg>',
+  // 视频区 / 两张缩略图未设图时的占位图标
+  image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="4.4" width="17.6" height="15.2" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="8.6" cy="9.6" r="1.6" fill="currentColor"/><path d="M4.7 17.1l4.8-4.3 3.4 3 2.6-2.2 4 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>'
 };
 
 function _p3Ctrl(label, icon) {
@@ -329,6 +332,9 @@ function renderHomePage3() {
   var lk = _p3Text('likes'), sh = _p3Text('shares'), sub = _p3Text('subscribe');
   var chd = _p3Text('commentsHead'), srt = _p3Text('sort'), ctp = _p3Text('commentTip');
   var avatar = settings.homeP3Avatar || '';
+  var videoImg = settings.homeP3VideoImg || '';
+  var thumbAImg = settings.homeP3ThumbAImg || '';
+  var thumbBImg = settings.homeP3ThumbBImg || '';
   var apps = HOME_P3_APPS.map(_p3AppHtml).join('');
   fit.innerHTML =
     '<div class="home-p3">' +
@@ -378,7 +384,9 @@ function renderHomePage3() {
         '</div>' +
         '<div class="p3-body">' +
           '<div class="p3-maincol">' +
-            '<div class="p3-video" data-act="p3deco" data-label="视频">' +
+            '<div class="p3-video' + (videoImg ? ' has-img' : '') + '" data-act="p3img" data-slot="video"' +
+              (videoImg ? ' style="background-image:url(' + escapeHtml(videoImg) + ')"' : '') + '>' +
+              '<span class="p3-ph" aria-hidden="true">' + _P3_ICON.image + '</span>' +
               '<span class="p3-progress" aria-hidden="true"><i></i></span>' +
               '<div class="p3-controls">' +
                 '<span class="p3-ctl-group">' +
@@ -416,8 +424,12 @@ function renderHomePage3() {
             '</button>' +
           '</div>' +
           '<div class="p3-rail">' +
-            '<div class="p3-thumb p3-thumb-a" data-act="p3deco" data-label="缩略图"></div>' +
-            '<div class="p3-thumb p3-thumb-b" data-act="p3deco" data-label="缩略图"></div>' +
+            '<div class="p3-thumb p3-thumb-a' + (thumbAImg ? ' has-img' : '') + '" data-act="p3img" data-slot="thumbA"' +
+              (thumbAImg ? ' style="background-image:url(' + escapeHtml(thumbAImg) + ')"' : '') + '>' +
+              '<span class="p3-ph" aria-hidden="true">' + _P3_ICON.image + '</span></div>' +
+            '<div class="p3-thumb p3-thumb-b' + (thumbBImg ? ' has-img' : '') + '" data-act="p3img" data-slot="thumbB"' +
+              (thumbBImg ? ' style="background-image:url(' + escapeHtml(thumbBImg) + ')"' : '') + '>' +
+              '<span class="p3-ph" aria-hidden="true">' + _P3_ICON.image + '</span></div>' +
           '</div>' +
         '</div>' +
       '</div>' +
@@ -494,6 +506,54 @@ function pickHomeP3Avatar() {
       saveData();
       renderHome();
       toast('频道头像已更换');
+    });
+  };
+  input.click();
+}
+
+// 第三页三个图框（视频区 + 右上 / 右下缩略图）：默认灰底占位，点一下可换自己的图
+var _P3_IMG_SLOTS = {
+  video:  { key: 'homeP3VideoImg',  title: '视频封面',   pick: '上传视频封面', kind: 'p3video' },
+  thumbA: { key: 'homeP3ThumbAImg', title: '右上缩略图', pick: '上传缩略图',   kind: 'p3thumbA' },
+  thumbB: { key: 'homeP3ThumbBImg', title: '右下缩略图', pick: '上传缩略图',   kind: 'p3thumbB' }
+};
+
+function openHomeP3ImgSheet(slot) {
+  var cfg = _P3_IMG_SLOTS[slot];
+  if (!cfg) return;
+  var has = !!settings[cfg.key];
+  var items = [{
+    label: '<i class="fas fa-image"></i> ' + (has ? '更换图片' : cfg.pick),
+    act: 'pick'
+  }];
+  if (has) items.push({ label: '<i class="fas fa-rotate-left"></i> 恢复默认占位图', act: 'clear' });
+  items.push({ label: '取消', act: 'cancel', cancel: true });
+
+  showSheet(cfg.title, items, function (act) {
+    if (act === 'pick') pickHomeP3Img(cfg);
+    else if (act === 'clear') {
+      settings[cfg.key] = '';
+      saveData();
+      renderHome();
+      toast('已恢复默认占位图');
+    }
+  });
+}
+
+function pickHomeP3Img(cfg) {
+  var input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = function () {
+    var file = input.files && input.files[0];
+    this.value = '';
+    if (!file) return;
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
+    openCropper(file, cfg.kind, function (dataUrl) {
+      settings[cfg.key] = dataUrl;
+      saveData();
+      renderHome();
+      toast(cfg.title + '已更换');
     });
   };
   input.click();

@@ -110,6 +110,9 @@ var DEFAULT_SETTINGS = {
   homeP3CommentsHead: '',      // 评论区标题文字
   homeP3Sort: '',              // 排序文字
   homeP3CommentTip: '',        // 评论输入提示文字
+  homeP3VideoImg: '',          // 视频区图片（dataURL，空 = 灰色占位图）
+  homeP3ThumbAImg: '',         // 右上缩略图（dataURL，空 = 灰色占位图）
+  homeP3ThumbBImg: '',         // 右下缩略图（dataURL，空 = 灰色占位图）
   bubblePreset: 'classic',     // 聊天气泡画廊预设 id（见 bubblecss.js）
   bubbleMode: 'preset',       // preset=套用预设（预设即最终样式） / custom=自定义 CSS（完全不套用预设）
   bubbleCss: '',              // 手写的气泡 CSS（仅 bubbleMode==='custom' 时生效）

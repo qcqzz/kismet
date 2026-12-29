@@ -19,7 +19,11 @@ var CROP_PRESETS = {
   chatbg: { ratio: 9 / 16, w: 1080, h: 1920, label: '背景', ratioText: '9:16' },
   // 第二页资料卡的封面是一条窄带，套 16:9 会被强行放大、取景全丢，
   // 所以按显示区给一个 8:3，裁出来和看到的几乎一致。
-  p2cover: { ratio: 8 / 3, w: 1200, h: 450, label: '封面', ratioText: '8:3' }
+  p2cover: { ratio: 8 / 3, w: 1200, h: 450, label: '封面', ratioText: '8:3' },
+  // 第三页视频区的 4:3、右上缩略图的 1.12:1、右下长缩略图的 1:2，按各自方框实际比例裁。
+  p3video:  { ratio: 4 / 3, w: 960, h: 720,  label: '视频封面', ratioText: '4:3' },
+  p3thumbA: { ratio: 1.12,  w: 672, h: 600,  label: '右上缩略图', ratioText: '1.12:1' },
+  p3thumbB: { ratio: 0.5,   w: 600, h: 1200, label: '右下缩略图', ratioText: '1:2' }
 };
 
 // 打开裁剪器。file 选好的原图，kind 取 CROP_PRESETS 的键，
