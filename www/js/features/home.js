@@ -49,7 +49,7 @@ function initHome() {
     else if (act === 'p3app') {
       var p3 = el.dataset.p3;
       if (p3 === 'study') showView('study');
-      else if (p3 === 'realm') toast((el.dataset.name || '这个入口') + '正在筹备中，敬请期待');
+      else if (p3 === 'realm') showView('realm');
       else toast('这个位置还在等你来定');
     }
     else if (act === 'p3edit') editHomeP3Field(el.dataset.field);

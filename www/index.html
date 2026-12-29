@@ -259,6 +259,16 @@
     <main class="app-page study-page" id="study-body"></main>
   </div>
 
+  <!-- ===== 灵境（塔罗 / 雷诺曼 · 仅抽牌不作解读，见 realm.js） ===== -->
+  <div id="view-realm" class="view">
+    <header class="wx-header">
+      <button class="wx-back" id="realm-back-btn">‹</button>
+      <div class="wx-title">灵境</div>
+      <button class="wx-btn" id="realm-history-btn" title="抽牌记录" aria-label="抽牌记录"><i class="fa-solid fa-clock-rotate-left"></i></button>
+    </header>
+    <main class="app-page realm-page" id="realm-body"></main>
+  </div>
+
   <!-- ===== 底部导航（四格：聊天/朋友圈/信件/设置，悬浮于主页下方） ===== -->
   <nav class="bottom-nav" id="bottom-nav">
     <button class="nav-item" data-nav="chat">
@@ -684,6 +694,7 @@
   <script src="js/features/period.js"></script>
   <script src="js/features/schedule.js"></script>
   <script src="js/features/study.js"></script>
+  <script src="js/features/realm.js"></script>
   <script src="js/lib/qrcode.js"></script>
   <script src="js/features/netease.js"></script>
   <script src="js/features/entertainment.js"></script>
