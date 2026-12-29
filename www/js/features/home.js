@@ -51,6 +51,9 @@ function initHome() {
       if (p3 === 'study' || p3 === 'realm') toast((el.dataset.name || '这个入口') + '正在筹备中，敬请期待');
       else toast('这个位置还在等你来定');
     }
+    else if (act === 'p3edit') editHomeP3Field(el.dataset.field);
+    else if (act === 'p3avatar') openHomeP3AvatarSheet();
+    else if (act === 'p3deco') toast((el.dataset.label || '这个') + '按钮仅作装饰');
   });
 
   // 方框长按 → 编辑背景图
@@ -274,7 +277,28 @@ function p2AppHtml(app, name, svg) {
   '</button>';
 }
 
-// 第三页：栖心小筑（沿用第二页的卡片 + 玻璃图标风格；书房 / 灵境先占位，另外两个待定）
+// 第三页：卡片组件替换原来的「栖心小筑」（工具栏 / 标题数据 / 视频与侧栏缩略图 / 互动 / 评论区）
+// 卡片里的文字都能点开改；图标按钮仅作装饰；下方四个功能入口保持不变
+var _P3_ICON = {
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.6" y="5" width="3.8" height="14" rx="1.2"/><rect x="13.6" y="5" width="3.8" height="14" rx="1.2"/></svg>',
+  next: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 5.8v12.4a.7.7 0 0 0 1.1.6l8.6-6.2a.7.7 0 0 0 0-1.2L7.3 5.2a.7.7 0 0 0-1.1.6z"/><rect x="17" y="5" width="2.4" height="14" rx="1"/></svg>',
+  volume: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.6h3.1L12 5.8v12.4l-4.9-3.8H4z"/><path d="M15.2 8.6a5 5 0 0 1 0 6.8M17.8 6.2a8.4 8.4 0 0 1 0 11.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  cc: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.2" y="4.6" width="19.6" height="14.8" rx="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10.4 9.6a2.8 2.8 0 1 0 0 4.8M16.4 9.6a2.8 2.8 0 1 0 0 4.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.1" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>',
+  pip: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/><rect x="11.5" y="11.5" width="7" height="4.8" rx="1.2"/></svg>',
+  full: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 9.2V4.2h5M14.8 4.2h5v5M19.8 14.8v5h-5M9.2 19.8h-5v-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>',
+  share: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11z"/></svg>',
+  more: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5.6" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="12" cy="18.4" r="1.9"/></svg>',
+  sort: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M7 12h10M10 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  user: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.8 19.6c.9-3.6 3.6-5.5 7.2-5.5s6.3 1.9 7.2 5.5z"/></svg>'
+};
+
+function _p3Ctrl(label, icon) {
+  return '<button class="p3-ctl" type="button" data-act="p3deco" data-label="' + label + '" aria-label="' + label + '">' + icon + '</button>';
+}
+
+// 第三页底部四个功能入口（沿用第二页卡片下的图标风格；书房 / 灵境先占位，另外两个待定）
 var _P3_ICON_PLUS = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.2"/><path d="M12 8.6v6.8M8.6 12h6.8"/></svg>';
 var HOME_P3_APPS = [
   {
@@ -300,46 +324,179 @@ function _p3AppHtml(app) {
 function renderHomePage3() {
   var fit = document.getElementById('home-fit-2');
   if (!fit) return;
+  var q = _p3Text('search'), ti = _p3Text('title'), ch = _p3Text('channel'), sb = _p3Text('subs');
+  var vw = _p3Text('views'), cm = _p3Text('comments'), tm = _p3Text('time');
+  var lk = _p3Text('likes'), sh = _p3Text('shares'), sub = _p3Text('subscribe');
+  var chd = _p3Text('commentsHead'), srt = _p3Text('sort'), ctp = _p3Text('commentTip');
+  var avatar = settings.homeP3Avatar || '';
   var apps = HOME_P3_APPS.map(_p3AppHtml).join('');
   fit.innerHTML =
     '<div class="home-p3">' +
       '<div class="p3-hero">' +
-        '<div class="p3-card">' +
-          '<div class="p3-cover">' +
-            '<div class="p3-art" aria-hidden="true">' +
-              '<svg viewBox="38 10 104 104" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">' +
-                '<circle cx="92" cy="58" r="43" stroke-dasharray="2 7"/>' +
-                '<path d="M101 31a27 27 0 1 0 25 39 22 22 0 1 1-25-39z"/>' +
-                '<path d="M124 30l2.1 6.4 6.4 2.1-6.4 2.1-2.1 6.4-2.1-6.4-6.4-2.1 6.4-2.1z"/>' +
-                '<path d="M67 93l1.4 4.2 4.2 1.4-4.2 1.4-1.4 4.2-1.4-4.2-4.2-1.4 4.2-1.4z"/>' +
-                '<circle cx="116" cy="92" r="2.4"/>' +
-                '<circle cx="57" cy="33" r="1.8"/>' +
-                '<path d="M40 73c8-8 14-8 22 0" opacity=".55"/>' +
-              '</svg>' +
+      '<div class="p3-card">' +
+        '<div class="p3-bar">' +
+          '<button class="p3-bar-ico" type="button" data-act="p3deco" data-label="菜单" aria-label="菜单">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>' +
+          '</button>' +
+          '<span class="p3-logo" aria-hidden="true">' +
+            '<svg viewBox="0 0 28 20"><rect x="1" y="1" width="26" height="18" rx="5.5"/><path d="M11.4 6.2l6.6 3.8-6.6 3.8z"/></svg>' +
+          '</span>' +
+          '<button class="p3-search' + (q.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="search">' +
+            '<span class="p3-search-t">' + q.t + '</span>' +
+            '<span class="p3-search-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.6"/><path d="M16 16l4.4 4.4"/></svg></span>' +
+          '</button>' +
+          '<button class="p3-bar-ico" type="button" data-act="p3deco" data-label="麦克风" aria-label="麦克风">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.2" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>' +
+          '</button>' +
+        '</div>' +
+        '<div class="p3-info">' +
+          '<div class="p3-main">' +
+            '<button class="p3-title' + (ti.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="title">' + ti.t + '</button>' +
+            '<div class="p3-chan">' +
+              '<button class="p3-chan-ava' + (avatar ? '' : ' is-empty') + '" type="button" data-act="p3avatar" aria-label="编辑频道头像">' +
+                (avatar
+                  ? '<img src="' + escapeHtml(avatar) + '" alt="">'
+                  : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.4" r="3.4"/><path d="M5.2 19.4c1-3.5 3.6-5.3 6.8-5.3s5.8 1.8 6.8 5.3"/></svg>') +
+              '</button>' +
+              '<div class="p3-chan-meta">' +
+                '<button class="p3-chan-name' + (ch.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="channel">' + ch.t + '</button>' +
+                '<button class="p3-chan-subs' + (sb.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="subs">' + sb.t + '</button>' +
+              '</div>' +
             '</div>' +
           '</div>' +
-          '<div class="p3-body">' +
-            '<div class="p3-emblem" aria-hidden="true">' +
-              '<svg viewBox="0 0 24 24">' +
-                '<path d="M12 3.6l2.2 6.2 6.2 2.2-6.2 2.2L12 20.4l-2.2-6.2L3.6 12l6.2-2.2z"/>' +
-                '<path d="M18.6 3.4l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z"/>' +
-              '</svg>' +
-            '</div>' +
-            '<div class="p3-head">' +
-              '<div class="p3-name">栖心小筑</div>' +
-              '<div class="p3-handle">第三页 · 书房与灵境</div>' +
-            '</div>' +
-            '<div class="p3-fade">' +
-              '<div class="p3-sign">把喜欢的事，慢慢收进这里。</div>' +
-              '<div class="p3-meta"><i class="fas fa-star"></i> 一室清欢 · 半窗月色</div>' +
-            '</div>' +
+          '<div class="p3-stats">' +
+            '<button class="p3-stat' + (vw.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="views">' +
+              '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5.2" width="18" height="13.6" rx="3"/><path d="M10.2 9.2l5 2.8-5 2.8z" fill="currentColor" stroke="none"/></svg><span>' + vw.t + '</span>' +
+            '</button>' +
+            '<button class="p3-stat' + (cm.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="comments">' +
+              '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.4" y="4.4" width="17.2" height="15.2" rx="3.2"/><path d="M7.4 9.2h9.2M7.4 12.2h9.2M7.4 15.2h5.4"/></svg><span>' + cm.t + '</span>' +
+            '</button>' +
+            '<button class="p3-stat p3-stat-time' + (tm.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="time">' +
+              '<span>' + tm.t + '</span>' +
+            '</button>' +
           '</div>' +
         '</div>' +
+        '<div class="p3-body">' +
+          '<div class="p3-maincol">' +
+            '<div class="p3-video" data-act="p3deco" data-label="视频">' +
+              '<span class="p3-progress" aria-hidden="true"><i></i></span>' +
+              '<div class="p3-controls">' +
+                '<span class="p3-ctl-group">' +
+                  _p3Ctrl('暂停', _P3_ICON.pause) +
+                  _p3Ctrl('下一个', _P3_ICON.next) +
+                  _p3Ctrl('音量', _P3_ICON.volume) +
+                '</span>' +
+                '<span class="p3-ctl-group">' +
+                  _p3Ctrl('字幕', _P3_ICON.cc) +
+                  _p3Ctrl('设置', _P3_ICON.gear) +
+                  _p3Ctrl('小窗播放', _P3_ICON.pip) +
+                  _p3Ctrl('全屏', _P3_ICON.full) +
+                '</span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="p3-actions">' +
+              '<span class="p3-react">' +
+                '<button class="p3-act p3-like" type="button" data-act="p3deco" data-label="点赞" aria-label="点赞">' + _P3_ICON.heart + '</button>' +
+                '<button class="p3-count' + (lk.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="likes">' + lk.t + '</button>' +
+              '</span>' +
+              '<span class="p3-react">' +
+                '<button class="p3-act p3-share" type="button" data-act="p3deco" data-label="分享" aria-label="分享">' + _P3_ICON.share + '</button>' +
+                '<button class="p3-count' + (sh.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="shares">' + sh.t + '</button>' +
+              '</span>' +
+              '<button class="p3-sub' + (sub.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="subscribe">' + sub.t + '</button>' +
+              '<button class="p3-act p3-more" type="button" data-act="p3deco" data-label="更多" aria-label="更多">' + _P3_ICON.more + '</button>' +
+            '</div>' +
+            '<div class="p3-chead">' +
+              '<button class="p3-chead-t' + (chd.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="commentsHead">' + chd.t + '</button>' +
+              '<button class="p3-sort' + (srt.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="sort">' + _P3_ICON.sort + '<span>' + srt.t + '</span></button>' +
+            '</div>' +
+            '<button class="p3-cinput' + (ctp.ph ? ' is-ph' : '') + '" type="button" data-act="p3edit" data-field="commentTip">' +
+              '<span class="p3-cava" aria-hidden="true">' + _P3_ICON.user + '</span>' +
+              '<span class="p3-cinput-t">' + ctp.t + '</span>' +
+            '</button>' +
+          '</div>' +
+          '<div class="p3-rail">' +
+            '<div class="p3-thumb p3-thumb-a" data-act="p3deco" data-label="缩略图"></div>' +
+            '<div class="p3-thumb p3-thumb-b" data-act="p3deco" data-label="缩略图"></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
       '</div>' +
       '<div class="p3-lower">' +
         '<div class="p3-grid">' + apps + '</div>' +
       '</div>' +
     '</div>';
+}
+
+// 第三页卡片里的文字：都可以点一下改，留空就退回占位提示
+var _P3_FIELDS = {
+  search:       { key: 'homeP3Search',       title: '搜索框文字',   ph: '点这里写搜索词' },
+  title:        { key: 'homeP3Title',        title: '视频标题',     ph: '点这里写标题' },
+  views:        { key: 'homeP3Views',        title: '播放量',       ph: '播放量' },
+  comments:     { key: 'homeP3Comments',     title: '顶部评论数',   ph: '评论数' },
+  time:         { key: 'homeP3Time',         title: '日期时间',     ph: '日期时间' },
+  channel:      { key: 'homeP3Channel',      title: '频道名',       ph: '频道名' },
+  subs:         { key: 'homeP3Subs',         title: '订阅数',       ph: '订阅数' },
+  likes:        { key: 'homeP3Likes',        title: '点赞数',       ph: '点赞数' },
+  shares:       { key: 'homeP3Shares',       title: '分享数',       ph: '分享数' },
+  subscribe:    { key: 'homeP3Subscribe',    title: '订阅按钮文字', ph: '订阅' },
+  commentsHead: { key: 'homeP3CommentsHead', title: '评论区标题',   ph: '评论区' },
+  sort:         { key: 'homeP3Sort',         title: '排序文字',     ph: '排序' },
+  commentTip:   { key: 'homeP3CommentTip',   title: '评论输入提示', ph: '写条评论…' }
+};
+
+function _p3Text(field) {
+  var f = _P3_FIELDS[field];
+  var v = f ? String(settings[f.key] || '').trim() : '';
+  return { t: escapeHtml(v || (f ? f.ph : '')), ph: !v };
+}
+
+function editHomeP3Field(field) {
+  var f = _P3_FIELDS[field];
+  if (!f) return;
+  confirmModal(f.title, '留空就显示占位提示', function (v) {
+    settings[f.key] = (v || '').trim();
+    saveData();
+    renderHome();
+  }, { input: settings[f.key] || '' });
+}
+
+function openHomeP3AvatarSheet() {
+  var items = [{
+    label: '<i class="fas fa-image"></i> ' + (settings.homeP3Avatar ? '更换频道头像' : '上传频道头像'),
+    act: 'pick'
+  }];
+  if (settings.homeP3Avatar) items.push({ label: '<i class="fas fa-rotate-left"></i> 恢复默认头像', act: 'clear' });
+  items.push({ label: '取消', act: 'cancel', cancel: true });
+
+  showSheet('频道头像', items, function (act) {
+    if (act === 'pick') pickHomeP3Avatar();
+    else if (act === 'clear') {
+      settings.homeP3Avatar = '';
+      saveData();
+      renderHome();
+      toast('已恢复默认头像');
+    }
+  });
+}
+
+function pickHomeP3Avatar() {
+  var input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.onchange = function () {
+    var file = input.files && input.files[0];
+    this.value = '';
+    if (!file) return;
+    if (file.size > MAX_IMAGE_SIZE) { toast('图片请小于 ' + imageLimitLabel()); return; }
+    openCropper(file, 'avatar', function (dataUrl) {
+      settings.homeP3Avatar = dataUrl;
+      saveData();
+      renderHome();
+      toast('频道头像已更换');
+    });
+  };
+  input.click();
 }
 
 function renderHome() {

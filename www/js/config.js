@@ -95,6 +95,21 @@ var DEFAULT_SETTINGS = {
   homeP2CapA: '',              // 第二页左侧第一个胶囊文字
   homeP2CapB: '',              // 第二页左侧第二个胶囊文字
   homeP2Cover: '',             // 第二页资料卡上半部分的封面图（dataURL）
+  // —— 主页第三页：仿视频页整张卡片（留空 = 显示占位提示） ——
+  homeP3Search: '',            // 搜索框文字
+  homeP3Title: '',             // 视频标题
+  homeP3Views: '',             // 播放量文字
+  homeP3Comments: '',          // 顶部评论数文字
+  homeP3Time: '',              // 日期时间文字
+  homeP3Channel: '',           // 频道名
+  homeP3Subs: '',              // 订阅数文字
+  homeP3Avatar: '',            // 频道头像（dataURL，空 = 灰色占位头像）
+  homeP3Likes: '',             // 点赞数文字
+  homeP3Shares: '',            // 分享数文字
+  homeP3Subscribe: '',         // 订阅按钮文字
+  homeP3CommentsHead: '',      // 评论区标题文字
+  homeP3Sort: '',              // 排序文字
+  homeP3CommentTip: '',        // 评论输入提示文字
   bubblePreset: 'classic',     // 聊天气泡画廊预设 id（见 bubblecss.js）
   bubbleMode: 'preset',       // preset=套用预设（预设即最终样式） / custom=自定义 CSS（完全不套用预设）
   bubbleCss: '',              // 手写的气泡 CSS（仅 bubbleMode==='custom' 时生效）
