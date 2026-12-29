@@ -1,7 +1,7 @@
 /* ============ 字卡传讯 · 灵境（塔罗 / 雷诺曼，仅抽牌不作解读） ============ */
 /*
  * 数据：
- *   Storage 键 realmHistory：抽牌记录（最新在前，最多 50 条，随整机备份）
+ *   Storage 键 realmHistory：抽牌记录（最新在前，全部保存，随整机备份）
  *     [{ id, deck: 'tarot'|'lenormand', spreadId, question, at, cards: [{ id, rev }] }]
  *   牌面图片：img/realm/tarot/00.jpg ~ 77.jpg（Rider–Waite 1910 经典塔罗，公有领域）
  *            img/realm/lenormand/01.jpg ~ 36.jpg（经典小雷诺曼牌面，公有领域）
@@ -15,7 +15,6 @@
   window.__KismetRealmLoaded = true;
 
   var KEY_HISTORY = 'realmHistory';
-  var MAX_HISTORY = 50;
   var MAX_QUESTION = 120;
   var IMG_BASE = 'img/realm/';
   var SHUFFLE_MS = 820;
@@ -195,7 +194,7 @@
     try { raw = Storage.get(KEY_HISTORY); } catch (e) { raw = null; }
     if (!Array.isArray(raw)) return [];
     var out = [];
-    for (var i = 0; i < raw.length && out.length < MAX_HISTORY; i++) {
+    for (var i = 0; i < raw.length; i++) {
       var e = raw[i];
       if (!e || typeof e !== 'object') continue;
       var deck = DECKS[e.deck];
@@ -226,7 +225,7 @@
   function saveHistory(entry) {
     var list = loadHistory();
     list.unshift(entry);
-    try { Storage.set(KEY_HISTORY, list.slice(0, MAX_HISTORY)); } catch (e) {}
+    try { Storage.set(KEY_HISTORY, list); } catch (e) {}
   }
   function removeHistoryEntry(id) {
     var list = loadHistory().filter(function (e) { return e.id !== id; });
@@ -283,7 +282,7 @@
     var list = loadHistory();
     var h = '<div class="rm-sheet-head">' +
       '<div><div class="rm-sheet-title">抽牌记录</div>' +
-      '<div class="rm-sheet-sub">最近 50 次 · 仅保存在本机' + (list.length ? ' · 共 ' + list.length + ' 条' : '') + '</div></div>' +
+      '<div class="rm-sheet-sub">全部保存 · 仅保存在本机' + (list.length ? ' · 共 ' + list.length + ' 条' : '') + '</div></div>' +
       '<button type="button" class="rm-icon-btn" data-act="sheetClose" aria-label="关闭">' + ICON_X + '</button>' +
     '</div>';
     if (!list.length) {
