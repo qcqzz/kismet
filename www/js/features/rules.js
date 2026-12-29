@@ -2586,6 +2586,47 @@ function _importBlobStore(dbName, storeName, map) {
   });
 }
 
+// 书房正文（IndexedDB kismet_study / books）：书架元数据随 storage 一起备份，正文单独带上
+function _exportStudyStore() {
+  return _backupOpenDB('kismet_study', 'books').then(function (db) {
+    return new Promise(function (resolve, reject) {
+      var out = {};
+      var tx = db.transaction('books', 'readonly');
+      var req = tx.objectStore('books').openCursor();
+      req.onsuccess = function () {
+        var cur = req.result;
+        if (!cur) return;
+        out[cur.key] = cur.value;
+        cur.continue();
+      };
+      req.onerror = function () { reject(req.error); };
+      tx.oncomplete = function () { resolve(out); };
+      tx.onerror = function () { reject(tx.error); };
+      tx.onabort = function () { reject(tx.error); };
+    });
+  }).catch(function (e) {
+    console.warn('[backup] 导出书房书籍失败:', e);
+    return {};
+  });
+}
+
+function _importStudyStore(map) {
+  var keys = Object.keys(map || {});
+  if (!keys.length) return Promise.resolve();
+  return _backupOpenDB('kismet_study', 'books').then(function (db) {
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction('books', 'readwrite');
+      var store = tx.objectStore('books');
+      keys.forEach(function (k) {
+        if (map[k] && Array.isArray(map[k].paragraphs)) store.put(map[k], k);
+      });
+      tx.oncomplete = function () { resolve(); };
+      tx.onerror = function () { reject(tx.error); };
+      tx.onabort = function () { reject(tx.error); };
+    });
+  });
+}
+
 function _exportCompanionStore() {
   if (!window.localforage || typeof localforage.keys !== 'function') return Promise.resolve({});
   return localforage.keys().then(function (keys) {
@@ -2676,6 +2717,7 @@ async function buildBackupData() {
     data.companion = await _exportCompanionStore();
     data.audio = await _exportBlobStore('kismet_audio', 'tracks');
     data.entMedia = await _exportBlobStore('kismet_ent_media', 'files');
+    data.study = await _exportStudyStore();
     return data;
 }
 
@@ -2851,6 +2893,10 @@ async function _restoreBackup(data) {
     if (data.entMedia) {
       try { await _importBlobStore('kismet_ent_media', 'files', data.entMedia); }
       catch (e) { mediaFailed.push('影院素材'); console.warn('[import] 影院素材恢复失败:', e); }
+    }
+    if (data.study) {
+      try { await _importStudyStore(data.study); }
+      catch (e) { mediaFailed.push('书房书籍'); console.warn('[import] 书房书籍恢复失败:', e); }
     }
     if (mediaFailed.length) {
       // 留给重启后的提示：主数据已经恢复，只是部分媒体需要重新导入

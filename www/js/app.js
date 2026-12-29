@@ -386,7 +386,7 @@
   var NAV_FOR_VIEW = {
     home: null, contacts: 'chat', chat: 'chat', contactinfo: 'chat',
     moments: 'moments', letters: 'letters', settings: 'settings',
-    entertainment: null, period: null, schedule: null, games: null
+    entertainment: null, period: null, schedule: null, games: null, study: null
   };
 
   window.showView = function (name) {
@@ -414,6 +414,7 @@
       else if (name === 'schedule' && window.ScheduleApp) ScheduleApp.onShow();
       else if (name === 'entertainment' && window.EntertainmentApp) EntertainmentApp.onShow();
       else if (name === 'games' && window.GamesApp) GamesApp.onShow();
+      else if (name === 'study' && window.StudyApp) StudyApp.onShow();
     } catch (e) { console.warn('[showView] 页面初始化失败:', name, e); }
 
     // 反向小黑屋：只在对应梦角的聊天页盖全屏遮罩，离开聊天页时收起
