@@ -1601,6 +1601,13 @@ function bindSettingsEvents() {
       else if (act === 'importData') importData();
       else if (act === 'resetAll') {
         confirmModal('重置一切', '将删除全部数据（梦角/群聊/消息/字卡/设置）。确定吗？', function () {
+          // 先暂停保存，否则 reload 前的 beforeunload / flushSave 会把内存里的旧数据又写回 localStorage
+          try { if (typeof suspendSaving === 'function') suspendSaving(); } catch (e) {}
+          try { if (typeof notifyResetLedgers === 'function') notifyResetLedgers(); } catch (e) {}
+          try { localStorage.removeItem('kismet_user_cleared_data'); } catch (e) {}
+          try {
+            if (typeof Storage !== 'undefined' && typeof Storage.resetGcHealth === 'function') Storage.resetGcHealth();
+          } catch (e) {}
           Object.keys(localStorage).forEach(function (k) {
             if (k.indexOf(APP_PREFIX) === 0) localStorage.removeItem(k);
           });
@@ -2906,6 +2913,19 @@ async function _restoreBackup(data) {
       try { Storage.set('lastImportMediaWarning', mediaFailed.join('、')); } catch (e) {}
       console.warn('[import] 部分媒体恢复失败，其余数据已就绪:', mediaFailed.join('、'));
     }
+    // 导入成功：主数据写保护的状态按新存档重新判定。
+    // 备份里有真实数据时清掉「用户已清空」标记；确实是空备份则标记允许空存档正常保存。
+    try {
+      var restoredMsgs = fullThreads || storage.messagesByContact;
+      if (typeof _hasRealMainData === 'function' && _hasRealMainData(storage.contacts, restoredMsgs)) {
+        if (typeof clearUserClearedData === 'function') clearUserClearedData();
+      } else if (typeof markUserClearedData === 'function') {
+        markUserClearedData();
+      }
+      if (typeof Storage !== 'undefined' && typeof Storage.resetGcHealth === 'function') Storage.resetGcHealth();
+      // 旧环境的通知账本 / 原生闹钟不再适用，导入后整体清空，重启后按新数据重建
+      if (typeof notifyResetLedgers === 'function') notifyResetLedgers();
+    } catch (e) {}
     // 成功后保持暂停保存，等 location.reload() 让新数据重新加载
   } catch (e) {
     // 失败就恢复正常保存，避免用户继续用的时候所有改动都不落盘

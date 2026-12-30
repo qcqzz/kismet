@@ -264,6 +264,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
     { group: '功能流程', name: '查岗', run: _scCheckCheckin },
     { group: '功能流程', name: '后台通知排期', run: _scCheckNativeSchedule },
+    { group: '功能流程', name: '通知账本', run: _scCheckNotifyLedger },
 
     { group: '功能能力', name: '录音能力', run: _scCheckMic },
     { group: '功能能力', name: '音频播放', run: _scCheckAudio },
@@ -2306,6 +2307,63 @@ function _scCheckNativeSchedule() {
   }).then(null, _scFlowFail);
 }
 
+// 通知账本只读探针：只检查「就绪 / 写保护 / 原生接口 / 已排期任务 / 待补录 / 归档 / 去重」
+// 的状态，不调用 drain / sync、不写任何存储、不改动账本内容。
+function _scCheckNotifyLedger() {
+  if (typeof notifyLedgerSnapshot !== 'function') {
+    return { status: 'fail', detail: '通知账本模块未加载（notifyLedgerSnapshot 缺失）' };
+  }
+  var snap;
+  try { snap = notifyLedgerSnapshot(); } catch (e) {
+    return { status: 'warn', detail: '读取通知账本失败：' + ((e && e.message) || e) };
+  }
+  var status = 'pass';
+  var parts = [];
+  if (!snap.dataReady) {
+    status = 'warn';
+    parts.push('存档未就绪');
+  } else if (snap.mainConfirmed) {
+    parts.push('主数据已确认');
+  } else if (snap.mainState && snap.mainState.userCleared) {
+    parts.push('用户已清空（允许空存档）');
+  } else {
+    parts.push('主数据待确认（写保护生效）');
+  }
+  if (snap.native) {
+    if (!snap.plugin) {
+      status = 'warn';
+      parts.push('原生通知插件缺失');
+    } else if (!snap.hasSyncApi || !snap.hasDrainApi) {
+      status = 'warn';
+      parts.push('原生闹钟接口缺失（请更新 APK）');
+    } else {
+      parts.push('原生闹钟接口可用');
+    }
+    if (snap.armed) parts.push('闹钟已接管（' + snap.tags + ' 个任务）');
+    else if (snap.tags) parts.push('账本记录 ' + snap.tags + ' 个任务（当前未接管）');
+    else parts.push('当前无原生排期');
+  } else {
+    parts.push('浏览器环境（无原生闹钟）');
+  }
+  parts.push('待补录 ' + snap.journal);
+  if (snap.journal > 0 && status === 'pass') {
+    status = 'warn';
+    parts.push('有后台事件等待补录');
+  }
+  parts.push('已归档 ' + snap.archive + ' 条');
+  parts.push('去重记录 ' + snap.seen + ' 条');
+  if (snap.queuedAfterReady > 0) parts.push('就绪后待补跑 ' + snap.queuedAfterReady + ' 项');
+  var perm = '';
+  try { if (typeof notifyPermissionState === 'function') perm = notifyPermissionState(); } catch (e) {}
+  if (snap.native && perm && perm !== 'unknown') {
+    parts.push('通知权限 ' + perm);
+    if (settings && settings.notifyEnabled && perm === 'denied') {
+      if (status === 'pass') status = 'warn';
+    }
+  }
+  return { status: status, detail: parts.join(' · ') };
+}
+
 function _scCheckMic() {
   var hasGum = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   var hasRecorder = typeof window.MediaRecorder !== 'undefined';
@@ -2433,16 +2491,44 @@ function _scCheckNetwork() {
 }
 
 function _scCheckSaveState() {
+  var gate = [];
+  var gateWarn = false;
+  try {
+    var ms = (typeof Storage !== 'undefined' && typeof Storage.mainDataState === 'function')
+      ? Storage.mainDataState() : null;
+    if (ms) {
+      if (!ms.ready) {
+        gate.push('存档未就绪（主数据暂不写盘）');
+        gateWarn = true;
+      } else if (ms.real) {
+        gate.push('主数据写保护已确认真实数据');
+      } else if (ms.userCleared) {
+        gate.push('主数据写保护：用户已清空，允许保存');
+      } else {
+        gate.push('主数据写保护：空存档暂不写盘');
+      }
+    }
+    var gs = (typeof Storage !== 'undefined' && typeof Storage.gcState === 'function')
+      ? Storage.gcState() : null;
+    if (gs && gs.blocked) {
+      gate.push('图片清理已跳过（' + (gs.reason || '健康检查未通过') + '）');
+      gateWarn = true;
+    } else if (gs && gs.lastAt) {
+      gate.push('图片清理健康快照正常');
+    }
+  } catch (e) {}
+  var gateText = gate.length ? ' · ' + gate.join(' · ') : '';
+
   var suspended = (typeof _savingSuspended !== 'undefined') && _savingSuspended;
   if (suspended) {
     return {
       status: 'fail',
-      detail: '保存被暂停了（通常是导入备份失败后没有恢复），当前改动可能不会写入，建议重开 App'
+      detail: '保存被暂停了（通常是导入备份失败后没有恢复），当前改动可能不会写入，建议重开 App' + gateText
     };
   }
   var pending = (typeof _saveTimer !== 'undefined') && !!_saveTimer;
   return {
-    status: 'pass',
-    detail: pending ? '有改动正在等待写入（防抖中，最多 1.2 秒）' : '没有挂起的保存任务'
+    status: gateWarn ? 'warn' : 'pass',
+    detail: (pending ? '有改动正在等待写入（防抖中，最多 1.2 秒）' : '没有挂起的保存任务') + gateText
   };
 }

@@ -637,7 +637,33 @@ function hydrateAllImages() {
 }
 
 // 清理不再被任何存档引用的图片（删除表情 / 消息 / 朋友圈后，图库不会无限膨胀）
+// 图片清理健康快照：记录上一次「确认健康」时的引用数 / 归档规模。
+// 若某次扫描发现引用或归档断崖式下跌（例如主数据没读出来、归档读取失败），
+// 绝不能把图库当成全是孤儿清空，直接跳过本次清理，把问题留给自检提示。
+var GC_HEALTH_KEY = 'kismet_image_gc_health';
+var _gcState = { lastAt: 0, blocked: '', reason: '', refs: 0, archiveThreads: 0, images: 0 };
+function _gcReadHealth() {
+  try {
+    var v = JSON.parse(localStorage.getItem(GC_HEALTH_KEY) || 'null');
+    return (v && typeof v === 'object') ? v : null;
+  } catch (e) { return null; }
+}
+function _gcResetHealth() {
+  try { localStorage.removeItem(GC_HEALTH_KEY); } catch (e) {}
+  _gcState = { lastAt: 0, blocked: '', reason: '', refs: 0, archiveThreads: 0, images: 0 };
+  try { window.__kismetGcBlocked = ''; } catch (e) {}
+}
+function _gcBlock(reason) {
+  _gcState.blocked = Date.now() + '|' + reason;
+  _gcState.reason = reason;
+  try { window.__kismetGcBlocked = _gcState.blocked; } catch (e) {}
+  console.warn('[storage] 跳过图片清理：' + reason);
+  return 0;
+}
+
 function gcImageStore() {
+  // 存档还没就绪时不做清理：此时 localStorage / 归档可能还没读完，引用集合不完整。
+  if (!window.__kismetDataReady) return Promise.resolve(0);
   // 先等正在进行的图片搬运结束，否则刚写入的引用可能还没落到 localStorage，
   // 这次 GC 会把它们当成孤儿删掉。
   var ready = (typeof Storage !== 'undefined' && Storage.flush) ? Storage.flush() : Promise.resolve();
@@ -650,36 +676,87 @@ function gcImageStore() {
   }).then(function () {
     return Promise.resolve(_archiveChain).catch(function () {});
   }).then(function () {
+    // 完整聊天记录存在 IndexedDB，里面也有图片引用；漏掉它会把旧消息里的图删掉。
+    // 归档读取失败必须是「跳过清理」而不是当成空归档，否则引用会缺失。
+    if (typeof MessageArchive === 'undefined') return { ok: true, archive: {} };
+    return MessageArchive.loadAll().then(function (archive) {
+      return { ok: true, archive: archive || {} };
+    }, function () {
+      return { ok: false, archive: {} };
+    });
+  }).then(function (res) {
+    if (!res || !res.ok) return _gcBlock('聊天归档读取失败，无法确认图片引用');
+    var archive = res.archive || {};
     // 注意：要从 localStorage 的原始存档里找引用。内存里的值此时已经换回 dataURL，
     // 用内存值判断会把所有图片都当成“没人用”而误删。
     var refs = new Set();
+    var scanOk = true;
     try {
       for (var i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
         if (!k || k.indexOf(APP_PREFIX) !== 0) continue;
         try { _collectImageRefs(JSON.parse(localStorage.getItem(k)), refs); } catch (e) {}
       }
-    } catch (e) {}
-    // 完整聊天记录存在 IndexedDB，里面也有图片引用；漏掉它会把旧消息里的图删掉
-    var archiveP = (typeof MessageArchive !== 'undefined')
-      ? MessageArchive.loadAll().catch(function () { return {}; })
-      : Promise.resolve({});
-    return archiveP.then(function (archive) {
-      Object.keys(archive || {}).forEach(function (cid) {
-        _collectImageRefs(archive[cid], refs);
-      });
-      return ImageStore.keys();
-    }).then(function (ids) {
+    } catch (e) { scanOk = false; }
+    if (!scanOk) return _gcBlock('读取 localStorage 存档失败');
+
+    var archiveThreads = 0, archiveMsgs = 0;
+    Object.keys(archive).forEach(function (cid) {
+      _collectImageRefs(archive[cid], refs);
+      var a = archive[cid];
+      if (Array.isArray(a) && a.length) {
+        archiveThreads++;
+        archiveMsgs += a.length;
+      }
+    });
+
+    var realMain = _hasRealMainData(contacts, messagesByContact);
+    var userCleared = _isUserClearedFlag();
+    var prev = _gcReadHealth();
+    var blockReason = '';
+    if (!realMain && !userCleared) {
+      blockReason = '主数据为空或尚未确认';
+    } else if (prev && !userCleared) {
+      var prevRefs = Number(prev.refs) || 0;
+      var prevThreads = Number(prev.threads) || 0;
+      var prevMsgs = Number(prev.archiveMsgs) || 0;
+      if (prevRefs >= 6 && refs.size < prevRefs * 0.35) {
+        blockReason = '图片引用骤降（' + refs.size + ' / ' + prevRefs + '）';
+      } else if (prevThreads >= 4 && archiveThreads < prevThreads * 0.5) {
+        blockReason = '归档会话骤降（' + archiveThreads + ' / ' + prevThreads + '）';
+      } else if (prevMsgs >= 40 && archiveMsgs < prevMsgs * 0.5) {
+        blockReason = '归档消息骤降（' + archiveMsgs + ' / ' + prevMsgs + '）';
+      }
+    }
+    if (blockReason) return _gcBlock(blockReason);
+
+    return ImageStore.keys().then(function (ids) {
+      ids = Array.isArray(ids) ? ids : [];
+      function finish(removed) {
+        var health = {
+          refs: refs.size, threads: archiveThreads, archiveMsgs: archiveMsgs,
+          images: ids.length, at: Date.now()
+        };
+        try { localStorage.setItem(GC_HEALTH_KEY, JSON.stringify(health)); } catch (e) {}
+        _gcState = {
+          lastAt: health.at, blocked: '', reason: '',
+          refs: health.refs, archiveThreads: health.threads, images: health.images
+        };
+        try { window.__kismetGcBlocked = ''; } catch (e) {}
+        return removed;
+      }
       var orphans = ids.filter(function (id) {
         return !refs.has(id) && !(_sessionWritten && _sessionWritten.has(id));
       });
-      if (!orphans.length) return 0;
+      if (!orphans.length) return finish(0);
       return Promise.all(orphans.map(function (id) { return ImageStore.del(id); })).then(function () {
         console.log('[storage] 已清理 ' + orphans.length + ' 张未引用图片');
-        return orphans.length;
+        return finish(orphans.length);
       });
-    }).catch(function () { return 0; });
-  });
+    }).catch(function (e) {
+      return _gcBlock('读取图片库失败：' + ((e && e.message) || e));
+    });
+  }).catch(function () { return 0; });
 }
 
 var _quotaWarned = false;
@@ -987,6 +1064,16 @@ var Storage = {
     });
   },
   gcImages: gcImageStore,
+  gcState: function () {
+    return {
+      lastAt: _gcState.lastAt, blocked: _gcState.blocked, reason: _gcState.reason,
+      refs: _gcState.refs, archiveThreads: _gcState.archiveThreads, images: _gcState.images,
+      health: _gcReadHealth()
+    };
+  },
+  resetGcHealth: _gcResetHealth,
+  // 主数据写保护状态（自检 / 数据页只读查询）
+  mainDataState: _mainDataState,
   // 最近写入失败（多半是 localStorage 配额满）的键，后续写成功会自动移除
   failedKeys: function () { return Object.keys(_storageFailedKeys); }
 };
@@ -1455,6 +1542,68 @@ function _normalizeCardPool(list) {
   return out;
 }
 
+// ===== 主数据写保护闸门（防丢档） =====
+// Android WebView 被系统杀掉后重启，存在「存档还没读完 / 读到空占位 / 初始化期间空内存回写」的窗口。
+// 一旦空联系人、空消息被写回存档，真正的数据就被永久覆盖。这里集中判定并在写入前拦住。
+var _mainDataConfirmed = false;   // 本次启动是否确实从存档里读到了真实主数据
+var _userClearedData = false;     // 用户主动清空过数据：仅此时允许把空主数据写回去
+var USER_CLEARED_KEY = 'kismet_user_cleared_data';
+
+function _isUserClearedFlag() {
+  try { return localStorage.getItem(USER_CLEARED_KEY) === '1'; } catch (e) { return false; }
+}
+function markUserClearedData() {
+  try { localStorage.setItem(USER_CLEARED_KEY, '1'); } catch (e) {}
+  _userClearedData = true;
+}
+function clearUserClearedData() {
+  try { localStorage.removeItem(USER_CLEARED_KEY); } catch (e) {}
+  _userClearedData = false;
+}
+function _hasRealContacts(list) {
+  if (!Array.isArray(list) || !list.length) return false;
+  for (var i = 0; i < list.length; i++) {
+    var c = list[i];
+    if (c && typeof c === 'object' && c.id != null && String(c.id) !== '') return true;
+  }
+  return false;
+}
+function _hasRealMessages(map) {
+  if (!map || typeof map !== 'object') return false;
+  var keys;
+  try { keys = Object.keys(map); } catch (e) { return false; }
+  for (var i = 0; i < keys.length; i++) {
+    var arr = map[keys[i]];
+    if (Array.isArray(arr) && arr.length) return true;
+  }
+  return false;
+}
+function _hasRealMainData(contactsList, msgsMap) {
+  try { return _hasRealContacts(contactsList) || _hasRealMessages(msgsMap); }
+  catch (e) { return false; }
+}
+// 是否允许把主数据写入持久层：有真实数据就放行（并清掉「用户已清空」标记）；
+// 用户主动清空过也放行（否则清不掉）；其余空数据一律禁止覆盖。
+function _canWriteMainData() {
+  try {
+    if (_hasRealMainData(contacts, messagesByContact)) {
+      if (_userClearedData || _isUserClearedFlag()) clearUserClearedData();
+      return true;
+    }
+    if (_isUserClearedFlag()) { _userClearedData = true; return true; }
+    return false;
+  } catch (e) { return false; }
+}
+function _mainDataState() {
+  return {
+    ready: !!window.__kismetDataReady,
+    confirmed: !!_mainDataConfirmed,
+    userCleared: !!(_userClearedData || _isUserClearedFlag()),
+    real: _hasRealMainData(contacts, messagesByContact),
+    suspended: (typeof _savingSuspended !== 'undefined') && !!_savingSuspended
+  };
+}
+
 function loadAllData() {
   var savedSettings = Storage.get('settings');
   var savedContacts = Storage.get('contacts');
@@ -1665,6 +1814,19 @@ function loadAllData() {
     if (typeof syncAvatarToLibrary === 'function') syncAvatarToLibrary(c, false);
   });
 
+  // 主数据确认：只有确实从存档里读到了会话或消息，才认为本次启动拿到了真实数据；
+  // 读到空结构 / 纯默认值时不算，之后的 write 闸门会拦住空内存回写。
+  _mainDataConfirmed = _hasRealMainData(savedContacts, savedMsgs);
+  _userClearedData = _isUserClearedFlag();
+  if (_mainDataConfirmed && _userClearedData) clearUserClearedData();
+  // 全新安装：三个主键从未落过盘，没有旧存档可被覆盖；放行空状态保存（设置页改主题等），
+  // 等创建第一位梦角后真实数据出现，_canWriteMainData 会自动清掉这个标记。
+  if (savedContacts == null && savedMsgs == null && savedSettings == null) {
+    markUserClearedData();
+    _userClearedData = true;
+  }
+  window.__kismetMainDataConfirmed = _mainDataConfirmed;
+
   // 标记存档已就绪：冷启动时原生 onResume 可能比页面初始化更早调 drain，
   // 那时联系人还是空的，待补消息会因为找不到会话被整条丢掉。
   window.__kismetDataReady = true;
@@ -1769,6 +1931,12 @@ function _writeAllData() {
   if (_savingSuspended) return;
   // 存档尚未恢复完就把空全局写回去会误清数据（例如启动页刚出现就被切到后台）
   if (!window.__kismetDataReady) return;
+  // 主数据写保护：内存里拿不到真实存档时（空存档 / 读取失败 / 尚未确认），整轮跳过，
+  // 不能拿一堆默认值把 localStorage 里的真数据覆盖掉。
+  if (!_canWriteMainData()) {
+    console.warn('[storage] 主数据尚未确认（空存档），已跳过本次保存');
+    return;
+  }
   _put('settings', settings);
   _put('contacts', contacts);
   _put('messagesByContact', _trimmedMessages());
@@ -1835,6 +2003,9 @@ function resumeSaving() {
 // 消息和会话列表先同步写一份：即使进程在防抖结束前被杀，聊天内容也不会丢。
 function saveData() {
   if (_savingSuspended) return;
+  // 启动加载完成前、或内存主数据为空且不在「用户主动清空」状态时，禁止回写覆盖存档。
+  if (!window.__kismetDataReady) return;
+  if (!_canWriteMainData()) return;
   _put('messagesByContact', _trimmedMessages());
   _put('contacts', contacts);
   var now = Date.now();
@@ -1852,6 +2023,9 @@ function saveData() {
 // 图片搬运和聊天归档继续在后台进行。
 function flushSave() {
   if (_savingSuspended) return Promise.resolve();
+  // 切后台 / 关页面触发得最早，同样要过就绪与主数据闸门，避免空内存落盘。
+  if (!window.__kismetDataReady) return Promise.resolve();
+  if (!_canWriteMainData()) return Promise.resolve();
   clearTimeout(_saveTimer);
   _saveTimer = null;
   _saveFirstAt = 0;

@@ -525,6 +525,262 @@ function _naAdvanceActivity(cid, key, eventAt) {
   } catch (e) {}
 }
 
+/* =========================================================================
+ * 通知 / 后台事件账本（JS 侧）
+ *
+ * 现有原生桥接（NotificationPlugin / MessageAlarmReceiver）只有一次性 drain：
+ * 原生到点弹通知 → 写进 SharedPreferences 的 pending 数组 → JS 取走时整批清空。
+ * 原生无法在不更新 APK 的前提下做到「响铃那一刻逐条签收 / 归档 / 按 tag 取消」，
+ * 所以这里在 JS 侧补齐可落地的部分：
+ *   1) 触发即签收（JS 侧兜底）：drain 回来的事件先同步写进「待补录日志」，
+ *      再幂等地补进聊天 / 状态；中途被杀，下次启动先重放日志，不丢事件。
+ *   2) 统一幂等补录入口 _naBackfillEvents：原生 drain、崩溃恢复日志都走同一套
+ *      「指纹去重 → 应用 → 归档 → 标记已见 → 清日志」流程。
+ *   3) 归档只增：应用完成的每条后台事件追加进归档数组，只追加不修改单条，
+ *      超过上限仅从头裁剪。
+ *   4) 闹钟 / 任务账本：每次 sync 记录实际交给原生的排期 tag（kind + 会话 + key），
+ *      删除梦角 / 清空会话时按 cid 同步清理，并在自检里只读展示。
+ * ========================================================================= */
+var NA_JOURNAL_KEY = 'kismet_notify_journal_v1';
+var NA_SEEN_KEY = 'kismet_notify_seen_v1';
+var NA_ARCHIVE_KEY = 'kismet_notify_archive_v1';
+var NA_TAG_LEDGER_KEY = 'kismet_alarm_tags_v1';
+var NA_JOURNAL_MAX = 300;
+var NA_SEEN_MAX = 800;
+var NA_ARCHIVE_MAX = 500;
+var _naJournal = null;
+var _naSeen = null;
+var _naArchive = null;
+var _naTagLedger = null;
+
+function _naReadJson(key, fallback) {
+  try {
+    var raw = localStorage.getItem(key);
+    if (raw == null) return fallback;
+    var v = JSON.parse(raw);
+    return (v == null) ? fallback : v;
+  } catch (e) { return fallback; }
+}
+function _naWriteJson(key, val) {
+  try {
+    if (val == null) { localStorage.removeItem(key); return true; }
+    localStorage.setItem(key, JSON.stringify(val));
+    return true;
+  } catch (e) {
+    console.warn('[Notify] 写通知账本失败:', key, e);
+    return false;
+  }
+}
+function _naLoadJournal() {
+  if (!_naJournal) {
+    var v = _naReadJson(NA_JOURNAL_KEY, []);
+    _naJournal = Array.isArray(v) ? v : [];
+  }
+  return _naJournal;
+}
+function _naSaveJournal(list) {
+  list = Array.isArray(list) ? list : [];
+  if (list.length > NA_JOURNAL_MAX) list = list.slice(list.length - NA_JOURNAL_MAX);
+  _naJournal = list;
+  _naWriteJson(NA_JOURNAL_KEY, list.length ? list : null);
+}
+function _naLoadSeen() {
+  if (!_naSeen) {
+    var v = _naReadJson(NA_SEEN_KEY, []);
+    _naSeen = Array.isArray(v) ? v : [];
+  }
+  return _naSeen;
+}
+function _naSaveSeen(list) {
+  list = Array.isArray(list) ? list : [];
+  if (list.length > NA_SEEN_MAX) list = list.slice(list.length - NA_SEEN_MAX);
+  _naSeen = list;
+  _naWriteJson(NA_SEEN_KEY, list.length ? list : null);
+}
+function _naLoadArchive() {
+  if (!_naArchive) {
+    var v = _naReadJson(NA_ARCHIVE_KEY, []);
+    _naArchive = Array.isArray(v) ? v : [];
+  }
+  return _naArchive;
+}
+// 归档只增：这里只把新记录追加到末尾；重复 id 不再写第二条，超上限只裁剪最旧的。
+function _naAppendArchive(records) {
+  if (!records || !records.length) return;
+  var arch = _naLoadArchive();
+  var have = {};
+  arch.forEach(function (r) { if (r && r.id) have[r.id] = 1; });
+  var added = 0;
+  records.forEach(function (r) {
+    if (!r || !r.id || have[r.id]) return;
+    have[r.id] = 1;
+    arch.push(r);
+    added++;
+  });
+  if (!added) return;
+  if (arch.length > NA_ARCHIVE_MAX) arch = arch.slice(arch.length - NA_ARCHIVE_MAX);
+  _naArchive = arch;
+  _naWriteJson(NA_ARCHIVE_KEY, arch);
+}
+function _naLoadLedger() {
+  if (!_naTagLedger) {
+    var v = _naReadJson(NA_TAG_LEDGER_KEY, null);
+    _naTagLedger = (v && typeof v === 'object') ? v : {};
+  }
+  if (!_naTagLedger.armed || typeof _naTagLedger.armed !== 'object') _naTagLedger.armed = {};
+  return _naTagLedger;
+}
+function _naSaveLedger(led) {
+  _naTagLedger = led;
+  _naWriteJson(NA_TAG_LEDGER_KEY, led);
+}
+// 排期 tag = 类型 + 角色/会话 + 任务 key：同一场活动的不同轮次（lookahead 序号）各自独立。
+function _naTagOf(it) {
+  if (!it) return '';
+  var kind = String(it.kind || 'chat');
+  var cid = String(it.cid || 'task');
+  var key = String(it.key || '');
+  if (!key) key = String(Number(it.atMs) || 0);
+  return kind + '|' + cid + '|' + key;
+}
+function _naRecordArmedTags(items) {
+  var led = _naLoadLedger();
+  var armed = {};
+  (items || []).forEach(function (it) {
+    if (!it) return;
+    var tag = _naTagOf(it);
+    if (!tag) return;
+    armed[tag] = {
+      kind: String(it.kind || 'chat'),
+      cid: String(it.cid || ''),
+      key: String(it.key || ''),
+      at: Number(it.atMs) || 0,
+      intervalMs: Number(it.intervalMs) || 0
+    };
+  });
+  led.armed = armed;
+  led.updatedAt = Date.now();
+  led.syncedAt = Date.now();
+  led.count = Object.keys(armed).length;
+  _naSaveLedger(led);
+}
+function _naFingerprint(it) {
+  if (!it) return '';
+  var kind = String(it.kind || 'chat');
+  var cid = String(it.cid || '');
+  var ts = Number(it.ts) || 0;
+  var text = String(it.text || '');
+  var payload = '';
+  try { payload = JSON.stringify(it.payload || {}); } catch (e) {}
+  return kind + '|' + cid + '|' + ts + '|' + text + '|' + payload;
+}
+function _naFpCid(fp) {
+  var s = String(fp || '');
+  var i = s.indexOf('|');
+  if (i < 0) return '';
+  var j = s.indexOf('|', i + 1);
+  return j < 0 ? '' : s.slice(i + 1, j);
+}
+
+// 删除梦角 / 解散群聊 / 清空会话：按会话 cid 清掉账本里的排期 tag、待补录日志、
+// 去重记录与归档，避免已删除会话继续留痕或被旧事件补回来。
+function notifyPurgeContactLedger(cid, opts) {
+  cid = String(cid == null ? '' : cid);
+  var res = { tags: 0, journal: 0, archive: 0, seen: 0 };
+  if (!cid) return res;
+  var led = _naLoadLedger();
+  var tagsChanged = false;
+  Object.keys(led.armed || {}).forEach(function (tag) {
+    var t = led.armed[tag];
+    if (t && String(t.cid) === cid) {
+      delete led.armed[tag];
+      res.tags++;
+      tagsChanged = true;
+    }
+  });
+  if (tagsChanged) {
+    led.updatedAt = Date.now();
+    led.count = Object.keys(led.armed || {}).length;
+    _naSaveLedger(led);
+  }
+  var journal = _naLoadJournal();
+  var keptJ = journal.filter(function (entry) {
+    var it = (entry && entry.item) ? entry.item : entry;
+    return String((it && it.cid) || '') !== cid;
+  });
+  if (keptJ.length !== journal.length) {
+    res.journal = journal.length - keptJ.length;
+    _naSaveJournal(keptJ);
+  }
+  var seen = _naLoadSeen();
+  var keptS = seen.filter(function (fp) { return _naFpCid(fp) !== cid; });
+  if (keptS.length !== seen.length) {
+    res.seen = seen.length - keptS.length;
+    _naSaveSeen(keptS);
+  }
+  var arch = _naLoadArchive();
+  var keptA = arch.filter(function (r) { return String((r && r.cid) || '') !== cid; });
+  if (keptA.length !== arch.length) {
+    res.archive = arch.length - keptA.length;
+    _naArchive = keptA;
+    _naWriteJson(NA_ARCHIVE_KEY, keptA.length ? keptA : null);
+  }
+  return res;
+}
+
+// 导入备份 / 重置一切：旧环境的通知账本与原生排期整体作废。
+function notifyResetLedgers() {
+  _naJournal = null; _naSeen = null; _naArchive = null; _naTagLedger = null;
+  try { localStorage.removeItem(NA_JOURNAL_KEY); } catch (e) {}
+  try { localStorage.removeItem(NA_SEEN_KEY); } catch (e) {}
+  try { localStorage.removeItem(NA_ARCHIVE_KEY); } catch (e) {}
+  try { localStorage.removeItem(NA_TAG_LEDGER_KEY); } catch (e) {}
+  _naArmed = false;
+  _naArmedMomentSigs = {};
+  try {
+    if (window.PushBridge && typeof PushBridge.clearScheduledAlarms === 'function') {
+      PushBridge.clearScheduledAlarms();
+    }
+  } catch (e) {}
+}
+
+// 自检 / 数据页只读探针：只读 localStorage 与内存状态，绝不调用 drain / sync / 写账本。
+function notifyLedgerSnapshot() {
+  var journal = _naReadJson(NA_JOURNAL_KEY, []);
+  var seen = _naReadJson(NA_SEEN_KEY, []);
+  var archive = _naReadJson(NA_ARCHIVE_KEY, []);
+  var ledger = _naReadJson(NA_TAG_LEDGER_KEY, null) || {};
+  var armedMap = (ledger && ledger.armed && typeof ledger.armed === 'object') ? ledger.armed : {};
+  var kinds = {};
+  Object.keys(armedMap).forEach(function (tag) {
+    var t = armedMap[tag] || {};
+    var k = String(t.kind || 'chat');
+    kinds[k] = (kinds[k] || 0) + 1;
+  });
+  var mainState = null;
+  try { if (typeof Storage !== 'undefined' && typeof Storage.mainDataState === 'function') mainState = Storage.mainDataState(); } catch (e) {}
+  var plugins = (window.Capacitor && window.Capacitor.Plugins) || {};
+  var np = plugins.NotificationPlugin || null;
+  return {
+    dataReady: !!window.__kismetDataReady,
+    mainConfirmed: !!(window.__kismetMainDataConfirmed || (mainState && mainState.confirmed)),
+    mainState: mainState,
+    native: _naNative(),
+    plugin: !!np,
+    hasSyncApi: !!(np && typeof np.syncScheduled === 'function'),
+    hasDrainApi: !!(np && typeof np.drainScheduled === 'function'),
+    armed: !!_naArmed,
+    armedMomentKinds: Object.keys(_naArmedMomentSigs || {}).length,
+    journal: Array.isArray(journal) ? journal.length : 0,
+    seen: Array.isArray(seen) ? seen.length : 0,
+    archive: Array.isArray(archive) ? archive.length : 0,
+    tags: Object.keys(armedMap).length,
+    tagKinds: kinds,
+    lastSyncedAt: Number(ledger && ledger.syncedAt) || 0,
+    queuedAfterReady: _naAfterReadyQueue ? _naAfterReadyQueue.length : 0
+  };
+}
+
 // 组装排期：按「主动发消息」的间隔往后铺几格，每格轮换一位梦角。
 //
 // 注意节奏：几格不是"每个间隔同时各发一条"，而是把同一个间隔切成 N 份，
@@ -792,11 +1048,33 @@ function buildNativeAlarmItems() {
 // 把排期交给原生。页面在前台时每次 tick / 切后台时都调一次（整体替换，不叠加）。
 // 后台绝不重排：否则 60 秒一次的 tick 会把闹钟不断往后推，系统闹钟永远等不到
 // 触发点，后台消息就全部积压到用户切回前台才出现。
+// 就绪前收到的 sync / drain 请求先排队：等页面真正拿到存档（__kismetDataReady）后补跑，
+// 不能直接丢弃，也不能在空联系人时执行（sync 会清掉原生活动闹钟、drain 会丢待补消息）。
+var _naAfterReadyQueue = [];
+function _naQueueAfterReady(fn) {
+  if (window.__kismetDataReady) { try { fn(); } catch (e) {} return; }
+  if (_naAfterReadyQueue.indexOf(fn) < 0) _naAfterReadyQueue.push(fn);
+}
+function _naSyncWhenReady() {
+  if (!window.__kismetDataReady) return;
+  try { notifySyncNativeAlarms(true); } catch (e) {}
+}
+function _naDrainWhenReady() {
+  if (!window.__kismetDataReady) return;
+  try { notifyDrainNativeAlarms(); } catch (e) {}
+}
+// app.js 在存档 + 聊天归档恢复完成、各模块初始化之后调用，补跑就绪前挂起的请求。
+window.__kismetNotifyReadyFlush = function () {
+  if (!window.__kismetDataReady) return;
+  var q = _naAfterReadyQueue.splice(0);
+  q.forEach(function (fn) { try { fn(); } catch (e) {} });
+};
+
 function notifySyncNativeAlarms(force) {
   if (!_naNative()) { _naArmed = false; _naArmedMomentSigs = {}; return false; }
   // 存档还没恢复时联系人/排期都是空的：此时同步会把原生已有的闹钟整体清掉。
-  // 数据就绪后的启动流程 / 维护 tick 会补一次同步。
-  if (!window.__kismetDataReady) return false;
+  // 先挂起，等数据就绪后由 __kismetNotifyReadyFlush / 启动维护 tick 补跑。
+  if (!window.__kismetDataReady) { _naQueueAfterReady(_naSyncWhenReady); return false; }
   if (!force && !_nbFocused()) return false;
   try {
     var items = buildNativeAlarmItems();
@@ -807,9 +1085,12 @@ function notifySyncNativeAlarms(force) {
       _naArmed = false;
       _naArmedMomentSigs = {};
       PushBridge.syncScheduledAlarms([], activeCallCid);
+      _naRecordArmedTags([]);
       return false;
     }
     PushBridge.syncScheduledAlarms(items, activeCallCid);
+    // 任务账本：记录本次真正交给原生排期的 tag（kind + 会话 + key），供自检只读查看与按会话清理
+    _naRecordArmedTags(items);
     var msigs = {};
     items.forEach(function (it) {
       if (!it) return;
@@ -826,29 +1107,86 @@ function notifySyncNativeAlarms(force) {
 // 返回 Promise 供前台维护 tick 串行执行：先补完后台事件，再跑伙伴活动。
 // 原生 drain 是一次性取出并清空：多个入口（回前台、可见性变化、维护 tick）
 // 同时触发时共用同一个 Promise，避免并发把同一批待补消息各补一遍。
-var _naDrainInFlight = null;
-function notifyDrainNativeAlarms() {
-  if (!_naNative()) return Promise.resolve();
-  // 存档还没读出来时先不取待补队列（原生的 drain 是一次性取出并清空）。
-  // 否则冷启动瞬间联系人还是空的，通知里那条消息会被直接跳过、再也补不回来。
+// 统一幂等补录入口：无论来源是原生 drain 还是崩溃后遗留的待补录日志，都走这一条流程：
+//   指纹去重（已见记录）→ 同步写待补录日志（触发即签收的 JS 兜底）→ 幂等应用
+//   → 追加只增归档 → 记录已见 → 清日志。
+// 任一步崩溃：日志或已见记录仍能保证事件不丢、重放不重复。
+function _naBackfillEvents(items, source) {
   if (!window.__kismetDataReady) return Promise.resolve();
-  if (_naDrainInFlight) return _naDrainInFlight;
-  var task = null;
-  // 正在补投期间，其它入口（例如点通知后立刻 openChat）不要再跑伙伴活动，
-  // 否则会把后台已经弹过通知的到期活动再触发一次。
-  window.__kisDrainingNative = (Number(window.__kisDrainingNative) || 0) + 1;
-  function finishDrain() {
-    _naDrainInFlight = null;
-    window.__kisDrainingNative = Math.max(0, (Number(window.__kisDrainingNative) || 1) - 1);
+  var journal = _naLoadJournal();
+  var seenArr = _naLoadSeen();
+  var seenMap = {};
+  seenArr.forEach(function (fp) { if (fp) seenMap[fp] = 1; });
+  var merged = [], byFp = {};
+  function push(it, src) {
+    if (!it) return;
+    var fp = _naFingerprint(it);
+    if (!fp || byFp[fp] || seenMap[fp]) return;
+    byFp[fp] = 1;
+    merged.push({ fp: fp, item: it, src: src || '' });
   }
+  journal.forEach(function (entry) {
+    if (!entry) return;
+    if (entry.item) push(entry.item, entry.src || 'journal');
+    else push(entry, 'journal');
+  });
+  (items || []).forEach(function (it) { push(it, source || 'native'); });
+
+  if (!merged.length) {
+    if (journal.length) _naSaveJournal([]);
+    return Promise.resolve();
+  }
+
+  // 1) 先同步写日志：原生 drain 已经一次性清空了 pending 队列，这里不落盘的话，
+  //    应用过程中进程被杀就会永久丢事件。
+  var now = Date.now();
+  _naSaveJournal(merged.map(function (x) {
+    return { fp: x.fp, item: x.item, src: x.src, at: now };
+  }));
+
+  // 2) 幂等应用（聊天按消息快照去重，活动 / 提醒按状态推进）
   try {
-    task = PushBridge.drainScheduledAlarms().then(function (items) {
-      items = items || [];
-      // 整轮补状态都静默：通知栏里那条在后台已经弹过了，这里触发的任何二次
-      // 投递（例如邀约卡片消息、来信/朋友圈状态）都不应再弹横幅或系统通知。
-      var prevSilent = !!window.__kisSilentNotify;
-      window.__kisSilentNotify = true;
-      try {
+    _naApplyNativeItems(merged.map(function (x) { return x.item; }));
+  } catch (e) {
+    console.warn('[Notify] 补录后台事件失败，已保留日志稍后重试:', e);
+    return Promise.resolve();
+  }
+
+  // 3) 先追加只增归档（按指纹去重），再记已见，最后清日志：
+  //    任何一步崩溃最多按指纹重放一次，不会丢也不会重复写第二条归档。
+  var now2 = Date.now();
+  _naAppendArchive(merged.map(function (x) {
+    var it = x.item || {};
+    var payload = {};
+    try { payload = (it.payload && typeof it.payload === 'object') ? it.payload : {}; } catch (e) {}
+    return {
+      id: x.fp, fp: x.fp,
+      cid: String(it.cid || ''),
+      kind: String(it.kind || 'chat'),
+      ts: Number(it.ts) || 0,
+      name: String(it.name || ''),
+      text: String(it.text || ''),
+      payload: payload,
+      source: x.src || 'native',
+      status: 'applied',
+      archivedAt: now2
+    };
+  }));
+  var seenNext = seenArr.slice();
+  merged.forEach(function (x) { seenNext.push(x.fp); });
+  _naSaveSeen(seenNext);
+  _naSaveJournal([]);
+  return Promise.resolve();
+}
+
+// 把一批事件真正补进聊天 / 活动 / 状态（静默，不二次弹通知）。
+function _naApplyNativeItems(items) {
+  items = items || [];
+  // 整轮补状态都静默：通知栏里那条在后台已经弹过了，这里触发的任何二次
+  // 投递（例如邀约卡片消息、来信/朋友圈状态）都不应再弹横幅或系统通知。
+  var prevSilent = !!window.__kisSilentNotify;
+  window.__kisSilentNotify = true;
+  try {
 
       // 先给每个会话拍个快照（补投递之前的梦角消息）。后面判断"这条页面自己
       // 是不是已经发过了"只跟快照比，避免刚补进去的消息把同一批里的下一条顶掉。
@@ -1145,9 +1483,37 @@ function notifyDrainNativeAlarms() {
           if (typeof checkMomentsStatus === 'function') checkMomentsStatus();
         } catch (e) {}
       }
-      } finally {
-        window.__kisSilentNotify = prevSilent;
-      }
+  } finally {
+    window.__kisSilentNotify = prevSilent;
+  }
+}
+
+// 把"到点弹过通知、但还没进聊天"的消息补进对应会话。
+// 返回 Promise 供前台维护 tick 串行执行：先补完后台事件，再跑伙伴活动。
+// 原生 drain 是一次性取出并清空：多个入口（回前台、可见性变化、维护 tick）
+// 同时触发时共用同一个 Promise，避免并发把同一批待补消息各补一遍。
+var _naDrainInFlight = null;
+function notifyDrainNativeAlarms() {
+  if (!_naNative()) return Promise.resolve();
+  // 存档还没读出来时先不取待补队列（原生的 drain 是一次性取出并清空）。
+  // 挂起请求，等数据就绪后补跑，避免冷启动瞬间联系人还是空的、事件被跳过。
+  if (!window.__kismetDataReady) { _naQueueAfterReady(_naDrainWhenReady); return Promise.resolve(); }
+  if (_naDrainInFlight) return _naDrainInFlight;
+  var task = null;
+  // 正在补投期间，其它入口（例如点通知后立刻 openChat）不要再跑伙伴活动，
+  // 否则会把后台已经弹过通知的到期活动再触发一次。
+  window.__kisDrainingNative = (Number(window.__kisDrainingNative) || 0) + 1;
+  function finishDrain() {
+    _naDrainInFlight = null;
+    window.__kisDrainingNative = Math.max(0, (Number(window.__kisDrainingNative) || 1) - 1);
+  }
+  try {
+    task = PushBridge.drainScheduledAlarms().then(function (items) {
+      return _naBackfillEvents(items || [], 'native');
+    }, function () {
+      // 原生读取失败时也重放上次遗留的待补录日志（幂等，不丢）
+      return _naBackfillEvents([], 'journal');
+    }).then(function () {
       // 网页端的离线队列一起清
       if (window.OfflineReminder && typeof OfflineReminder.drain === 'function') {
         try { OfflineReminder.drain(); } catch (e) {}
@@ -1162,6 +1528,20 @@ function notifyDrainNativeAlarms() {
   }
 }
 
+// 统一补录入口对外暴露：后续原生桥接 / 其他脚本拿到后台事件数组时，都可以直接交给它
+window.notifyBackfillEvents = function (items) {
+  if (!window.__kismetDataReady) {
+    var pending = Array.isArray(items) ? items.slice() : [];
+    _naQueueAfterReady(function () {
+      if (pending.length) _naBackfillEvents(pending, 'external');
+    });
+    return Promise.resolve();
+  }
+  return _naBackfillEvents(items || [], 'external');
+};
+window.notifyPurgeContactLedger = notifyPurgeContactLedger;
+window.notifyResetLedgers = notifyResetLedgers;
+window.notifyLedgerSnapshot = notifyLedgerSnapshot;
 window.notifySyncNativeAlarms = notifySyncNativeAlarms;
 window.notifyDrainNativeAlarms = notifyDrainNativeAlarms;
 

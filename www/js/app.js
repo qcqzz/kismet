@@ -269,6 +269,9 @@
       try { ForegroundBridge.start(); } catch (e) {}
     }
 
+    // 数据、聊天归档与各模块都已就绪：补跑启动期间挂起的原生 drain / sync 请求
+    try { if (typeof window.__kismetNotifyReadyFlush === 'function') window.__kismetNotifyReadyFlush(); } catch (e) {}
+
     // 原生闹钟排期：把"未来几次梦角说话"交给 AlarmManager。
     //
     // 冷启动顺序很重要：先通知原生补投后台已经到点的事件（drain 会推进对应活动

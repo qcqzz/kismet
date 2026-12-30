@@ -550,7 +550,13 @@ function chatInfoAction(act) {
       messagesByContact[contact.id] = [];
       // 完整记录归档也要一起删，否则重开 App 会把清掉的记录合并回来
       if (typeof dropMessageArchive === 'function') dropMessageArchive(contact.id);
+      // 通知账本里属于该会话的已排期 / 待补录 / 归档记录同步清掉
+      if (typeof notifyPurgeContactLedger === 'function') {
+        try { notifyPurgeContactLedger(contact.id, { reason: 'clear' }); } catch (e) {}
+      }
       saveData();
+      // 清空后重新同步原生排期，避免旧闹钟继续为这个会话弹通知
+      try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
       renderAllMessages();
       refresh();
       toast('已清空');
@@ -578,7 +584,12 @@ function chatInfoAction(act) {
           }
         });
         purgeContactData(contact.id, contact);
+        // 删掉最后一位联系人后内存里已经没有主数据：明确标记为用户主动清空，
+        // 否则主数据写保护会把这次删除当成「空存档」拦下来，删不掉。
+        if (!contacts.length && typeof markUserClearedData === 'function') markUserClearedData();
         saveData();
+        // 同步原生排期，把已删除梦角/解散群聊的旧闹钟从系统里清掉
+        try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
         activeContactId = null;
         if (typeof syncGroupMuteUi === 'function') syncGroupMuteUi(null);
         showView('contacts');
@@ -630,6 +641,10 @@ function purgeContactData(contactId, contactObj) {
   delete autoSwapNext[contactId];
   delete partnerActivities[contactId];
   if (typeof checkinPurgeContact === 'function') checkinPurgeContact(contactId);
+  // 通知账本：清掉这位梦角/这个会话的排期 tag、待补录日志、去重与归档记录
+  if (typeof notifyPurgeContactLedger === 'function') {
+    try { notifyPurgeContactLedger(contactId, { reason: 'delete' }); } catch (e) {}
+  }
   delete momentsCovers[contactId];
   if (settings.homeContactId === contactId) settings.homeContactId = null;
   if (typeof momentsFilterId !== 'undefined' && momentsFilterId === contactId) momentsFilterId = null;
