@@ -475,8 +475,11 @@ public class NotificationPlugin extends Plugin {
         try {
             com.getcapacitor.JSArray arr = call.getArray("items");
             String json = (arr == null) ? "[]" : arr.toString();
+            // 先同步当前通话中的梦角：即使旧闹钟在 sync 完成前触发，也能拦掉同一位的重复来电
+            String activeCallCid = call.getString("activeCallCid", "");
+            MessageAlarmReceiver.setActiveCallCid(getContext(), activeCallCid == null ? "" : activeCallCid);
             MessageAlarmReceiver.sync(getContext(), json);
-            Log.i(TAG, "syncScheduled: " + json);
+            Log.i(TAG, "syncScheduled: " + json + " activeCall=" + (activeCallCid == null ? "" : activeCallCid));
             call.resolve(new JSObject().put("ok", true));
         } catch (Exception e) {
             Log.e(TAG, "syncScheduled 失败: " + e.getMessage());

@@ -487,7 +487,12 @@ function _naActivitySpec(key) {
 function _naCallActiveCid() {
   try {
     if (window.CallFeature && typeof CallFeature.getActiveContactId === 'function') {
-      return CallFeature.getActiveContactId() || '';
+      var active = CallFeature.getActiveContactId();
+      if (active) return active;
+    }
+    if (window.CallFeature && typeof CallFeature.getLiveCallContactId === 'function') {
+      var live = CallFeature.getLiveCallContactId();
+      if (live) return live;
     }
   } catch (e) {}
   return '';
@@ -793,13 +798,16 @@ function notifySyncNativeAlarms(force) {
   if (!force && !_nbFocused()) return false;
   try {
     var items = buildNativeAlarmItems();
+    // 把"当前通话/待恢复通话的梦角"一并告诉原生：即使旧闹钟恰好在通话中触发，
+    // 或页面被杀后闹钟仍按旧排期响，原生也能直接拦掉同一位的重复来电通知。
+    var activeCallCid = _naCallActiveCid();
     if (!items.length) {
       _naArmed = false;
       _naArmedMomentSigs = {};
-      PushBridge.clearScheduledAlarms();
+      PushBridge.syncScheduledAlarms([], activeCallCid);
       return false;
     }
-    PushBridge.syncScheduledAlarms(items);
+    PushBridge.syncScheduledAlarms(items, activeCallCid);
     var msigs = {};
     items.forEach(function (it) {
       if (!it) return;
@@ -957,12 +965,26 @@ function notifyDrainNativeAlarms() {
             try {
               if (recentCall && window.CallFeature
                   && typeof CallFeature.showIncomingCall === 'function') {
-                CallFeature.showIncomingCall(it.cid);
-                if (typeof CallFeature.getPendingIncomingId === 'function') {
+                shownCall = CallFeature.showIncomingCall(it.cid) === true;
+                if (!shownCall && typeof CallFeature.getPendingIncomingId === 'function') {
                   shownCall = CallFeature.getPendingIncomingId() === it.cid;
                 }
               }
             } catch (e) {}
+            // 展示前/展示中若发现其实正和这位通话（例如闪退恢复前的空档），按作废处理，
+            // 绝不把它记成"错过 TA 的来电"。
+            if (!shownCall) {
+              try {
+                if (window.CallFeature && typeof CallFeature.wasInCallAt === 'function'
+                    && CallFeature.wasInCallAt(it.cid, at)) {
+                  suppressedCall = true;
+                }
+              } catch (e) {}
+            }
+            if (suppressedCall) {
+              _naAdvanceActivity(it.cid, 'incoming-call', at);
+              return;
+            }
             if (!shownCall) {
               try {
                 if (window.CallFeature && typeof CallFeature.recordMissedIncoming === 'function') {

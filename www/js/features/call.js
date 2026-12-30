@@ -26,7 +26,7 @@
   }
 
   // 正在通话的那位梦角，后台不再给 TA 排/响来电；挂断后再恢复排期
-  function deferIncomingCallFor(cid) {
+  function deferIncomingCallFor(cid, skipSave) {
     if (!cid) return;
     try {
       if (typeof partnerActivities === 'undefined' || !partnerActivities || !partnerActivities[cid]) return;
@@ -42,13 +42,20 @@
       }
       if (!(next > Date.now())) next = Date.now() + (15 + Math.random() * 45) * 60000;
       st['incoming-call'] = next;
-      if (typeof saveData === 'function') saveData();
+      if (!skipSave && typeof saveData === 'function') saveData();
     } catch (e) {}
   }
 
   function syncCallNativeAlarms() {
     // 强制同步：通话开始/结束时立刻重排原生闹钟，撤掉正在通话这位的来电通知
     try { if (typeof notifySyncNativeAlarms === 'function') notifySyncNativeAlarms(true); } catch (e) {}
+  }
+
+  function cancelStaleCallNotifications(cid) {
+    if (!cid) return;
+    try {
+      if (window.PushBridge && typeof PushBridge.cancelForContact === 'function') PushBridge.cancelForContact(cid);
+    } catch (e) {}
   }
 
   var MY_NAME = '我';
@@ -108,6 +115,21 @@
   function clearCallSession() {
     _lastCallHeartbeat = 0;
     try { Storage.remove(KEY_LIVE); } catch (e) {}
+  }
+  // 还没恢复的闪退现场（Storage 里存着 live session）：也算"已和这位梦角在通话中"，
+  // 避免启动恢复前的空档里又弹同一位的来电。
+  function liveSessionCid() {
+    try {
+      var s = Storage.get(KEY_LIVE);
+      return (s && s.contactId) ? String(s.contactId) : '';
+    } catch (e) { return ''; }
+  }
+  function inCallWith(cid) {
+    if (!cid) return false;
+    cid = String(cid);
+    if (S.active && S.contactId && String(S.contactId) === cid) return true;
+    if (!S.active && liveSessionCid() === cid) return true;
+    return false;
   }
 
   function theContact() { return memberById(S.contactId) || getActiveContact(); }
@@ -502,11 +524,12 @@
     S.active = false;
     S.activeSince = null;
     S.startTime = null;
-    S.incomingCid = null;
-    stopIncomingRing();
+    S.partnerHangupScheduled = false;
+    // 一并收掉任何残留来电（遮罩、定时器、S.incomingCid、铃声），保证挂断一定彻底
+    hideIncoming();
     if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
-    [S.connectingTimer, S.incomingTimer, S.partnerHangupTimer].forEach(function (t) { if (t) clearTimeout(t); });
-    S.connectingTimer = S.incomingTimer = S.partnerHangupTimer = null;
+    [S.connectingTimer, S.partnerHangupTimer].forEach(function (t) { if (t) clearTimeout(t); });
+    S.connectingTimer = S.partnerHangupTimer = null;
     ['call-window', 'call-mini-pill', 'call-incoming-overlay'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.classList.remove('visible');
@@ -524,7 +547,18 @@
   }
 
   function endCall() {
-    if (!S.active) return;
+    if (!S.active) {
+      // 状态异常时（例如只剩来电遮罩）也要能点挂断清理干净
+      hideIncoming();
+      if (S.connectingTimer) { clearTimeout(S.connectingTimer); S.connectingTimer = null; }
+      if (S.partnerHangupTimer) { clearTimeout(S.partnerHangupTimer); S.partnerHangupTimer = null; }
+      if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
+      var w0 = document.getElementById('call-window');
+      var p0 = document.getElementById('call-mini-pill');
+      if (w0) w0.classList.remove('visible');
+      if (p0) p0.classList.remove('visible');
+      return;
+    }
     // 用真实开始时间算时长，避免 requestAnimationFrame 被后台暂停时 S.elapsed 仍是旧值
     var dur = S.startTime ? (Date.now() - S.startTime) : (S.elapsed || 0);
     if (!tearDown()) return;
@@ -535,10 +569,14 @@
   function startCall(isPartner, contactId) {
     inject();
     if (S.incomingCid) hideIncoming();
-    var c = (contactId && memberById(contactId)) || getActiveContact();
+    var c = contactId ? memberById(contactId) : getActiveContact();
     if (!c || isGroupContact(c)) { toast('还没有梦角'); return; }
-    // 已在通话中再点 📹 → 唤回窗口；接听来电时（isPartner=true）要继续往下走
-    if (S.active && !isPartner) { restoreWindow(); return; }
+    // 已和同一位在通话/连接中：无论点 📹 还是重复接听，都只唤回当前窗口，绝不重开/重置计时
+    if (S.active) {
+      if (!isPartner || String(S.contactId) === String(c.id)) { restoreWindow(); return; }
+      // 接听另一位来电时正常走 switchCall；这里兜底直接切人前先结束旧通话
+      endCall();
+    }
 
     S.active = true;
     S.activeSince = Date.now();
@@ -548,7 +586,12 @@
     S.partnerHangupScheduled = false;
     S.minimized = false;
     S.contactId = c.id;
+    // 清掉可能残留的上一通计时器，避免旧连接回调干扰新通话
+    if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
+    if (S.partnerHangupTimer) { clearTimeout(S.partnerHangupTimer); S.partnerHangupTimer = null; }
+    if (S.connectingTimer) { clearTimeout(S.connectingTimer); S.connectingTimer = null; }
     deferIncomingCallFor(c.id);
+    cancelStaleCallNotifications(c.id);
     syncCallNativeAlarms();
 
     var win = document.getElementById('call-window');
@@ -574,24 +617,17 @@
       var rejectDelay = 4000 + Math.random() * 8000;
       S.connectingTimer = setTimeout(function () {
         if (!S.active) return;
-        markCallInterval(S.contactId, S.activeSince || Date.now(), Date.now());
-        S.active = false;
-        S.activeSince = null;
-        if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
-        var w = document.getElementById('call-window');
-        if (w) w.classList.remove('visible');
+        var nm = theName();
+        if (!tearDown()) return;
         var cn = document.getElementById('call-connecting-state');
         if (cn) cn.classList.remove('visible');
         var bd = document.getElementById('call-window-body');
         if (bd) bd.style.display = '';
-        S.startTime = null;
-        clearCallSession();
-        syncCallNativeAlarms();
         var labels = [
-          theName() + ' 未接听',
-          theName() + ' 正在忙，无法接听',
-          theName() + ' 拒绝了通话',
-          theName() + ' 暂时无法接听'
+          nm + ' 未接听',
+          nm + ' 正在忙，无法接听',
+          nm + ' 拒绝了通话',
+          nm + ' 暂时无法接听'
         ];
         callEvent('fa-phone-slash', labels[Math.floor(Math.random() * labels.length)], null, 0, true);
       }, rejectDelay);
@@ -611,10 +647,10 @@
   // 来电者单独记在 S.incomingCid 里，不再借用 S.active / S.contactId：
   // 这样正在和 A 通话时，B 仍然可以打进来，而 A 的通话状态不会被覆盖。
   function hideIncoming() {
-    var ov = document.getElementById('call-incoming-overlay');
-    if (ov) ov.classList.remove('visible');
     if (S.incomingTimer) { clearTimeout(S.incomingTimer); S.incomingTimer = null; }
     S.incomingCid = null;
+    var ov = document.getElementById('call-incoming-overlay');
+    if (ov) ov.classList.remove('visible');
     stopIncomingRing();
   }
 
@@ -629,17 +665,18 @@
   function acceptIncoming() {
     var c = incomingContact();
     var cid = S.incomingCid;
-    if (!cid || !c) return;
+    // 先彻底收掉来电层/铃声/超时，任何残留状态都不能卡住接听或挂断
     hideIncoming();
-    var compCid = companionActiveCid();
-
-    // 正在和另一位通话：可能需要先结束当前通话
-    if (S.active && S.contactId && S.contactId !== cid) {
+    if (!cid || !c) return;
+    // 同一位梦角已经在通话/连接中：不重开、不重置计时，只把当前通话窗唤回来
+    if (S.active) {
+      if (String(S.contactId) === String(cid)) { restoreWindow(); return; }
       switchCall(cid);
       return;
     }
+    var compCid = companionActiveCid();
     // 正在陪另一位（跨类型）：接受来电会结束陪伴
-    if (!S.active && compCid && compCid !== cid) {
+    if (compCid && compCid !== cid) {
       switchCompanionToCall(cid, compCid);
       return;
     }
@@ -708,20 +745,30 @@
     leave();
   }
 
+  // 返回 true 表示这位梦角的来电确实在响（或本来就在响）；false 表示被拦截/未展示。
   function showIncomingCall(contactId) {
     inject();
-    var c = (contactId && memberById(contactId)) || getActiveContact();
-    if (!c || isGroupContact(c)) return;
-    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;  // 小黑屋反省中不接来电
-    if (S.incomingCid) return;                       // 已经有一通来电在响
-    if (document.getElementById('companion-incoming-overlay')) return; // 陪伴邀请全屏层正开着，别叠两层
-    if (S.active && S.contactId === c.id) return;    // 同一位正在通话中，不再重复来电
+    // 明确传了 id 就必须能查到联系人，不能再回落到当前聊天对象（否则会弹错人/弹到正在通话的那位）
+    var c = (contactId === undefined || contactId === null || contactId === '')
+      ? getActiveContact()
+      : memberById(contactId);
+    if (!c || isGroupContact(c)) return false;
+    if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return false;  // 小黑屋反省中不接来电
+    // 同一位梦角已经有通话（含闪退后还没恢复的 live session）：绝不再来一次电
+    if (inCallWith(c.id)) return false;
+    if (document.getElementById('companion-incoming-overlay')) return false; // 陪伴邀请全屏层正开着，别叠两层
+    var ov = document.getElementById('call-incoming-overlay');
+    if (!ov) return false;
+    if (S.incomingCid) {
+      // 已经有一通来电正在响：同一位保持现状（不重置超时/铃声），另一位不叠两层
+      if (String(S.incomingCid) === String(c.id) && ov.classList.contains('visible')) return true;
+      if (ov.classList.contains('visible')) return false;
+      hideIncoming(); // 只剩残留状态（遮罩已不在显示），先清干净再展示新来电
+    }
     var compCid = companionActiveCid();
-    if (compCid && compCid === c.id) return;         // 正在陪同一位，不用再打电话过来
+    if (compCid && compCid === c.id) return false;   // 正在陪同一位，不用再打电话过来
 
     S.incomingCid = c.id;
-    var ov = document.getElementById('call-incoming-overlay');
-    if (!ov) { S.incomingCid = null; return; }
     fillAv('call-inc-avatar', c);
     fillNm('call-inc-name', c);
     applyIncomingBg(c);
@@ -750,6 +797,7 @@
         callEvent('fa-phone-slash', myName() + '未接听 ' + c.name + ' 的来电', null, 0, true, c.id);
       }, 60000);
     }
+    return true;
   }
 
   // 后台通知补投递：通知里已经提示"来电"，回到前台时如果已经错过，
@@ -798,6 +846,12 @@
     if (S.active) return false;
 
     inject();
+    // 恢复前把可能正在响的来电（遮罩/定时器/S.incomingCid/铃声）彻底清掉：
+    // 否则同一位的来电会残留状态，恢复后既继续响铃又挡住后面的来电。
+    hideIncoming();
+    if (S.connectingTimer) { clearTimeout(S.connectingTimer); S.connectingTimer = null; }
+    if (S.partnerHangupTimer) { clearTimeout(S.partnerHangupTimer); S.partnerHangupTimer = null; }
+    if (S.rafId) { cancelAnimationFrame(S.rafId); S.rafId = null; }
     S.active = true;
     S.contactId = c.id;
     S.startTime = Math.min(Number(session.startTs) || Date.now(), Date.now());
@@ -809,11 +863,10 @@
     S.immersive = !!session.immersive;
     S.connectingTimer = null;
     S.incomingTimer = null;
-    deferIncomingCallFor(c.id);
+    deferIncomingCallFor(c.id, true);
+    cancelStaleCallNotifications(c.id);
     syncCallNativeAlarms();
 
-    var inc = document.getElementById('call-incoming-overlay');
-    if (inc) inc.classList.remove('visible');
     var win = document.getElementById('call-window');
     var conn = document.getElementById('call-connecting-state');
     var body = document.getElementById('call-window-body');
@@ -893,11 +946,13 @@
     isActive: function () { return S.active; },
     // 当前正在通话/连接中的梦角（没有通话时为 null）
     getActiveContactId: function () { return S.active ? (S.contactId || null) : null; },
+    // 闪退恢复前也把 live session 里的梦角视为通话中（原生排期/补投递都要跳过 TA 的来电）
+    getLiveCallContactId: function () { return liveSessionCid() || null; },
     getPendingIncomingId: function () { return S.incomingCid || null; },
     // 某个时刻是否正和这位梦角通话/连接中（含刚挂断一瞬的宽限，用于丢弃通话期间到点的来电事件）
     wasInCallAt: function (cid, ts) {
       if (!cid) return false;
-      if (S.active && S.contactId === cid) return true;
+      if (inCallWith(cid)) return true;
       var t = Number(ts) || 0;
       for (var i = _recentCallIntervals.length - 1; i >= 0; i--) {
         var it = _recentCallIntervals[i];

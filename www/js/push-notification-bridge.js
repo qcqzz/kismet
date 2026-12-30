@@ -309,13 +309,17 @@
             } catch (e) {}
         },
 
-        /** 原生闹钟排期：整体替换（浏览器下空转） */
-        syncScheduledAlarms: function (items) {
+        /** 原生闹钟排期：整体替换（浏览器下空转）
+         *  activeCallCid：当前正在通话（或待恢复通话）的梦角，原生据此拦掉同一位的重复来电通知 */
+        syncScheduledAlarms: function (items, activeCallCid) {
             if (!_isNative()) return;
             discoverPlugins();
             if (!_notifPlugin || typeof _notifPlugin.syncScheduled !== 'function') return;
             try {
-                _notifPlugin.syncScheduled({ items: items || [] }).catch(function () {});
+                _notifPlugin.syncScheduled({
+                    items: items || [],
+                    activeCallCid: activeCallCid ? String(activeCallCid) : ''
+                }).catch(function () {});
             } catch (e) {}
         },
 

@@ -45,6 +45,7 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
     private static final String PREFS = "kismet_scheduled_msg";
     private static final String KEY_ITEMS = "items";
     private static final String KEY_PENDING = "pending";
+    private static final String KEY_ACTIVE_CALL = "active_call_cid";
     private static final String KEY_AVATAR_PREFIX = "avatar_";
     // 应用长期不打开时，待投递会持续累积；上限给足，避免只补回最近几条。
     private static final int PENDING_MAX = 300;
@@ -161,6 +162,57 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                     .edit().remove(KEY_ITEMS).apply();
         } catch (Exception e) {
             Log.e(TAG, "清空排期失败: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 记录/清除"当前正在通话的梦角"。
+     * 页面开始/结束通话或闪退恢复时同步；原生侧据此在闹钟触发的一瞬间也不弹同一位的来电通知，
+     * 并顺手清掉待投递队列里同一位的旧来电事件（避免回前台又补弹或记成未接）。
+     */
+    public static void setActiveCallCid(Context context, String cid) {
+        try {
+            String next = cid == null ? "" : cid;
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (next.isEmpty()) {
+                prefs.edit().remove(KEY_ACTIVE_CALL).apply();
+            } else {
+                prefs.edit().putString(KEY_ACTIVE_CALL, next).apply();
+                removePendingCallFor(context, next);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "记录通话状态失败: " + e.getMessage());
+        }
+    }
+
+    private static String getActiveCallCid(Context context) {
+        try {
+            return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_ACTIVE_CALL, "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static void removePendingCallFor(Context context, String cid) {
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String raw = prefs.getString(KEY_PENDING, "[]");
+            JSONArray arr = new JSONArray(raw == null ? "[]" : raw);
+            JSONArray keep = new JSONArray();
+            boolean changed = false;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                if (cid.equals(o.optString("cid", "")) && "call".equals(o.optString("kind", ""))) {
+                    changed = true;
+                    continue;
+                }
+                keep.put(o);
+            }
+            if (changed) prefs.edit().putString(KEY_PENDING, keep.toString()).apply();
+        } catch (Exception e) {
+            Log.w(TAG, "清理待投递来电失败: " + e.getMessage());
         }
     }
 
@@ -353,7 +405,18 @@ public class MessageAlarmReceiver extends BroadcastReceiver {
                     ? texts.optString(index % texts.length(), "")
                     : "";
 
-            if (!text.isEmpty()) {
+            // 正在和这位梦角通话时，任何到点的来电闹钟（含同步前就挂上的旧闹钟）都直接作废：
+            // 不弹系统通知、不记待投递，只按一次性事件正常推进，避免同一梦角重复来电。
+            boolean suppressCall = false;
+            if ("call".equals(kind)) {
+                String activeCallCid = getActiveCallCid(context);
+                if (!activeCallCid.isEmpty() && activeCallCid.equals(cid)) {
+                    suppressCall = true;
+                    Log.i(TAG, "正在与 " + name + " 通话，跳过重复来电事件");
+                }
+            }
+
+            if (!text.isEmpty() && !suppressCall) {
                 // App 正在前台时页面自己会实时投递消息，闹钟这里不再弹系统通知，
                 // 避免重复通知；但事件状态仍必须记进待投递队列——页面 JS 可能刚好
                 // 被暂停/冻结（例如用户关闭保活、锁屏、分屏失焦），只跳过通知不补状态
