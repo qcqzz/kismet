@@ -262,6 +262,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '反向小黑屋', run: _scCheckReverseDarkroomFlow },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
+    { group: '功能流程', name: '查岗', run: _scCheckCheckin },
     { group: '功能流程', name: '后台通知排期', run: _scCheckNativeSchedule },
 
     { group: '功能能力', name: '录音能力', run: _scCheckMic },
@@ -288,7 +289,8 @@ function _scCheckScripts() {
     ['自动备份', 'AutoBackup', 'object'],
     ['陪伴入口', 'CompanionEntry', 'object'],
     ['陪伴导航', 'CompanionNav', 'object'],
-    ['反向小黑屋', 'reverseDarkroomConfine', 'function']
+    ['反向小黑屋', 'reverseDarkroomConfine', 'function'],
+    ['查岗', 'triggerPartnerCheckin', 'function']
   ];
   var missing = need.filter(function (x) { return typeof window[x[1]] !== x[2]; });
   if (missing.length) {
@@ -975,7 +977,15 @@ function _scSandbox(fn, opts) {
     chatStream: DOMElements.chatStream,
     messageInput: DOMElements.messageInput,
     sheetMask: DOMElements.sheetMask,
-    actionSheet: DOMElements.actionSheet
+    actionSheet: DOMElements.actionSheet,
+    checkinRecords: (typeof checkinRecords !== 'undefined') ? checkinRecords : [],
+    checkinPhrases: (typeof checkinPhrases !== 'undefined') ? checkinPhrases : [],
+    chkQueue: (typeof _chkQueue !== 'undefined') ? _chkQueue : [],
+    chkCtx: (typeof _chkCtx !== 'undefined') ? _chkCtx : null,
+    chkSuspendUI: (typeof _chkSuspendUI !== 'undefined') ? _chkSuspendUI : false,
+    chkConfirmDelId: (typeof _chkConfirmDelId !== 'undefined') ? _chkConfirmDelId : null,
+    chkConfirmClear: (typeof _chkConfirmClear !== 'undefined') ? _chkConfirmClear : false,
+    chkRecordsScroll: (typeof _chkRecordsScroll !== 'undefined') ? _chkRecordsScroll : 0
   };
   var rpv = document.getElementById('reply-preview');
   // 存原始子节点而不是 innerHTML：showReplyPreview 会重写内容，innerHTML 还原会丢掉
@@ -1013,6 +1023,17 @@ function _scSandbox(fn, opts) {
   contactReplyPools = {};
   settings = Object.assign({}, snap.settings || {});
   currentReplyTo = null;
+  if (typeof checkinRecords !== 'undefined') checkinRecords = [];
+  if (typeof checkinPhrases !== 'undefined') {
+    checkinPhrases = (typeof CHECKIN_DEFAULT_PHRASES !== 'undefined') ? CHECKIN_DEFAULT_PHRASES.slice() : [];
+  }
+  if (typeof _chkQueue !== 'undefined') _chkQueue = [];
+  if (typeof _chkCtx !== 'undefined') _chkCtx = null;
+  if (typeof _chkSuspendUI !== 'undefined') _chkSuspendUI = false;
+  if (typeof _chkConfirmDelId !== 'undefined') _chkConfirmDelId = null;
+  if (typeof _chkConfirmClear !== 'undefined') _chkConfirmClear = false;
+  if (typeof _chkRecordsScroll !== 'undefined') _chkRecordsScroll = 0;
+  if (typeof _chkScanTimer !== 'undefined') { clearTimeout(_chkScanTimer); _chkScanTimer = null; }
   DOMElements.chatStream = document.createElement('div');
   DOMElements.messageInput = document.createElement('textarea');
   DOMElements.sheetMask = document.createElement('div');
@@ -1036,6 +1057,11 @@ function _scSandbox(fn, opts) {
   }
 
   function restore() {
+    if (typeof _chkScanTimer !== 'undefined') { clearTimeout(_chkScanTimer); _chkScanTimer = null; }
+    try {
+      var cim = document.getElementById('checkin-modal');
+      if (cim) hideModal(cim);
+    } catch (e) {}
     for (var i = restores.length - 1; i >= 0; i--) {
       try { restores[i](); } catch (e) {}
     }
@@ -1050,6 +1076,14 @@ function _scSandbox(fn, opts) {
     contactReplyPools = snap.contactReplyPools;
     settings = snap.settings;
     currentReplyTo = snap.currentReplyTo;
+    if (typeof checkinRecords !== 'undefined') checkinRecords = snap.checkinRecords;
+    if (typeof checkinPhrases !== 'undefined') checkinPhrases = snap.checkinPhrases;
+    if (typeof _chkQueue !== 'undefined') _chkQueue = snap.chkQueue;
+    if (typeof _chkCtx !== 'undefined') _chkCtx = snap.chkCtx;
+    if (typeof _chkSuspendUI !== 'undefined') _chkSuspendUI = snap.chkSuspendUI;
+    if (typeof _chkConfirmDelId !== 'undefined') _chkConfirmDelId = snap.chkConfirmDelId;
+    if (typeof _chkConfirmClear !== 'undefined') _chkConfirmClear = snap.chkConfirmClear;
+    if (typeof _chkRecordsScroll !== 'undefined') _chkRecordsScroll = snap.chkRecordsScroll;
     DOMElements.chatStream = snap.chatStream;
     DOMElements.messageInput = snap.messageInput;
     DOMElements.sheetMask = snap.sheetMask;
@@ -1981,6 +2015,217 @@ function _scCheckReverseQuestionnaire() {
         }
       }, 1050);
     });
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckCheckin() {
+  var need = ['triggerPartnerCheckin', 'receivePartnerCheckin', 'checkinPurgeContact',
+    'openCheckinModal', 'checkinCloseModal', 'normalizeCheckinRecords', 'normalizeCheckinPhrases'];
+  if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
+    return { status: 'fail', detail: '查岗模块未加载' };
+  }
+  var actDef = null;
+  try {
+    (_partnerActivities || []).forEach(function (a) {
+      if (a && a.key === 'checkin') actDef = a;
+    });
+  } catch (e) {}
+  if (!actDef || typeof actDef.run !== 'function' || typeof actDef.enabled !== 'function'
+      || typeof actDef.nextAt !== 'function' || typeof actDef.firstAt !== 'function') {
+    return { status: 'fail', detail: '查岗没有登记为梦角主动活动，真机不会主动来查岗' };
+  }
+  var spec = (typeof _naActivitySpec === 'function') ? _naActivitySpec('checkin') : null;
+  if (!spec || spec.kind !== 'checkin' || !spec.text) {
+    return { status: 'fail', detail: '查岗缺少后台通知规格' };
+  }
+  if (DEFAULT_SETTINGS.partnerCheckinEnabled !== true) {
+    return { status: 'fail', detail: '默认设置里缺少 partnerCheckinEnabled' };
+  }
+  if (typeof BACKUP_TOP_KEYS !== 'undefined'
+      && (BACKUP_TOP_KEYS.indexOf('checkinRecords') === -1 || BACKUP_TOP_KEYS.indexOf('checkinPhrases') === -1)) {
+    return { status: 'fail', detail: '整机备份没有包含查岗记录或查岗语' };
+  }
+  var normRecs = normalizeCheckinRecords([
+    { id: 'x1', cid: 'c1', dir: 'me', at: 1000, status: '在摸鱼' },
+    { id: 'x2', cid: 'c1', dir: 'ta', at: 2000, prompt: '在干嘛', answer: '在家', reply: '好' },
+    { id: 'x3', cid: 'c1', dir: 'me', at: 3000, status: '' },
+    { id: 'x4', cid: '', dir: 'ta', at: 4000, answer: '漏了 cid' }
+  ]);
+  if (normRecs.length !== 2) return { status: 'fail', detail: '查岗记录规范化没有过滤掉无效条目' };
+  var normPh = normalizeCheckinPhrases(['  你好  ', '你好', '  ', '再见']);
+  if (normPh.length !== 2 || normPh[0] !== '你好' || normPh[1] !== '再见') {
+    return { status: 'fail', detail: '查岗语规范化（去空 / 去重）异常' };
+  }
+  if (normalizeCheckinPhrases([]).length !== CHECKIN_DEFAULT_PHRASES.length) {
+    return { status: 'fail', detail: '查岗语清空后没有回落到内置默认句子' };
+  }
+
+  return _scSandbox(function () {
+    var now = Date.now();
+    function mkContact(id, name) {
+      return { id: id, name: name, type: 'dream', unread: 0, lastTime: now };
+    }
+    var cA = mkContact('__sc_c_ci_a', '自检查岗A');
+    var cB = mkContact('__sc_c_ci_b', '自检查岗B');
+    var g = { id: '__sc_c_ci_g', name: '自检查岗群', type: 'group', members: [cA.id], unread: 0, lastTime: now };
+    contacts = [cA, cB, g];
+    activeContactId = cA.id;
+    messagesByContact[cA.id] = [];
+    messagesByContact[cB.id] = [];
+    messagesByContact[g.id] = [];
+    contactReplyPools[cA.id] = ['我在'];
+    contactReplyPools[cB.id] = ['在呢'];
+    contactStatusPools[cA.id] = ['在摸鱼', '刚睡醒'];
+    contactStatusPools[cB.id] = ['在看书', '在听歌'];
+    contactStatus[cA.id] = { text: '' };
+    contactStatus[cB.id] = { text: '' };
+    settings.partnerCheckinEnabled = true;
+    Math.random = function () { return 0; };
+
+    // 1) 首次排期 / 后续间隔 / 概率：对齐反向问卷
+    partnerActivityTick();
+    var st1 = partnerActivities[cA.id] && partnerActivities[cA.id]['checkin'];
+    if (!(st1 > now)) throw new Error('查岗没有首次排期');
+    var firstDelta = st1 - now;
+    var firstMin = actDef.firstAt() - Date.now();
+    var nextMin = actDef.nextAt() - Date.now();
+    if (!(firstMin > 0 && firstMin <= 20 * 60000)) {
+      throw new Error('查岗首次检查时间过远：约 ' + Math.round(firstMin / 60000) + ' 分钟');
+    }
+    if (!(nextMin >= 30 * 60000 && nextMin <= 75 * 60000 + 1000)) {
+      throw new Error('查岗后续检查间隔异常：约 ' + Math.round(nextMin / 60000) + ' 分钟');
+    }
+    if (Number(actDef.chance(cA)) !== 40) throw new Error('查岗主动触发概率不是 40%');
+
+    // 2) 开关 / 群聊 / 小黑屋 / 群聊会话拦截
+    if (actDef.enabled(cA) !== true) throw new Error('查岗活动默认未启用');
+    settings.partnerCheckinEnabled = false;
+    if (actDef.enabled(cA) !== false) throw new Error('关闭开关后查岗活动仍启用');
+    if (triggerPartnerCheckin(cA.id, now) !== false) throw new Error('关闭开关后仍能查岗');
+    settings.partnerCheckinEnabled = true;
+    if (triggerPartnerCheckin(g.id, now) !== false) throw new Error('群聊也能发起查岗');
+    if (receivePartnerCheckin(g.id, now) !== false) throw new Error('后台补投把查岗发到了群聊');
+    var blocked = mkContact('__sc_c_ci_d', '自检查岗黑屋');
+    blocked.darkroom = { startedAt: now, until: now + 10 * 60000, minutes: 10 };
+    contacts.push(blocked);
+    activeContactId = blocked.id;
+    if (triggerPartnerCheckin(blocked.id, now) !== false) throw new Error('小黑屋反省中的梦角还来查岗');
+    openCheckinModal();
+    if (checkinModalEl() && checkinModalEl().classList.contains('open')) {
+      throw new Error('小黑屋反省中的梦角仍能被查岗');
+    }
+    activeContactId = g.id;
+    openCheckinModal();
+    if (checkinModalEl() && checkinModalEl().classList.contains('open')) {
+      throw new Error('群聊仍能打开查岗弹窗');
+    }
+
+    // 3) 我查 TA：弹窗扫描 → 从状态字卡随机抽一条 → 只记记录，不改状态、不发消息
+    activeContactId = cB.id;
+    openCheckinModal();
+    if (!checkinModalEl() || !checkinModalEl().classList.contains('open')) {
+      throw new Error('查岗弹窗没有打开');
+    }
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        try {
+          var recs = checkinRecordsFor(cB.id);
+          if (recs.length !== 1 || recs[0].dir !== 'me') {
+            throw new Error('查岗结束后没有写入「我查 TA」记录');
+          }
+          if (recs[0].status !== '在看书' && recs[0].status !== '在听歌') {
+            throw new Error('查岗结果不是来自该梦角的状态字卡');
+          }
+          if (checkinBodyEl().textContent.indexOf(recs[0].status) === -1) {
+            throw new Error('查岗弹窗没有展示查岗结果');
+          }
+          if (contactStatus[cB.id] && contactStatus[cB.id].text) {
+            throw new Error('查岗改动了梦角当前状态');
+          }
+          if (messagesByContact[cB.id].length) {
+            throw new Error('查岗向聊天发送了消息');
+          }
+          checkinCloseModal();
+          if (checkinModalEl().classList.contains('open')) throw new Error('查岗弹窗关不掉');
+
+          // 4) 梦角查我：快捷选项 + 记录 + 梦角回应
+          if (triggerPartnerCheckin(cB.id, Date.now()) !== true) throw new Error('梦角主动查岗没有触发');
+          if (!checkinModalEl().classList.contains('open')) throw new Error('梦角查岗弹窗没有打开');
+          var ctx = _chkCtx;
+          if (!ctx || ctx.view !== 'ask' || !ctx.prompt) throw new Error('查岗问句为空或视图不对');
+          if (CHECKIN_DEFAULT_PHRASES.indexOf(ctx.prompt) === -1) throw new Error('查岗问句不是来自查岗语');
+          if (checkinHasPending(cB.id) !== true) throw new Error('未回应的查岗没有被标记');
+          if (triggerPartnerCheckin(cB.id, Date.now()) !== false) throw new Error('同一梦角查岗叠加了第二条');
+          ctx.answerOption = CHECKIN_QUICK_OPTIONS[0];
+          _chkSubmitAsk();
+          if (!ctx || ctx.view !== 'asked') throw new Error('提交查岗回答后没有进入回应界面');
+          if (!ctx.reply) throw new Error('提交查岗回答后没有梦角回应');
+          var recs2 = checkinRecordsFor(cB.id);
+          if (recs2.length !== 2) throw new Error('提交查岗回答后记录数量不对');
+          var taRec = recs2.filter(function (r) { return r.dir === 'ta'; })[0];
+          if (!taRec || taRec.prompt !== ctx.prompt || taRec.answer !== CHECKIN_QUICK_OPTIONS[0]) {
+            throw new Error('「TA 查我」记录内容不完整');
+          }
+          checkinCloseModal();
+          if (checkinHasPending(cB.id)) throw new Error('关闭查岗弹窗后待回应状态没清掉');
+
+          // 5) 后台补投：15 分钟内补弹，超过不补；前台已触发并推进排期的不重复弹
+          //    （模拟前台 tick 触发后把活动推进到下一轮）
+          partnerActivities[cB.id].checkin = Date.now() + 30 * 60000;
+          if (receivePartnerCheckin(cB.id, Date.now()) !== false) {
+            throw new Error('前台已查岗并推进排期后后台补投又弹了一次');
+          }
+          if (receivePartnerCheckin(cB.id, Date.now() - 20 * 60000) !== false) {
+            throw new Error('过期的后台查岗仍被补弹');
+          }
+          partnerActivities[cB.id].checkin = Date.now() - 60000;
+          if (receivePartnerCheckin(cB.id, partnerActivities[cB.id].checkin) !== true) {
+            throw new Error('15 分钟内的后台查岗没有补弹');
+          }
+          if (!checkinModalEl().classList.contains('open')) throw new Error('后台补投查岗弹窗没有打开');
+          checkinCloseModal();
+
+          // 6) 记录删除 / 清空 / 删除梦角清理
+          var all = checkinRecordsFor(cB.id);
+          if (!checkinDeleteRecord(all[0].id)) throw new Error('删除单条查岗记录失败');
+          if (checkinRecordsFor(cB.id).length !== all.length - 1) {
+            throw new Error('删除单条查岗记录后数量不对');
+          }
+          checkinRecordMe(cB.id, '在摸鱼');
+          checkinPurgeContact(cB.id);
+          if (checkinRecordsFor(cB.id).length) throw new Error('删除梦角后仍残留查岗记录');
+          checkinRecordMe(cB.id, '在摸鱼');
+          checkinRecordMe(cB.id, '刚睡醒');
+          if (!checkinClearRecords(cB.id) || checkinRecordsFor(cB.id).length) {
+            throw new Error('清空查岗记录失败');
+          }
+
+          // 7) 查岗语编辑保存
+          _chkShowAsk({ cid: cB.id, at: Date.now() });
+          _chkOpenSub('phrases');
+          if (!_chkCtx || _chkCtx.view !== 'phrases') throw new Error('查岗弹窗打不开查岗语编辑');
+          _chkCtx.phrasesDraft = ['新查岗语'];
+          _chkSavePhrases();
+          if (checkinPhrases.length !== 1 || checkinPhrases[0] !== '新查岗语') {
+            throw new Error('查岗语保存失败');
+          }
+          checkinCloseModal();
+
+          resolve({
+            status: 'pass',
+            detail: '首次约 ' + Math.round((firstDelta / 60000) * 10) / 10 +
+              ' 分钟后检查；查岗、回应、记录、查岗语与后台补投均正常'
+          });
+        } catch (e) {
+          resolve(_scFlowFail(e));
+        }
+      }, 1050);
+    });
+  }, {
+    patch: function (api) {
+      api.stash(window, 'contactStatusPools', {});
+      api.stash(window, 'contactStatus', {});
+    }
   }).then(null, _scFlowFail);
 }
 

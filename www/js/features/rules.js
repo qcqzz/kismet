@@ -1206,6 +1206,7 @@ function renderReplySettings() {
       sRow({ ico: '<i class="fas fa-gift"></i>', label: '梦角主动发红包', sub: '开启后偶尔给你发红包，点气泡拆开', toggle: settings.redPacketEnabled, key: 'redPacketEnabled' }),
       sRow({ ico: '<i class="fas fa-clipboard-question"></i>', label: '梦角主动发问卷', sub: '开启后偶尔发来一份反向问卷，由你来填写', toggle: settings.reverseQuestionnaireEnabled !== false, key: 'reverseQuestionnaireEnabled' }),
       sRow({ ico: '<i class="fas fa-door-closed"></i>', label: '梦角关我小黑屋', sub: '开启后梦角偶尔会把你关进小黑屋，要敲门和哄 TA 才能出来', toggle: settings.reverseDarkroomEnabled !== false, key: 'reverseDarkroomEnabled' }),
+      sRow({ ico: '<i class="fas fa-eye"></i>', label: '梦角主动查岗', sub: '开启后梦角偶尔会来查岗，问你现在正在做什么', toggle: settings.partnerCheckinEnabled !== false, key: 'partnerCheckinEnabled' }),
       sRow({ ico: '<i class="fas fa-keyboard"></i>', label: '拼音打字', sub: '梦角随机敲拼音并修正成通顺词 / 短语，气泡里逐字标拼音；单个梦角可在资料页单独设置', toggle: settings.pinyinTypingEnabled !== false, key: 'pinyinTypingEnabled' }),
       sRow({ ico: '<i class="fas fa-language"></i>', label: '英文打字', sub: '梦角随机敲一长串字母分段修正成通顺英文短句，气泡里显示英文短句和翻译；单个梦角可在资料页单独设置', toggle: settings.englishTypingEnabled !== false, key: 'englishTypingEnabled' })
     ].join('')) +
@@ -2457,7 +2458,7 @@ var BACKUP_TOP_KEYS = [
   'disabledPoolReplies', 'homeProfile', 'anniversaries', 'musicTracks', 'photoWall',
   'homeBoxBg', 'weatherNow', 'momentsData', 'momentsCover', 'momentsCovers',
   'contactAvatars', 'contactCovers', 'contactBubbles', 'autoSwapNext',
-  'partnerActivities', 'callLogs', 'reverseQuestionnaires'
+  'partnerActivities', 'callLogs', 'reverseQuestionnaires', 'checkinRecords', 'checkinPhrases'
 ];
 
 function _snapshotAllStorage() {
@@ -2704,7 +2705,9 @@ async function buildBackupData() {
       autoSwapNext: autoSwapNext,
       partnerActivities: partnerActivities,
       callLogs: callLogs,
-      reverseQuestionnaires: reverseQuestionnaires
+      reverseQuestionnaires: reverseQuestionnaires,
+      checkinRecords: checkinRecords,
+      checkinPhrases: checkinPhrases
     };
 
     // 其余所有模块的键（游戏、经期、日程、邀请中心、通话窗口位置等）也一并带上，

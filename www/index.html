@@ -152,6 +152,10 @@
               <span class="more-item-ico"><i class="fas fa-clipboard-question"></i></span>
               <span class="more-item-label">反向问卷</span>
             </button>
+            <button class="more-item" data-more="checkin" id="checkin-more-btn" title="查岗">
+              <span class="more-item-ico"><i class="fas fa-eye"></i></span>
+              <span class="more-item-label">查岗</span>
+            </button>
             <button class="more-item" data-more="image">
               <span class="more-item-ico"><i class="fas fa-image"></i></span>
               <span class="more-item-label">发送图片</span>
@@ -323,6 +327,13 @@
     <div class="modal-content rq-modal-content">
       <div class="modal-title"><i class="fas fa-clipboard-question"></i><span>反向问卷</span></div>
       <div id="rq-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- ===== 查岗弹窗（我查梦角 / 梦角查我 / 记录 / 查岗语） ===== -->
+  <div class="modal" id="checkin-modal">
+    <div class="modal-content ci-modal-content" id="checkin-modal-content">
+      <div id="checkin-modal-body"></div>
     </div>
   </div>
 
@@ -671,6 +682,7 @@
   <script src="js/features/letters.js"></script>
   <script src="js/features/ask.js"></script>
   <script src="js/features/reverse-questionnaire.js"></script>
+  <script src="js/features/checkin.js"></script>
   <script src="js/features/pinyin-dict.js"></script>
   <script src="js/features/pinyin-typing.js"></script>
   <script src="js/features/english-dict.js"></script>

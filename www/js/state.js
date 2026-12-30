@@ -65,6 +65,10 @@ var partnerActivities = {};
 // 用户自定义的反向问卷模板 [{ id, title, questions: [{ type, title, options? }], updatedAt }]
 // type: single 单选 / multiple 多选 / text 填空 / rating 打分(1~10)
 var reverseQuestionnaires = [];
+// 查岗记录 [{ id, cid, dir: 'me'|'ta', at, status?, prompt?, answer?, reply? }]（我查 TA / TA 查我）
+var checkinRecords = [];
+// 梦角来查岗时随机挑的句子（可在查岗弹窗里编辑）
+var checkinPhrases = ['现在在干嘛呀？老实交代～', '查岗啦，先说说你现在在哪？', '让我看看，你现在在做什么？', '突然想查查岗，你在忙什么呀？', '报告一下现在的状态吧，我想知道。'];
 var _settingsReturnView = null; // 从梦角资料页跳进设置时的返回目标（'contactinfo'），走完返回要回原处
 
 var DOMElements = {};

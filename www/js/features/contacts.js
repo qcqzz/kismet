@@ -629,6 +629,7 @@ function purgeContactData(contactId, contactObj) {
   }
   delete autoSwapNext[contactId];
   delete partnerActivities[contactId];
+  if (typeof checkinPurgeContact === 'function') checkinPurgeContact(contactId);
   delete momentsCovers[contactId];
   if (settings.homeContactId === contactId) settings.homeContactId = null;
   if (typeof momentsFilterId !== 'undefined' && momentsFilterId === contactId) momentsFilterId = null;

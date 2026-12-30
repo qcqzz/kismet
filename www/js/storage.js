@@ -1532,6 +1532,19 @@ function loadAllData() {
     ? normalizeReverseQuestionnaires(savedRqs)
     : (Array.isArray(savedRqs) ? savedRqs : []);
 
+  // 查岗：我查 TA / TA 查我的记录 + 梦角查岗时随机挑用的查岗语
+  var savedCheckinRecords = Storage.get('checkinRecords');
+  checkinRecords = (typeof normalizeCheckinRecords === 'function')
+    ? normalizeCheckinRecords(savedCheckinRecords)
+    : (Array.isArray(savedCheckinRecords) ? savedCheckinRecords : []);
+  var savedCheckinPhrases = Storage.get('checkinPhrases');
+  checkinPhrases = (typeof normalizeCheckinPhrases === 'function')
+    ? normalizeCheckinPhrases(savedCheckinPhrases)
+    : (Array.isArray(savedCheckinPhrases) && savedCheckinPhrases.length
+        ? savedCheckinPhrases
+        : ((typeof CHECKIN_DEFAULT_PHRASES !== 'undefined' && Array.isArray(CHECKIN_DEFAULT_PHRASES))
+            ? CHECKIN_DEFAULT_PHRASES.slice() : []));
+
   contacts = Array.isArray(savedContacts) ? savedContacts : [];
 
   // 老版本把聊天 / 通话背景存在全局 settings 里，所有梦角共用一张。
@@ -1798,6 +1811,8 @@ function _writeAllData() {
   _put('autoSwapNext', autoSwapNext);
   _put('partnerActivities', partnerActivities);
   _put('reverseQuestionnaires', reverseQuestionnaires);
+  _put('checkinRecords', checkinRecords);
+  _put('checkinPhrases', checkinPhrases);
   // 表情包另有一份独立保存逻辑；这里一起写，避免某些路径只改了内存
   if (typeof myStickerLibrary !== 'undefined') _put('myStickerLibrary', myStickerLibrary);
   if (typeof myStickerGroups !== 'undefined') _put('myStickerGroups', myStickerGroups);

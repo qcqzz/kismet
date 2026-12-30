@@ -38,6 +38,8 @@ function initInputBar() {
       if (window.openAskModal) window.openAskModal();
     } else if (act === 'reverse-questionnaire') {
       if (window.openReverseQuestionnaireModal) window.openReverseQuestionnaireModal();
+    } else if (act === 'checkin') {
+      if (window.openCheckinModal) window.openCheckinModal();
     } else if (act === 'image') {
       var imgC = getActiveContact();
       if (isGroupContact(imgC) && typeof blockGroupUserAction === 'function' && blockGroupUserAction(imgC)) return;
