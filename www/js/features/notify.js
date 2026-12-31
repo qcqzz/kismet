@@ -271,6 +271,9 @@ function _nbMsgBody(msg, cid) {
     else if (inv.kind === 'music') t = '想和你一起听歌' + (subj ? '《' + subj + '》' : '');
     else t = '想和你一起玩' + (subj ? '「' + subj + '」' : '') + when;
   }
+  else if (msg.type === 'inspire-ask') {
+    t = '💡 [学语] ' + (msg.text || '') + (msg.cardText ? '「' + msg.cardText + '」' : '');
+  }
   else if (msg.voice) t = '[语音]' + (msg.voice.text ? ' ' + msg.voice.text : '');
   else if (msg.image && !msg.text) t = '[表情]';
   else if (msg.image) t = '[图片] ' + (msg.text || '');

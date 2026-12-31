@@ -1694,6 +1694,16 @@ function loadAllData() {
         : ((typeof CHECKIN_DEFAULT_PHRASES !== 'undefined' && Array.isArray(CHECKIN_DEFAULT_PHRASES))
             ? CHECKIN_DEFAULT_PHRASES.slice() : []));
 
+  // 学语：按梦角保存的开关 / 概率 / 理卡频率 / 学语句与回收站 + 待补发的主动理卡排期
+  var savedInspire = Storage.get('inspireData');
+  inspireData = (typeof normalizeInspireData === 'function')
+    ? normalizeInspireData(savedInspire)
+    : ((savedInspire && typeof savedInspire === 'object' && savedInspire.roles) ? savedInspire : { roles: {} });
+  var savedPendingInspire = Storage.get('pendingInspireAsks');
+  pendingInspireAsks = (typeof normalizePendingInspireAsks === 'function')
+    ? normalizePendingInspireAsks(savedPendingInspire)
+    : (Array.isArray(savedPendingInspire) ? savedPendingInspire : []);
+
   contacts = Array.isArray(savedContacts) ? savedContacts : [];
 
   // 老版本把聊天 / 通话背景存在全局 settings 里，所有梦角共用一张。
@@ -1981,6 +1991,8 @@ function _writeAllData() {
   _put('reverseQuestionnaires', reverseQuestionnaires);
   _put('checkinRecords', checkinRecords);
   _put('checkinPhrases', checkinPhrases);
+  _put('inspireData', inspireData);
+  _put('pendingInspireAsks', pendingInspireAsks);
   // 表情包另有一份独立保存逻辑；这里一起写，避免某些路径只改了内存
   if (typeof myStickerLibrary !== 'undefined') _put('myStickerLibrary', myStickerLibrary);
   if (typeof myStickerGroups !== 'undefined') _put('myStickerGroups', myStickerGroups);

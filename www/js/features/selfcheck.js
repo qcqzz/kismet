@@ -261,6 +261,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '小黑屋反省', run: _scCheckDarkroomFlow },
     { group: '功能流程', name: '反向小黑屋', run: _scCheckReverseDarkroomFlow },
     { group: '功能流程', name: '情绪玩法', run: _scCheckEmotion },
+    { group: '功能流程', name: '学语', run: _scCheckInspire },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
     { group: '功能流程', name: '查岗', run: _scCheckCheckin },
@@ -293,6 +294,8 @@ function _scCheckScripts() {
     ['陪伴导航', 'CompanionNav', 'object'],
     ['反向小黑屋', 'reverseDarkroomConfine', 'function'],
     ['情绪玩法', 'emotionOnUserTextSend', 'function'],
+    ['学语', 'openInspirePanel', 'function'],
+    ['学语', 'inspireCapture', 'function'],
     ['查岗', 'triggerPartnerCheckin', 'function']
   ];
   var missing = need.filter(function (x) { return typeof window[x[1]] !== x[2]; });
@@ -983,6 +986,8 @@ function _scSandbox(fn, opts) {
     actionSheet: DOMElements.actionSheet,
     checkinRecords: (typeof checkinRecords !== 'undefined') ? checkinRecords : [],
     checkinPhrases: (typeof checkinPhrases !== 'undefined') ? checkinPhrases : [],
+    inspireData: (typeof inspireData !== 'undefined') ? inspireData : { roles: {} },
+    pendingInspireAsks: (typeof pendingInspireAsks !== 'undefined') ? pendingInspireAsks : [],
     chkQueue: (typeof _chkQueue !== 'undefined') ? _chkQueue : [],
     chkCtx: (typeof _chkCtx !== 'undefined') ? _chkCtx : null,
     chkSuspendUI: (typeof _chkSuspendUI !== 'undefined') ? _chkSuspendUI : false,
@@ -1030,6 +1035,8 @@ function _scSandbox(fn, opts) {
   if (typeof checkinPhrases !== 'undefined') {
     checkinPhrases = (typeof CHECKIN_DEFAULT_PHRASES !== 'undefined') ? CHECKIN_DEFAULT_PHRASES.slice() : [];
   }
+  if (typeof inspireData !== 'undefined') inspireData = { roles: {} };
+  if (typeof pendingInspireAsks !== 'undefined') pendingInspireAsks = [];
   if (typeof _chkQueue !== 'undefined') _chkQueue = [];
   if (typeof _chkCtx !== 'undefined') _chkCtx = null;
   if (typeof _chkSuspendUI !== 'undefined') _chkSuspendUI = false;
@@ -1081,6 +1088,8 @@ function _scSandbox(fn, opts) {
     currentReplyTo = snap.currentReplyTo;
     if (typeof checkinRecords !== 'undefined') checkinRecords = snap.checkinRecords;
     if (typeof checkinPhrases !== 'undefined') checkinPhrases = snap.checkinPhrases;
+    if (typeof inspireData !== 'undefined') inspireData = snap.inspireData;
+    if (typeof pendingInspireAsks !== 'undefined') pendingInspireAsks = snap.pendingInspireAsks;
     if (typeof _chkQueue !== 'undefined') _chkQueue = snap.chkQueue;
     if (typeof _chkCtx !== 'undefined') _chkCtx = snap.chkCtx;
     if (typeof _chkSuspendUI !== 'undefined') _chkSuspendUI = snap.chkSuspendUI;
@@ -1118,6 +1127,17 @@ function _scSandbox(fn, opts) {
     } catch (e) {}
     // 情绪玩法流程检查可能弹出过独占 / 条件 / 拦截 / 顶号弹窗，结束时一律收掉
     try { if (typeof emotionCloseAllModals === 'function') emotionCloseAllModals(); } catch (e) {}
+    // 学语流程检查可能打开过学语面板 / 确认弹窗，结束时一律收掉
+    try { if (typeof inspireClosePanel === 'function') inspireClosePanel(); } catch (e) {}
+    try {
+      var inspOv = document.getElementById('inspire-overlay');
+      if (inspOv && inspOv.parentNode) inspOv.parentNode.removeChild(inspOv);
+      var inspMasks = document.querySelectorAll('.modal-mask.inspire-modal-mask');
+      Array.prototype.forEach.call(inspMasks, function (el) { if (el && el.parentNode) el.parentNode.removeChild(el); });
+      if (typeof _inspireExpanded === 'object' && _inspireExpanded) {
+        Object.keys(_inspireExpanded).forEach(function (k) { delete _inspireExpanded[k]; });
+      }
+    } catch (e) {}
     try { if (typeof darkroomSyncUi === 'function') darkroomSyncUi(); } catch (e) {}
     try { if (typeof emotionSyncUi === 'function') emotionSyncUi(); } catch (e) {}
     try { if (typeof updateSendBtnState === 'function') updateSendBtnState(); } catch (e) {}
@@ -2028,6 +2048,319 @@ function _scCheckEmotion() {
     if (document.getElementById('emotion-takeover-mask')) throw new Error('顶号弹窗无法关闭');
 
     return { status: 'pass', detail: '拉黑 / 独占 / 顶号默认关闭，可触发、可拦截、可一键解除' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckInspire() {
+  var need = ['inspireCapture', 'inspirePickUse', 'inspireCommitUse', 'inspireHasUsable',
+    'inspireTagText', 'inspireScheduleAsk', 'inspireFireAsk', 'inspireCatchup', 'inspireResolveAsk',
+    'inspireCandidatesForRole', 'inspireDeleteCard', 'inspireEditCard', 'inspireRestoreCard',
+    'inspireTrashDelete', 'inspireSetEnabled', 'inspirePurgeContact', 'inspireAskCardHtml',
+    'inspireBindAskRow', 'openInspirePanel', 'inspireClosePanel'];
+  if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
+    return { status: 'fail', detail: '学语模块未加载' };
+  }
+  if (typeof window.__inspire !== 'object' || !window.__inspire) {
+    return { status: 'fail', detail: '学语桥接对象未导出' };
+  }
+  if (typeof BACKUP_TOP_KEYS === 'undefined' || BACKUP_TOP_KEYS.indexOf('inspireData') === -1 ||
+      BACKUP_TOP_KEYS.indexOf('pendingInspireAsks') === -1) {
+    return { status: 'fail', detail: '学语存档未纳入完整备份' };
+  }
+  return _scSandbox(function (api) {
+    var now = Date.now();
+    function mkContact(id, name) {
+      return { id: id, name: name, type: 'dream', unread: 0, lastTime: now };
+    }
+    var cA = mkContact('__sc_c_ins_a', '自检学语A');
+    var cB = mkContact('__sc_c_ins_b', '自检学语B');
+    var g = { id: '__sc_c_ins_g', name: '自检学语群', type: 'group', members: [cA.id, cB.id], unread: 0, lastTime: now };
+    api.stash(window, 'replyPool', ['基础一', '基础二']);
+    api.stash(window, 'disabledReplies', []);
+    api.stash(window, 'disabledPoolReplies', {});
+    api.stash(window, 'poolGroups', {});
+    api.stash(window, 'stickerLibrary', []);
+    api.stash(window, 'voiceLibrary', {});
+    contacts = [cA, cB, g];
+    messagesByContact[cA.id] = [];
+    messagesByContact[cB.id] = [];
+    messagesByContact[g.id] = [];
+    activeContactId = cA.id;
+    settings.replyEnabled = true;
+    settings.emojiMixEnabled = false;
+    settings.typingIndicatorEnabled = false;
+    settings.quoteReplyEnabled = false;
+    settings.partnerRecallEnabled = false;
+    settings.pokeEnabled = false;
+    settings.readReceiptEnabled = false;
+    Math.random = function () { return 0.5; };
+
+    // 1) 默认关闭 + 逐梦角开关 + 排期默认 72h（±30%，随机 0.5 时为整 72h）
+    if (!inspireData || !inspireData.roles) throw new Error('学语初始数据结构不正确');
+    if (Object.keys(inspireData.roles).length !== 0) throw new Error('学语默认应全部关闭');
+    if (inspireCapture('关闭时不该学到', 'chat', cA.id) !== false) throw new Error('关闭时仍采集了学语');
+    if (inspireSetEnabled(cA.id, true) !== true) throw new Error('无法开启学语');
+    if (pendingInspireAsks.length !== 1 || pendingInspireAsks[0].roleId !== cA.id) {
+      throw new Error('开启学语后没有安排主动理卡');
+    }
+    var h72 = 72 * 3600000;
+    var ft0 = pendingInspireAsks[0].fireTime - now;
+    if (!(ft0 >= h72 * 0.69 && ft0 <= h72 * 1.31)) throw new Error('默认理卡排期不是约 72 小时');
+    if (inspireScheduleAsk(cA.id) !== false || pendingInspireAsks.length !== 1) {
+      throw new Error('同一位梦角不应重复排主动理卡');
+    }
+
+    // 2) 采集：单聊 / 群聊、概率、去重、长度、忽略图片与链接
+    if (inspireCapture('今天天气不错', 'chat', cA.id) !== true) throw new Error('单聊没有采集到学语');
+    if (inspireCapture('今天天气不错', 'chat', cA.id) !== false) throw new Error('重复原句没有去重');
+    if (inspireCapture('今天 天气不错！', 'chat', cA.id) !== false) throw new Error('标点空白不同的重复句没有去重');
+    if (inspireCapture('https://example.com/a', 'chat', cA.id) !== false) throw new Error('链接被误采集');
+    if (inspireCapture('data:image/png;base64,AAAA', 'chat', cA.id) !== false) throw new Error('图片数据被误采集');
+    if (inspireCapture('群里说的话', 'group', null) !== true) {
+      throw new Error('群聊采集没有写给已开启的梦角');
+    }
+    if (inspireData.roles[cB.id] && (inspireData.roles[cB.id].items || []).length) {
+      throw new Error('群聊采集写给未开启学语的梦角');
+    }
+    var longText = '啊'.repeat(130);
+    if (inspireCapture(longText, 'chat', cA.id) !== true) throw new Error('超长句子没有采集成功');
+    var rA = inspireData.roles[cA.id];
+    if (rA.items.length !== 3) throw new Error('学语采集条数不正确：' + rA.items.length);
+    var longItem = rA.items.filter(function (it) { return it.t.length > 100; })[0];
+    if (!longItem || longItem.t.length !== 120) throw new Error('学语采集没有截断到 120 字');
+    var groupItem = rA.items.filter(function (it) { return it.src === 'group'; })[0];
+    if (!groupItem || groupItem.t !== '群里说的话') throw new Error('群聊学语没有按 group 来源记录');
+    if (rA.items.some(function (it) { return it.src !== 'chat' && it.src !== 'group'; })) {
+      throw new Error('学语来源类型不正确');
+    }
+    rA.pickP = 1;
+    if (inspireCapture('概率低不该学到', 'chat', cA.id) !== false) throw new Error('学语概率没有生效');
+    rA.pickP = 100;
+
+    // 3) 化用：抽取 / 来源文案 / 次数累计只由 commitUse 完成
+    rA.useP = 100;
+    var picked = inspirePickUse(cA.id);
+    if (!picked || !picked.id || !picked.content) throw new Error('化用没有抽到学语句');
+    var expectIt = rA.items[Math.floor(0.5 * rA.items.length)];
+    if (picked.id !== expectIt.id || picked.content !== expectIt.t) throw new Error('化用抽取结果不正确');
+    var beforeU = expectIt.u;
+    if (inspireCommitUse(cA.id, picked.id) !== true || expectIt.u !== beforeU + 1) {
+      throw new Error('化用次数没有正确累计');
+    }
+    var expectTag = '💡 化用了你 ' + (new Date(now).getMonth() + 1) + '月' + new Date(now).getDate() + '日 群聊 说过的话';
+    if (inspireTagText({ src: 'group', ts: now }) !== expectTag) throw new Error('化用来源小字不正确');
+    rA.useP = 1;
+    if (inspirePickUse(cA.id) !== null) throw new Error('化用概率没有生效');
+    rA.useP = 100;
+    inspireData.roles[cB.id] = { on: false, pickP: 100, useP: 100, askH: 72, items: [{ id: 'in_off_1', t: '关闭句', src: 'chat', ts: now, u: 0 }], trash: [], lastAsk: 0 };
+    if (inspirePickUse(cB.id) !== null) throw new Error('关闭学语的梦角不应能化用');
+    delete inspireData.roles[cB.id];
+
+    // 4) 主字卡候选 + 改 / 删只影响这一位梦角 + 回收站
+    contactReplyPools[cA.id] = ['专属一'];
+    contactReplyPools[cB.id] = ['B专属'];
+    poolGroups[cA.id] = [{ id: 'g1', name: '组一', items: ['专属一'] }];
+    var candA = inspireCandidatesForRole(cA);
+    if (candA.length !== 3) throw new Error('主字卡候选数不正确：' + candA.length);
+    if (candA.filter(function (x) { return x.kind === 'base'; }).length !== 2 ||
+        candA.filter(function (x) { return x.kind === 'own'; }).length !== 1) {
+      throw new Error('主字卡候选没有区分基础 / 专属');
+    }
+    if (inspireDeleteCard(cA.id, { kind: 'base', text: '基础一', label: '基础字卡' }) !== true) {
+      throw new Error('删除基础字卡失败');
+    }
+    if ((disabledPoolReplies[cA.id] || []).indexOf('基础一') === -1) throw new Error('删除基础字卡没有只对当前梦角停用');
+    if (replyPool.indexOf('基础一') === -1) throw new Error('删除基础字卡误删了公共字卡库');
+    if (!inspireCandidatesForRole(cB).some(function (x) { return x.text === '基础一'; }) ||
+        (disabledPoolReplies[cB.id] || []).indexOf('基础一') !== -1) {
+      throw new Error('删除基础字卡影响了其他梦角');
+    }
+    if (inspireCandidatesForRole(cA).some(function (x) { return x.text === '基础一'; })) {
+      throw new Error('已删除的基础字卡仍在当前梦角候选里');
+    }
+    var trA = inspireData.roles[cA.id].trash;
+    if (trA.length !== 1 || trA[0].kind !== 'base' || trA[0].text !== '基础一') throw new Error('删除基础字卡没有进入回收站');
+    if (inspireRestoreCard(cA.id, 0) !== true) throw new Error('回收站还原基础字卡失败');
+    if ((disabledPoolReplies[cA.id] || []).indexOf('基础一') !== -1 || inspireData.roles[cA.id].trash.length !== 0) {
+      throw new Error('还原基础字卡后状态不正确');
+    }
+    if (inspireEditCard(cA.id, { kind: 'own', text: '专属一', label: '专属字卡' }, '专属一改') !== true) {
+      throw new Error('编辑专属字卡失败');
+    }
+    if (contactReplyPools[cA.id].join('|') !== '专属一改') throw new Error('编辑专属字卡没有替换原句');
+    if (!poolGroups[cA.id][0] || poolGroups[cA.id][0].items.join('|') !== '专属一改') {
+      throw new Error('编辑专属字卡没有同步分组引用');
+    }
+    if (inspireEditCard(cA.id, { kind: 'own', text: '专属一改', label: '专属字卡' }, '基础二') !== false) {
+      throw new Error('编辑专属字卡时没有拦住重复句');
+    }
+    if (inspireEditCard(cA.id, { kind: 'base', text: '基础二', label: '基础字卡' }, '基础二改') !== true) {
+      throw new Error('编辑基础字卡失败');
+    }
+    if ((disabledPoolReplies[cA.id] || []).indexOf('基础二') === -1 ||
+        contactReplyPools[cA.id].indexOf('基础二改') === -1 ||
+        replyPool.indexOf('基础二') === -1) {
+      throw new Error('编辑基础字卡没有按「停用原句 + 新增专属句」处理');
+    }
+    if (!inspireCandidatesForRole(cB).some(function (x) { return x.text === '基础二'; })) {
+      throw new Error('编辑基础字卡影响了其他梦角');
+    }
+    if (inspireDeleteCard(cA.id, { kind: 'own', text: '专属一改', label: '专属字卡' }) !== true) {
+      throw new Error('删除专属字卡失败');
+    }
+    if (contactReplyPools[cA.id].indexOf('专属一改') !== -1 || poolGroups[cA.id][0].items.length !== 0) {
+      throw new Error('删除专属字卡没有清理字卡与分组引用');
+    }
+    if (inspireData.roles[cA.id].trash[0].kind !== 'own' || inspireData.roles[cA.id].trash[0].text !== '专属一改') {
+      throw new Error('删除专属字卡没有进入回收站');
+    }
+    if (inspireRestoreCard(cA.id, 0) !== true || contactReplyPools[cA.id].indexOf('专属一改') === -1) {
+      throw new Error('还原专属字卡失败');
+    }
+    if (inspireTrashDelete(cA.id, 0) !== true || inspireData.roles[cA.id].trash.length !== 0) {
+      throw new Error('彻底删除回收站条目失败');
+    }
+
+    // 5) 主动理卡：到期补发 / 气泡按钮 / 留着后续回复 / 重新排期
+    pendingInspireAsks.length = 0;
+    pendingInspireAsks.push({ roleId: cA.id, fireTime: Date.now() - 1000 });
+    messagesByContact[cA.id] = [];
+    if (inspireCatchup() !== 1) throw new Error('到期的主动理卡没有被补发');
+    var asks = messagesByContact[cA.id].filter(function (m) { return m.type === 'inspire-ask'; });
+    if (asks.length !== 1 || asks[0].sender !== 'partner') throw new Error('主动理卡消息没有投递');
+    var askMsg = asks[0];
+    if (!askMsg.cardText || !askMsg.cardLabel || !askMsg.cardKind) throw new Error('主动理卡消息缺少字卡信息');
+    if (!(inspireData.roles[cA.id].lastAsk > 0)) throw new Error('主动理卡没有记录 lastAsk');
+    if (pendingInspireAsks.length !== 1 || pendingInspireAsks[0].fireTime <= Date.now()) {
+      throw new Error('主动理卡发出后没有排下一次');
+    }
+    var askRow = buildMsgRow(askMsg);
+    if (!askRow.classList.contains('ins-ask-row') || askRow.querySelectorAll('.ins-ask-btn').length !== 3) {
+      throw new Error('主动理卡气泡渲染不正确');
+    }
+    if (askRow.querySelector('.ins-ask-quote').textContent.indexOf(askMsg.cardText) === -1 ||
+        askRow.querySelector('.ins-ask-src').textContent.indexOf(askMsg.cardLabel) === -1) {
+      throw new Error('主动理卡气泡没有显示来源字卡');
+    }
+    askRow.querySelector('.ins-ask-keep').click();
+    if (askMsg.insResolved !== 'keep') throw new Error('点击先留着后没有标记已处理');
+    var follow = messagesByContact[cA.id].filter(function (m) { return m.sender === 'partner' && m.type === 'normal'; });
+    if (!follow.length || follow[follow.length - 1].text !== '好，那就先留着，我再慢慢体会。') {
+      throw new Error('先留着后没有追加 TA 的回应');
+    }
+    var askRow2 = buildMsgRow(askMsg);
+    if (!askRow2.querySelector('.ins-ask-done') || askRow2.querySelectorAll('.ins-ask-btn').length || askRow2.textContent.indexOf('已留着') === -1) {
+      throw new Error('已处理的理卡气泡没有显示完成状态');
+    }
+    if (inspireCatchup() !== 0) throw new Error('未到期的主动理卡被提前补发');
+
+    // 6) 面板：仅单聊梦角 / 展开设置 / 默认关闭需确认后才开启 / 开关后刷新
+    openInspirePanel();
+    var ov = document.getElementById('inspire-overlay');
+    if (!ov) throw new Error('学语面板没有打开');
+    if (ov.querySelectorAll('.insp-card').length !== 2) throw new Error('学语面板应只列出单聊梦角');
+    var swB = ov.querySelector('.insp-card[data-rid="' + cB.id + '"] .insp-switch');
+    if (!swB) throw new Error('学语面板缺少梦角开关');
+    swB.click();
+    if (inspireData.roles[cB.id] && inspireData.roles[cB.id].on) throw new Error('确认前就开启了学语');
+    var mask = document.querySelector('.modal-mask.inspire-modal-mask');
+    if (!mask) throw new Error('开启学语前没有弹出确认');
+    mask.querySelector('.m-btn-ok').click();
+    if (!(inspireData.roles[cB.id] && inspireData.roles[cB.id].on)) throw new Error('确认后没有开启学语');
+    if (!ov.querySelector('.insp-card[data-rid="' + cB.id + '"] .insp-switch.on')) {
+      throw new Error('开启学语后面板没有刷新');
+    }
+    ov.querySelector('.insp-card[data-rid="' + cA.id + '"] .insp-expand').click();
+    if (!ov.querySelector('.insp-card[data-rid="' + cA.id + '"] .insp-detail .insp-slider')) {
+      throw new Error('学语面板展开设置失败');
+    }
+    if (!ov.querySelector('.insp-card[data-rid="' + cA.id + '"] .insp-freqs .insp-freq.on')) {
+      throw new Error('学语面板没有选中当前理卡频率');
+    }
+    ov.querySelector('.insp-back').click();
+    if (document.getElementById('inspire-overlay')) throw new Error('学语面板无法关闭');
+
+    // 7) 回复链路：化用优先、跳过打字替换、送达才累计；语音与表情包仍优先
+    var cC = mkContact('__sc_c_ins_sim', '自检学语回复');
+    contacts.push(cC);
+    messagesByContact[cC.id] = [];
+    contactReplyPools[cC.id] = ['普通字卡'];
+    var rC = { on: true, pickP: 100, useP: 100, askH: 0, items: [
+      { id: 'in_sim_1', t: '学来的话', src: 'chat', ts: now, u: 0 }
+    ], trash: [], lastAsk: 0 };
+    inspireData.roles[cC.id] = rC;
+    var pinyinCall = false, englishCall = false, pickCall = false;
+    api.stash(window, 'pinyinTypingReplaceReply', function () { pinyinCall = true; return null; });
+    api.stash(window, 'englishTypingReplaceReply', function () { englishCall = true; return null; });
+    api.stash(window, 'pickReply', function () { pickCall = true; return '普通字卡'; });
+    api.stash(window, 'randomBetween', function () { return 0; });
+    api.stash(window, 'voiceLibrary', {});
+    activeContactId = cC.id;
+    Math.random = function () { return 0.5; };
+    window._simulateReplyLockUntil = 0;
+    simulateReply(cC.id, null, {});
+    return new Promise(function (resolve, reject) {
+      setTimeout(function () {
+        try {
+          var got = messagesByContact[cC.id] || [];
+          var last = got[got.length - 1];
+          if (!last || last.text !== '学来的话' || !last.inspire) throw new Error('化用没有优先作为回复发出');
+          if (last.inspire.id !== 'in_sim_1' || last.inspire.src !== 'chat' || last.inspire.ts !== now) {
+            throw new Error('化用来源信息没有随消息保存');
+          }
+          if (rC.items[0].u !== 1) throw new Error('化用次数没有在送达后累计');
+          if (pinyinCall || englishCall || pickCall) throw new Error('化用命中后仍走了普通字卡或打字替换');
+          var tagRow = buildMsgRow(last);
+          var tagEl = tagRow.querySelector('.ins-tag');
+          if (!tagEl || tagEl.textContent.indexOf('💡 化用了你') === -1 || tagEl.textContent.indexOf('聊天') === -1) {
+            throw new Error('化用气泡没有显示来源小字');
+          }
+
+          // 语音优先：有语音分支时不用化用、也不累计次数
+          voiceLibrary[cC.id] = [{ audioId: 'aud_sc', duration: 1, text: '语音' }];
+          Math.random = function () { return 0.1; };
+          window._simulateReplyLockUntil = 0;
+          simulateReply(cC.id, null, {});
+          setTimeout(function () {
+            try {
+              var got2 = messagesByContact[cC.id] || [];
+              var last2 = got2[got2.length - 1];
+              if (!last2 || !last2.voice || last2.voice.audioId !== 'aud_sc') {
+                throw new Error('语音没有优先于化用');
+              }
+              if (rC.items[0].u !== 1) throw new Error('语音分支仍累计了化用次数');
+
+              // 表情包优先：抽到表情包时不化用，正文走普通字卡，随后补发表情
+              voiceLibrary[cC.id] = [];
+              stickerLibrary = [{ url: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' }];
+              settings.emojiMixEnabled = true;
+              pinyinCall = false; englishCall = false; pickCall = false;
+              var got2Len = got2.length;
+              Math.random = function () { return 0.1; };
+              window._simulateReplyLockUntil = 0;
+              simulateReply(cC.id, null, {});
+              setTimeout(function () {
+                try {
+                  var got3 = messagesByContact[cC.id] || [];
+                  var textMsg = null, stickerMsg = null;
+                  for (var gi = got2Len; gi < got3.length; gi++) {
+                    if (got3[gi].text) textMsg = got3[gi];
+                    if (got3[gi].image && got3[gi].isSticker) stickerMsg = got3[gi];
+                  }
+                  if (!textMsg || textMsg.text !== '普通字卡' || textMsg.inspire) {
+                    throw new Error('表情包分支没有走普通字卡或仍触发了化用');
+                  }
+                  if (!pickCall) throw new Error('表情包分支没有走普通字卡抽取');
+                  if (!stickerMsg) throw new Error('表情包没有照常补发');
+                  if (rC.items[0].u !== 1) throw new Error('表情包分支仍累计了化用次数');
+                  resolve({ status: 'pass', detail: '默认关闭、逐梦角开关、采集去重、化用来源与优先、主字卡改删与回收站、主动理卡与确认开启均正常' });
+                } catch (e3) { reject(e3); }
+              }, 80);
+            } catch (e2) { reject(e2); }
+          }, 80);
+        } catch (e) { reject(e); }
+      }, 80);
+    });
   }).then(null, _scFlowFail);
 }
 

@@ -40,6 +40,8 @@ function initInputBar() {
       if (window.openReverseQuestionnaireModal) window.openReverseQuestionnaireModal();
     } else if (act === 'checkin') {
       if (window.openCheckinModal) window.openCheckinModal();
+    } else if (act === 'inspire') {
+      if (window.openInspirePanel) window.openInspirePanel();
     } else if (act === 'image') {
       var imgC = getActiveContact();
       if (isGroupContact(imgC) && typeof blockGroupUserAction === 'function' && blockGroupUserAction(imgC)) return;

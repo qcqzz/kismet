@@ -2499,7 +2499,8 @@ var BACKUP_TOP_KEYS = [
   'disabledPoolReplies', 'homeProfile', 'anniversaries', 'musicTracks', 'photoWall',
   'homeBoxBg', 'weatherNow', 'momentsData', 'momentsCover', 'momentsCovers',
   'contactAvatars', 'contactCovers', 'contactBubbles', 'autoSwapNext',
-  'partnerActivities', 'callLogs', 'reverseQuestionnaires', 'checkinRecords', 'checkinPhrases'
+  'partnerActivities', 'callLogs', 'reverseQuestionnaires', 'checkinRecords', 'checkinPhrases',
+  'inspireData', 'pendingInspireAsks'
 ];
 
 function _snapshotAllStorage() {
@@ -2748,7 +2749,9 @@ async function buildBackupData() {
       callLogs: callLogs,
       reverseQuestionnaires: reverseQuestionnaires,
       checkinRecords: checkinRecords,
-      checkinPhrases: checkinPhrases
+      checkinPhrases: checkinPhrases,
+      inspireData: inspireData,
+      pendingInspireAsks: pendingInspireAsks
     };
 
     // 其余所有模块的键（游戏、经期、日程、邀请中心、通话窗口位置等）也一并带上，

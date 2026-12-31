@@ -69,6 +69,10 @@ var reverseQuestionnaires = [];
 var checkinRecords = [];
 // 梦角来查岗时随机挑的句子（可在查岗弹窗里编辑）
 var checkinPhrases = ['现在在干嘛呀？老实交代～', '查岗啦，先说说你现在在哪？', '让我看看，你现在在做什么？', '突然想查查岗，你在忙什么呀？', '报告一下现在的状态吧，我想知道。'];
+// 学语（默认关闭）：每位梦角独立开关、概率与理卡频率；拾取到的句子 + 回收站
+var inspireData = { roles: {} };
+// 到期的主动理卡排期 [{ roleId, fireTime }]，独立存储键，方便补发
+var pendingInspireAsks = [];
 var _settingsReturnView = null; // 从梦角资料页跳进设置时的返回目标（'contactinfo'），走完返回要回原处
 
 var DOMElements = {};

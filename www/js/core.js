@@ -1055,7 +1055,8 @@ function buildMsgRow(msg) {
   row.className = 'msg-row ' + (isUser ? 'user' : 'partner')
     + (msg.type === 'redpacket' ? ' rp-row'
       : (msg.type === 'question' ? ' question-row'
-        : ((msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') ? ' rq-row' : '')));
+        : ((msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') ? ' rq-row'
+          : (msg.type === 'inspire-ask' ? ' ins-ask-row' : ''))));
   if (msg.id != null) row.dataset.id = msg.id;
 
   // 群聊中伙伴消息带发送者（头像 + 昵称行，微信群样式）
@@ -1089,7 +1090,11 @@ function buildMsgRow(msg) {
     if (msg.replyTo) {
       inner += quoteBoxHtml(msg, contact);
     }
-    if (msg.type === 'redpacket') {
+    if (msg.type === 'inspire-ask') {
+      inner += (typeof window.inspireAskCardHtml === 'function')
+        ? window.inspireAskCardHtml(msg)
+        : escapeHtml(msg.text || '');
+    } else if (msg.type === 'redpacket') {
       inner += _redpacketCardHTML(msg);
     } else if (msg.type === 'question') {
       inner += _questionCardHTML(msg);
@@ -1114,13 +1119,20 @@ function buildMsgRow(msg) {
       if (!isUser && msg.englishTyping && senderContact && typeof englishTypingHtml === 'function') {
         englishHtml = englishTypingHtml(msg, senderContact);
       }
-      inner += englishHtml || pinyinHtml || formatMentionHtml(msg.text, contact, msg);
+      var textHtml = englishHtml || pinyinHtml || formatMentionHtml(msg.text, contact, msg);
+      // 学语化用：在气泡里正文下方加一行小灰字，标明日期与来源
+      if (!isUser && msg.inspire && typeof window.inspireTagText === 'function') {
+        var _insTag = window.inspireTagText(msg.inspire);
+        if (_insTag) textHtml += '<div class="ins-tag">' + escapeHtml(_insTag) + '</div>';
+      }
+      inner += textHtml;
     }
     var bubbleCls = 'bubble';
     if (msg.type === 'redpacket') bubbleCls += ' rp-card-bubble';
     else if (msg.type === 'question') bubbleCls += ' question-bubble';
     else if (msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') bubbleCls += ' rq-card-bubble';
     else if (msg.type === 'invite') bubbleCls += ' invite-card-bubble';
+    else if (msg.type === 'inspire-ask') bubbleCls += ' ins-ask-bubble';
     // 表情包：微信式，不要气泡外框（见 styles.css 的 .sticker-bubble）
     else if (msg.image && isStickerMsg(msg)) bubbleCls += ' sticker-bubble';
     else {
@@ -1187,7 +1199,8 @@ function buildMsgRow(msg) {
       _lpId = null;
     };
     var _lpSkip = (msg.type === 'invite' || msg.type === 'reverse-questionnaire' ||
-      msg.type === 'reverse-result' || msg.type === 'question' || msg.type === 'redpacket');
+      msg.type === 'reverse-result' || msg.type === 'question' || msg.type === 'redpacket' ||
+      msg.type === 'inspire-ask');
     var _lpOpen = function () {
       if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; }
       _lpId = null;
@@ -1234,8 +1247,9 @@ function buildMsgRow(msg) {
   if (bubble) {
     bubble.addEventListener('click', function (e) {
       if (_consumeLongPress()) return;
-      // 邀请卡 / 反向问卷卡片：按钮自己处理，点空白处不弹消息操作菜单
-      if (msg.type === 'invite' || msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result') return;
+      // 邀请卡 / 反向问卷卡片 / 学语理卡卡：按钮自己处理，点空白处不弹消息操作菜单
+      if (msg.type === 'invite' || msg.type === 'reverse-questionnaire' || msg.type === 'reverse-result' ||
+          msg.type === 'inspire-ask') return;
       if (msg.type === 'redpacket' && !msg.recalled) {
         e.stopPropagation();
         if (window.TransferFeature && typeof window.TransferFeature.openRedpacket === 'function') {
@@ -1272,6 +1286,10 @@ function buildMsgRow(msg) {
       e.stopPropagation();
       openMyPokePicker(msg.senderId || null);
     });
+  }
+  // 学语理卡卡：绑定 改 / 删 / 留着 按钮（不冒泡到气泡）
+  if (msg.type === 'inspire-ask' && typeof window.inspireBindAskRow === 'function') {
+    window.inspireBindAskRow(row, msg);
   }
   return row;
 }
@@ -1431,6 +1449,14 @@ function sendMessage(textOverride, type, contactIdOverride) {
   if (typeof hideReplyPreview === 'function') hideReplyPreview();
 
   addMessage(msg);
+
+  // 学语采集：只拾取普通用户文字（单聊按该梦角开关，群聊写给所有已开启的梦角）
+  if (type === 'normal' && msg.sender === 'user' && !msg.rejected && typeof inspireCapture === 'function') {
+    try {
+      if (groupForMsg) inspireCapture(text, 'group', null);
+      else inspireCapture(text, 'chat', cid);
+    } catch (e) {}
+  }
 
   if (emotionPlan) {
     if (emotionPlan.requestExclusive && typeof emotionShowExclusiveRequest === 'function') {
@@ -1608,7 +1634,8 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   // 否则群聊里随机到一位没配字卡的成员时，pickReply 返回空串，
   // 消息只显示已读却没有回复，看起来和“已读不回”一样。
   var replyCapable = activeCandidates.filter(function (id) {
-    return poolFor(id).length > 0 || voiceFor(id).length > 0;
+    return poolFor(id).length > 0 || voiceFor(id).length > 0 ||
+      (typeof inspireHasUsable === 'function' && inspireHasUsable(id));
   });
   if (!replyCapable.length) {
     // 延迟回复的目标会话可能已经切走，别在当前页弹「字卡库为空」的提示
@@ -1652,7 +1679,8 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
       // 本条是否改发语音条（照搬 chat）：
       // 语音池非空，且（这条没有文字字卡可用 → 必发语音，或 35% 概率改发语音）
       var vPool = voiceFor(target);
-      var textAvail = poolFor(target).length > 0;
+      var textAvail = poolFor(target).length > 0 ||
+        (typeof inspireHasUsable === 'function' && inspireHasUsable(target));
       var slotIsVoice = vPool.length > 0 && (!textAvail || Math.random() < 0.35);
       var slotVoice = slotIsVoice ? randomOf(vPool) : null;
 
@@ -1702,22 +1730,34 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
             deliverPartnerVoice(slotVoice, sId, chatId, quote);
             delivered = true;
           } else {
-            var text = pickReply(target);
-            if (text) {
-              // 拼音打字：用户发言后的普通字卡回复有概率被替换成「拼音查字典打出汉字」
-              var pinyinMsg = (typeof pinyinTypingReplaceReply === 'function')
-                ? pinyinTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
-              if (pinyinMsg) {
-                delivered = true;
-              } else {
-                // 英文打字：拼音没替换时再按概率替换成「随机长字母串分段修正成通顺英文短句 + 翻译」
-                var englishMsg = (typeof englishTypingReplaceReply === 'function')
-                  ? englishTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
-                if (englishMsg) {
+            // 学语化用优先于普通字卡与拼音 / 英文打字替换；语音与表情包仍然优先
+            var inspirePick = null;
+            if (!slotSticker && typeof inspirePickUse === 'function') {
+              try { inspirePick = inspirePickUse(target); } catch (e) { inspirePick = null; }
+            }
+            if (inspirePick) {
+              deliverPartnerMsg(inspirePick.content, sId, {
+                contactId: chatId, replyTo: quote, inspire: inspirePick
+              });
+              delivered = true;
+            } else {
+              var text = pickReply(target);
+              if (text) {
+                // 拼音打字：用户发言后的普通字卡回复有概率被替换成「拼音查字典打出汉字」
+                var pinyinMsg = (typeof pinyinTypingReplaceReply === 'function')
+                  ? pinyinTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
+                if (pinyinMsg) {
                   delivered = true;
                 } else {
-                  deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
-                  delivered = true;
+                  // 英文打字：拼音没替换时再按概率替换成「随机长字母串分段修正成通顺英文短句 + 翻译」
+                  var englishMsg = (typeof englishTypingReplaceReply === 'function')
+                    ? englishTypingReplaceReply(chatId, sId, quote, opts.userMsg) : null;
+                  if (englishMsg) {
+                    delivered = true;
+                  } else {
+                    deliverPartnerMsg(text, sId, { contactId: chatId, replyTo: quote });
+                    delivered = true;
+                  }
                 }
               }
             }
@@ -1765,6 +1805,14 @@ function deliverPartnerMsg(text, senderId, opts) {
   if (typeof darkroomBlocks === 'function' && darkroomBlocks(cid)) return;
   if (typeof emotionBlocksReply === 'function' && emotionBlocksReply(cid)) return;
   if (_groupSenderBlocked(cid, senderId)) return;
+  var inspireMeta = null;
+  if (opts.inspire && typeof opts.inspire === 'object') {
+    inspireMeta = {
+      id: opts.inspire.id || '',
+      src: opts.inspire.src || 'chat',
+      ts: Number(opts.inspire.ts) || 0
+    };
+  }
   var msg = {
     id: newId(),
     contactId: cid,
@@ -1780,6 +1828,14 @@ function deliverPartnerMsg(text, senderId, opts) {
     replyTo: opts.replyTo || null,
     type: opts.type || 'normal'
   };
+  if (inspireMeta) {
+    msg.inspire = inspireMeta;
+    try {
+      if (inspireMeta.id && typeof inspireCommitUse === 'function') {
+        inspireCommitUse(senderId || cid, inspireMeta.id);
+      }
+    } catch (e) {}
+  }
   addMessage(msg);
   if (opts.type !== 'redpacket') playSound('partner_message');
 }

@@ -47,6 +47,7 @@ function renderContactList() {
       }
       else if (last.type === 'reverse-questionnaire') preview = who + '[反向问卷] ' + (last.rqTitle || last.text || '');
       else if (last.type === 'reverse-result') preview = '我: [问卷结果] ' + (last.rqTitle || last.text || '');
+      else if (last.type === 'inspire-ask') preview = who + '[学语] ' + (last.text || '');
       else if (last.image) preview = who + '[图片]';
       else if (last.voice) preview = who + '[语音]';
       else preview = (last.sender === 'user' ? '我: ' : who) + last.text;
@@ -647,6 +648,7 @@ function purgeContactData(contactId, contactObj) {
   delete partnerActivities[contactId];
   if (typeof checkinPurgeContact === 'function') checkinPurgeContact(contactId);
   if (typeof emotionPurgeContact === 'function') emotionPurgeContact(contactId);
+  if (typeof inspirePurgeContact === 'function') { try { inspirePurgeContact(contactId); } catch (e) {} }
   // 通知账本：清掉这位梦角/这个会话的排期 tag、待补录日志、去重与归档记录
   if (typeof notifyPurgeContactLedger === 'function') {
     try { notifyPurgeContactLedger(contactId, { reason: 'delete' }); } catch (e) {}

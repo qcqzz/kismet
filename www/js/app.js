@@ -135,6 +135,9 @@
     // 通知与后台保活
     initNotifyKeepAlive();
 
+    // 学语：启动时补跑到期的主动理卡，并为已开启但尚未排期的梦角补排
+    try { if (typeof inspireStartup === 'function') inspireStartup(); } catch (e) {}
+
     // 历史版本把图片直接存在 localStorage 里，这里统一迁移到 IndexedDB。
     // 放到下一轮事件循环：先让界面渲染出来，再在后台慢慢搬。
     setTimeout(function () {
@@ -292,6 +295,7 @@
         if (allowActivities && (stillFocused || force)) {
           try { if (typeof partnerActivityTick === 'function') partnerActivityTick(); } catch (e) {}
           try { if (typeof envelopeTick === 'function') envelopeTick(); } catch (e) {}
+          try { if (typeof inspireCatchup === 'function') inspireCatchup(); } catch (e) {}
         }
         try { notifySyncNativeAlarms(); } catch (e) {}
       });
@@ -376,6 +380,8 @@
       try { notifyDrainNativeAlarms(); } catch (e) {}
       // 回前台先结算小黑屋（可能后台期间已经到点，自动补上释放提示）
       try { if (typeof darkroomTick === 'function') darkroomTick(); } catch (e) {}
+      // 学语：补发后台期间到期的主动理卡
+      try { if (typeof inspireCatchup === 'function') inspireCatchup(); } catch (e) {}
       // 回前台按持久化截止时间重新对齐主动发送（到点就立刻补发，没到点不会重置倒计时）
       try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
       try { notifySyncNativeAlarms(); } catch (e) {}
