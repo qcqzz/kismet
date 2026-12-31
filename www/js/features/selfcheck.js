@@ -262,6 +262,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '反向小黑屋', run: _scCheckReverseDarkroomFlow },
     { group: '功能流程', name: '情绪玩法', run: _scCheckEmotion },
     { group: '功能流程', name: '学语', run: _scCheckInspire },
+    { group: '功能流程', name: '字卡导出', run: _scCheckCardExport },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
     { group: '功能流程', name: '查岗', run: _scCheckCheckin },
@@ -289,6 +290,9 @@ function _scCheckScripts() {
     ['数据恢复', 'hydrateMessages', 'function'],
     ['语音权限', 'requestMicPermission', 'function'],
     ['备份导出', 'exportData', 'function'],
+    ['字卡导出', '_saveExportBlob', 'function'],
+    ['字卡导出', '_rlExport', 'function'],
+    ['字卡导出', '_tlExport', 'function'],
     ['自动备份', 'AutoBackup', 'object'],
     ['陪伴入口', 'CompanionEntry', 'object'],
     ['陪伴导航', 'CompanionNav', 'object'],
@@ -1913,6 +1917,94 @@ function _scCheckReverseDarkroomFlow() {
       try { if (typeof darkroomClosePopup === 'function') darkroomClosePopup(); } catch (e) {}
       try { if (typeof _closeDarkroomSheet === 'function') _closeDarkroomSheet(); } catch (e) {}
     }
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckCardExport() {
+  if (typeof _rlExport !== 'function' || typeof _tlExport !== 'function' ||
+      typeof _saveExportBlob !== 'function' || typeof _exportPlugin !== 'function') {
+    return { status: 'fail', detail: '字卡导出函数未加载' };
+  }
+  return _scSandbox(function (api) {
+    var toasts = [];
+    api.stash(window, 'toast', function (t) { toasts.push(String(t)); });
+    var files = [], byToken = {}, seq = 0;
+    function mkPlugin() {
+      return {
+        openSave: function (o) {
+          var f = { name: o.fileName, mime: o.mimeType, b64: '' };
+          files.push(f);
+          var token = 'tok' + (++seq);
+          byToken[token] = f;
+          return Promise.resolve({ token: token });
+        },
+        writeChunk: function (o) {
+          var f = byToken[o.token];
+          if (!f) return Promise.reject(new Error('bad token'));
+          f.b64 += o.data || '';
+          return Promise.resolve({ ok: true });
+        },
+        finishSave: function (o) {
+          if (!byToken[o.token]) return Promise.reject(new Error('bad token'));
+          return Promise.resolve({ ok: true });
+        },
+        abortSave: function () {},
+        saveBase64: function () { return Promise.reject(new Error('unexpected fallback')); }
+      };
+    }
+    var plugin = mkPlugin();
+    api.stash(window, '_exportPlugin', function () { return plugin; });
+    var browserFallback = 0;
+    api.stash(window, '_downloadBlob', function () { browserFallback++; });
+    function decodeUtf8(b64) {
+      var bin = atob(b64 || '');
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    var ctx = { kind: 'base', contactId: null, pool: ['自检字卡一'], groups: [], disabled: [] };
+    _rlExport(ctx);
+    _tlExport('status', '', '');
+    return new Promise(function (resolve, reject) {
+      setTimeout(function () {
+        try {
+          if (browserFallback) throw new Error('字卡导出仍在走浏览器下载，Android 上不会真正落盘');
+          if (files.length !== 2) throw new Error('字卡导出没有交给原生保存（' + files.length + '/2）');
+          var f1 = null, f2 = null;
+          files.forEach(function (f) {
+            if (/^字卡库-\d{8}\.json$/.test(f.name)) f1 = f;
+            if (/^状态字卡库-基础-\d{8}\.json$/.test(f.name)) f2 = f;
+          });
+          if (!f1 || !f2) throw new Error('字卡导出文件名不正确');
+          var j1 = JSON.parse(decodeUtf8(f1.b64));
+          if (j1.type !== 'reply-library' || !Array.isArray(j1.replies) || j1.replies[0] !== '自检字卡一') {
+            throw new Error('字卡库导出内容不完整');
+          }
+          var j2 = JSON.parse(decodeUtf8(f2.b64));
+          if (j2.type !== 'status-library' || !Array.isArray(j2.items)) {
+            throw new Error('状态字卡库导出内容不完整');
+          }
+          if (toasts.filter(function (t) { return t.indexOf('已保存到') === 0; }).length !== 2) {
+            throw new Error('原生保存完成后没有正确提示');
+          }
+          toasts.length = 0;
+          plugin.openSave = function () { return Promise.reject(new Error('disk full')); };
+          plugin.saveBase64 = function () { return Promise.reject(new Error('no space')); };
+          _rlExport(ctx);
+          setTimeout(function () {
+            try {
+              if (toasts.some(function (t) { return /已保存|已导出/.test(t); })) {
+                throw new Error('保存失败时仍假报导出成功');
+              }
+              if (!toasts.some(function (t) { return t.indexOf('保存失败') === 0; })) {
+                throw new Error('保存失败时没有提示失败');
+              }
+              resolve({ status: 'pass', detail: '字卡库与状态字卡导出走原生落盘，保存失败不再假报成功' });
+            } catch (e2) { reject(e2); }
+          }, 160);
+        } catch (e) { reject(e); }
+      }, 160);
+    });
   }).then(null, _scFlowFail);
 }
 

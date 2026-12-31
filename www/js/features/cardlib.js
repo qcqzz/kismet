@@ -508,12 +508,8 @@ function _tlExport(kind, contactId, side) {
     fname = '状态字卡库-' + scopeName + '-' + stamp + '.json';
   }
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = fname;
-  a.click();
-  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-  toast('已导出 ' + count + ' 条');
+  // 统一走真实落盘入口：Android 用原生 ExportPlugin 写「下载/Kismet」，失败会明确提示
+  _saveExportBlob(blob, fname);
 }
 
 function _tlBatchAdd(kind, contactId, side, rerender) {

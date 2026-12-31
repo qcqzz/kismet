@@ -1033,12 +1033,8 @@ function _rlExport(ctx) {
     ? ('专属字卡库-' + _rlPoolName() + '-' + stamp + '.json')
     : ('字卡库-' + stamp + '.json');
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = fname;
-  a.click();
-  setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
-  toast('已导出 ' + ctx.pool.length + ' 条');
+  // 统一走真实落盘入口：Android 用原生 ExportPlugin 写「下载/Kismet」，失败会明确提示
+  _saveExportBlob(blob, fname);
 }
 
 // ---- 工具条 + 列表事件绑定（基础库 / 专属库共用） ----

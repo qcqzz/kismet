@@ -71,9 +71,14 @@ function shareCardImage(msg) {
   ctx.fillText('✦ 𝓚𝓲𝓼𝓶𝓮𝓽', padding, H - padding + 14);
 
   canvas.toBlob(function (blob) {
+    if (!blob) { toast('字卡图片生成失败'); return; }
     var file = new File([blob], 'zikka-' + msg.id + '.png', { type: 'image/png' });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       navigator.share({ files: [file], title: '字卡' }).catch(function () {});
+      return;
+    }
+    if (typeof _saveExportBlob === 'function') {
+      _saveExportBlob(blob, file.name);
       return;
     }
     var a = document.createElement('a');
@@ -81,7 +86,6 @@ function shareCardImage(msg) {
     a.download = file.name;
     a.click();
     URL.revokeObjectURL(a.href);
-    toast('字卡图片已保存');
   }, 'image/png');
 }
 
