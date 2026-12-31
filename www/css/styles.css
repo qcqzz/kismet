@@ -4787,3 +4787,154 @@ html[data-theme="dark"] #rq-modal {
 @media (prefers-reduced-motion: reduce) {
   .ci-eye-orbit, .ci-eye-gaze, .ci-eye-spark, .ci-scan-dots span { animation: none !important; }
 }
+
+/* ══════════════════════════════════════════════════════════════════
+   情绪玩法（默认关闭）：拉黑拒收 / 独占守护 / 顶号弹窗
+   全部使用主题语义变量，暗色与纯黑白主题自动适配
+   ══════════════════════════════════════════════════════════════════ */
+.chat-emotion-banner {
+  flex-shrink: 0;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
+  gap: 6px 10px;
+  padding: 7px 12px;
+  font-size: 12px; line-height: 1.45;
+  color: var(--text-primary);
+  background: rgba(var(--accent-color-rgb), 0.08);
+  border-bottom: 1px solid var(--border-color, var(--line));
+}
+.emotion-banner-text {
+  flex: 1 1 auto; min-width: 0; text-align: center;
+  font-weight: 600; letter-spacing: 0.01em;
+  overflow-wrap: anywhere;
+}
+.emotion-banner-acts { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.emotion-banner-btn {
+  border: 1px solid rgba(var(--accent-color-rgb), 0.38);
+  background: var(--secondary-bg);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-size: 12px; line-height: 1.45; font-family: inherit;
+  cursor: pointer; white-space: nowrap;
+  touch-action: manipulation;
+}
+.emotion-banner-btn:active { opacity: 0.78; }
+
+.emotion-mask {
+  position: fixed;
+  left: 0; right: 0;
+  top: var(--app-vv-top, 0px);
+  height: var(--app-vv-height, 100%);
+  z-index: 480;
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px calc(18px + var(--safe-right)) 18px calc(18px + var(--safe-left));
+  background: rgba(0, 0, 0, 0.42);
+}
+.emotion-card {
+  width: 100%; max-width: 320px;
+  max-height: calc(var(--app-vv-height, 100vh) - 36px - var(--safe-top) - var(--safe-bottom));
+  overflow-y: auto;
+  padding: 20px 18px 16px;
+  border-radius: 18px;
+  background: var(--card-bg, var(--secondary-bg));
+  color: var(--text-primary);
+  border: 1px solid var(--border-color, var(--line));
+  box-shadow: var(--shadow, 0 8px 28px rgba(0, 0, 0, 0.18));
+  animation: popIn 0.2s ease;
+  text-align: center;
+}
+.emotion-card-emoji {
+  width: 46px; height: 46px; margin: 0 auto 10px;
+  border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 19px;
+  color: var(--accent-color);
+  background: rgba(var(--accent-color-rgb), 0.1);
+}
+.emotion-card-title {
+  font-size: 16px; font-weight: 700; line-height: 1.4;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.emotion-card-kicker {
+  margin-top: 3px;
+  font-size: 11px; letter-spacing: 0.1em;
+  color: var(--text-secondary);
+}
+.emotion-card-line {
+  margin-top: 12px;
+  font-size: 14px; line-height: 1.65;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.emotion-card-sub {
+  margin-top: 8px;
+  font-size: 12px; line-height: 1.6;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.emotion-card-cond {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px; line-height: 1.5;
+  color: var(--text-primary);
+  background: var(--bg, var(--secondary-bg));
+  border: 1px solid var(--border-color, var(--line));
+  overflow-wrap: anywhere;
+}
+.emotion-card-btns {
+  display: flex; gap: 10px;
+  margin-top: 16px;
+}
+.emotion-btn {
+  flex: 1 1 0; min-width: 0;
+  padding: 10px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color, var(--line));
+  background: var(--bg, var(--secondary-bg));
+  color: var(--text-primary);
+  font-family: inherit; font-size: 13px; font-weight: 600;
+  line-height: 1.4; cursor: pointer;
+  touch-action: manipulation;
+}
+.emotion-btn:active { opacity: 0.78; }
+.emotion-btn--primary {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--secondary-bg);
+}
+.emotion-takeover-head {
+  display: flex; align-items: center; gap: 10px;
+  text-align: left;
+  margin-bottom: 4px;
+}
+.emotion-takeover-ava {
+  flex: none; width: 42px; height: 42px; border-radius: 50%; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.emotion-takeover-ava .avatar,
+.emotion-takeover-ava img { width: 42px !important; height: 42px !important; border-radius: 50%; }
+.emotion-takeover-head .emotion-card-kicker { margin-top: 1px; }
+
+/* 被拒收的我的消息：红色 ! + 说明 */
+.msg-reject {
+  flex: none;
+  width: 16px; height: 16px; padding: 0;
+  border: none; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--badge);
+  color: #fff;
+  font-size: 11px; font-weight: 800; line-height: 1;
+  font-family: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.msg-reject:active { opacity: 0.78; }
+.reject-tip {
+  margin-top: 4px;
+  font-size: 11px; line-height: 1.4;
+  color: var(--badge);
+  text-align: right;
+  overflow-wrap: anywhere;
+}

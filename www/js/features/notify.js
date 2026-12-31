@@ -818,6 +818,7 @@ function buildNativeAlarmItems() {
     // 否则抽到空池梦角时后台走兜底文案、前台却跳过，表现不一致。
     var chatCandidates = singles.filter(function (c) {
       if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return false;
+      if (typeof emotionBlocksProactive === 'function' && emotionBlocksProactive(c.id)) return false;
       try { return (poolFor(c.id) || []).length > 0; } catch (e) { return false; }
     });
     var chatSingles = _naShuffle(chatCandidates).slice(0, NATIVE_ALARM_SLOTS);  // 打散后取前 N 位
@@ -864,6 +865,8 @@ function buildNativeAlarmItems() {
       listPendingReplies().forEach(function (r) {
         // 小黑屋反省期间不发回信通知（到点回信会等放出来后补上）
         if (typeof darkroomBlocks === 'function' && darkroomBlocks(r.cid)) return;
+        // 情绪玩法：拉黑拒收期间不给 TA 排回信提醒
+        if (typeof emotionBlocksProactive === 'function' && emotionBlocksProactive(r.cid)) return;
         // 字卡池为空时回信会被跳过，别弹一条"回信了"却什么也没有
         try { if (!poolFor(r.cid) || !poolFor(r.cid).length) return; } catch (e) { return; }
         var it = _naOneShot('ltr:' + r.cid + ':' + r.id, r.cid, 'letter', r.at,
@@ -879,6 +882,8 @@ function buildNativeAlarmItems() {
       singles.forEach(function (c) {
         // 小黑屋反省期间不给这位梦角排任何后台主动活动
         if (typeof darkroomBlocks === 'function' && darkroomBlocks(c.id)) return;
+        // 情绪玩法：拉黑拒收期间不排任何后台主动活动
+        if (typeof emotionBlocksProactive === 'function' && emotionBlocksProactive(c.id)) return;
         var st = partnerActivities[c.id] || {};
         _partnerActivities.forEach(function (a) {
           if (!a || !a.key) return;
@@ -1237,7 +1242,8 @@ function _naApplyNativeItems(items) {
           || kind === 'reverse-questionnaire' || kind === 'reverse-darkroom' || kind === 'checkin'
           || kind === 'pinyin-typing' || kind === 'english-typing'
           || kind === 'companion' || kind === 'chat');
-        if (_drKind && typeof darkroomBlocks === 'function' && darkroomBlocks(it.cid)) {
+        var _emoBlocked = (typeof emotionBlocksProactive === 'function' && emotionBlocksProactive(it.cid));
+        if (_drKind && ((typeof darkroomBlocks === 'function' && darkroomBlocks(it.cid)) || _emoBlocked)) {
           if (kind === 'call') _naAdvanceActivity(it.cid, 'incoming-call', at);
           else if (kind === 'redpacket') _naAdvanceActivity(it.cid, 'redpacket', at);
           else if (kind === 'reverse-questionnaire') _naAdvanceActivity(it.cid, 'reverse-questionnaire', at);

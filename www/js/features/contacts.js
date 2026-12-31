@@ -70,6 +70,8 @@ function renderContactList() {
 }
 
 function openChat(contactId) {
+  // 独占守护：被某位梦角独占时，不能私聊其他梦角（群聊默认放行）
+  if (typeof emotionGuardOpenChat === 'function' && emotionGuardOpenChat(contactId) === false) return;
   var prevContactId = activeContactId;
   // 陪伴页是全屏覆盖层。陪伴中点其他梦角的通知/横幅时，如果只改 activeContactId，
   // 陪伴页还停在原来的梦角上面，后续回复会发错人；这里先正常结束当前陪伴，
@@ -126,7 +128,8 @@ function openChat(contactId) {
     DOMElements.chatHeadStatus.textContent = groupMemberNamesText(contact);
   } else {
     var dkSub = (typeof darkroomSubtitleFor === 'function') ? darkroomSubtitleFor(contact) : '';
-    DOMElements.chatHeadStatus.textContent = dkSub || ((typeof statusTextFor === 'function')
+    var emoSub = (typeof emotionSubtitleFor === 'function') ? emotionSubtitleFor(contact) : '';
+    DOMElements.chatHeadStatus.textContent = emoSub || dkSub || ((typeof statusTextFor === 'function')
       ? statusTextFor(contactId) : '');
   }
   showView('chat');
@@ -138,6 +141,8 @@ function openChat(contactId) {
   if (typeof darkroomSyncUi === 'function') darkroomSyncUi();
   // 反向小黑屋：进入正在关人的梦角聊天时盖上全屏遮罩
   if (typeof reverseDarkroomSyncUi === 'function') reverseDarkroomSyncUi();
+  // 情绪玩法：拉黑拒收 / 独占守护的聊天页横幅与状态提示
+  if (typeof emotionSyncUi === 'function') emotionSyncUi();
   // 每位梦角的气泡样式各自独立，切到谁就套谁的
   if (typeof applyChatBackground === 'function') applyChatBackground(contactId);
   if (typeof applyBubbleCss === 'function') applyBubbleCss(contactId);
@@ -641,6 +646,7 @@ function purgeContactData(contactId, contactObj) {
   delete autoSwapNext[contactId];
   delete partnerActivities[contactId];
   if (typeof checkinPurgeContact === 'function') checkinPurgeContact(contactId);
+  if (typeof emotionPurgeContact === 'function') emotionPurgeContact(contactId);
   // 通知账本：清掉这位梦角/这个会话的排期 tag、待补录日志、去重与归档记录
   if (typeof notifyPurgeContactLedger === 'function') {
     try { notifyPurgeContactLedger(contactId, { reason: 'delete' }); } catch (e) {}

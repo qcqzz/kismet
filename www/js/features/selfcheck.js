@@ -260,6 +260,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '消息操作菜单', run: _scCheckActionSheet },
     { group: '功能流程', name: '小黑屋反省', run: _scCheckDarkroomFlow },
     { group: '功能流程', name: '反向小黑屋', run: _scCheckReverseDarkroomFlow },
+    { group: '功能流程', name: '情绪玩法', run: _scCheckEmotion },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
     { group: '功能流程', name: '查岗', run: _scCheckCheckin },
@@ -291,6 +292,7 @@ function _scCheckScripts() {
     ['陪伴入口', 'CompanionEntry', 'object'],
     ['陪伴导航', 'CompanionNav', 'object'],
     ['反向小黑屋', 'reverseDarkroomConfine', 'function'],
+    ['情绪玩法', 'emotionOnUserTextSend', 'function'],
     ['查岗', 'triggerPartnerCheckin', 'function']
   ];
   var missing = need.filter(function (x) { return typeof window[x[1]] !== x[2]; });
@@ -1114,7 +1116,10 @@ function _scSandbox(fn, opts) {
       var drNote = document.getElementById('darkroom-door-note');
       if (drNote && drNote.parentNode) drNote.parentNode.removeChild(drNote);
     } catch (e) {}
+    // 情绪玩法流程检查可能弹出过独占 / 条件 / 拦截 / 顶号弹窗，结束时一律收掉
+    try { if (typeof emotionCloseAllModals === 'function') emotionCloseAllModals(); } catch (e) {}
     try { if (typeof darkroomSyncUi === 'function') darkroomSyncUi(); } catch (e) {}
+    try { if (typeof emotionSyncUi === 'function') emotionSyncUi(); } catch (e) {}
     try { if (typeof updateSendBtnState === 'function') updateSendBtnState(); } catch (e) {}
     if (!hadSuspended) {
       resumeSaving();
@@ -1923,6 +1928,106 @@ function _scCheckAutoSend() {
       throw new Error('主动发送误发给了小黑屋梦角');
     }
     return { status: 'pass', detail: '主动发送只会发给未关小黑屋且有字卡的梦角' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckEmotion() {
+  var need = ['emotionOnUserTextSend', 'emotionStartBlock', 'emotionBlockRelease', 'emotionEngageExclusive',
+    'emotionExclusiveRelease', 'emotionGuardOpenChat', 'emotionShowTakeover', 'emotionReleaseAll',
+    'emotionCloseAllModals', 'emotionTick'];
+  if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
+    return { status: 'fail', detail: '情绪玩法模块未加载' };
+  }
+  if (DEFAULT_SETTINGS.emotionBlockEnabled !== false || DEFAULT_SETTINGS.emotionExclusiveEnabled !== false
+      || DEFAULT_SETTINGS.emotionTakeoverEnabled !== false) {
+    return { status: 'fail', detail: '情绪玩法默认没有全部关闭' };
+  }
+  return _scSandbox(function () {
+    var now = Date.now();
+    function mkContact(id, name) {
+      return { id: id, name: name, type: 'dream', unread: 0, lastTime: now };
+    }
+    var cA = mkContact('__sc_c_emo_a', '自检情绪A');
+    var cB = mkContact('__sc_c_emo_b', '自检情绪B');
+    var g = { id: '__sc_c_emo_g', name: '自检情绪群', type: 'group', members: [cA.id], unread: 0, lastTime: now };
+    contacts = [cA, cB, g];
+    activeContactId = cA.id;
+    messagesByContact[cA.id] = [];
+    messagesByContact[cB.id] = [];
+    messagesByContact[g.id] = [];
+    settings.emotionBlockEnabled = false;
+    settings.emotionExclusiveEnabled = false;
+    settings.emotionTakeoverEnabled = false;
+    settings.emotionExclusiveAllowGroup = true;
+    Math.random = function () { return 0; };
+
+    // 1) 默认关闭：即使联系人上残留旧状态也不生效
+    cA.emotionBlock = { startedAt: now, until: now + 3600000, hours: 1 };
+    if (emotionBlockActive(cA) !== false) throw new Error('关闭拉黑开关后旧拉黑状态仍生效');
+    if (emotionOnUserTextSend(cA, '默认关闭') !== null) throw new Error('全部关闭时仍触发情绪判定');
+    if (emotionBlocksProactive(cA.id) !== false) throw new Error('全部关闭时仍拦截主动消息');
+    delete cA.emotionBlock;
+
+    // 2) 拉黑拒收：状态 / 拒收消息渲染 / 不回复 / 解除
+    settings.emotionBlockEnabled = true;
+    var plan = emotionOnUserTextSend(cA, '触发拉黑');
+    if (!plan || !plan.rejected || !emotionBlockActive(cA)) throw new Error('开启拉黑后发文字没有触发拒收');
+    var um = addMessage({
+      id: newId(), contactId: cA.id, sender: 'user', text: '被拒收的消息', image: null, voice: null,
+      timestamp: Date.now(), status: 'sent', favorited: false, recalled: false, replyTo: null, type: 'normal'
+    });
+    if (!um || um.rejected !== true) throw new Error('拉黑期间用户消息没有标记拒收');
+    var row = buildMsgRow(um);
+    if (!row.querySelector('.msg-reject') || !row.querySelector('.reject-tip')) {
+      throw new Error('被拒收消息没有渲染红色 ! 与拒收说明');
+    }
+    if (emotionBlocksProactive(cA.id) !== true) throw new Error('拉黑期间仍允许梦角主动发送');
+    if (triggerDelayedReply(true, cA.id) !== false) throw new Error('拉黑期间仍触发了梦角回复');
+    if (emotionBlockRelease(cA.id, { silent: true }) !== true || cA.emotionBlock) {
+      throw new Error('拉黑状态无法解除');
+    }
+
+    // 3) 独占守护：拦截其他私聊 / 群聊开关 / 一键解除
+    settings.emotionBlockEnabled = false;
+    settings.emotionExclusiveEnabled = true;
+    if (!emotionEngageExclusive(cA.id, { hours: 2, condition: '今天只能陪我一个人。' })
+        || emotionExclusiveOwner() !== cA) throw new Error('无法开启独占守护');
+    if (emotionGuardOpenChat(g.id) !== true) throw new Error('独占守护默认不应拦截群聊');
+    settings.emotionExclusiveAllowGroup = false;
+    if (emotionGuardOpenChat(g.id) !== false || !document.getElementById('emotion-blocked-mask')) {
+      throw new Error('关闭允许群聊后独占没有拦下群聊');
+    }
+    emotionCloseAllModals();
+    settings.emotionExclusiveAllowGroup = true;
+    if (emotionGuardOpenChat(cB.id) !== false || !document.getElementById('emotion-blocked-mask')) {
+      throw new Error('独占期间没有拦下其他梦角私聊');
+    }
+    emotionCloseAllModals();
+    cA.emotionExclusive.until = Date.now() - 1;
+    emotionTick();
+    if (cA.emotionExclusive) throw new Error('独占到期后没有自动解除');
+    if (!emotionEngageExclusive(cA.id, { hours: 2 })) throw new Error('二次开启独占失败');
+    cB.emotionBlock = { startedAt: now, until: now + 3600000, hours: 1 };
+    settings.emotionBlockEnabled = true;
+    if (emotionReleaseAll({ silent: true }) !== true || cA.emotionExclusive || cB.emotionBlock) {
+      throw new Error('一键解除没有清空全部情绪状态');
+    }
+
+    // 4) 顶号弹窗：触发 / 冷却 / 可关闭
+    settings.emotionBlockEnabled = false;
+    settings.emotionExclusiveEnabled = false;
+    settings.emotionTakeoverEnabled = true;
+    delete cA.emotionTakeoverLast;
+    var tplan = emotionOnUserTextSend(cA, '顶号测试');
+    if (!tplan || !tplan.takeover) throw new Error('开启顶号后没有触发弹窗判定');
+    if (emotionOnUserTextSend(cA, '冷却中') !== null) throw new Error('顶号弹窗冷却没有生效');
+    if (!emotionShowTakeover(cA.id) || !document.getElementById('emotion-takeover-mask')) {
+      throw new Error('顶号弹窗没有渲染');
+    }
+    emotionCloseAllModals();
+    if (document.getElementById('emotion-takeover-mask')) throw new Error('顶号弹窗无法关闭');
+
+    return { status: 'pass', detail: '拉黑 / 独占 / 顶号默认关闭，可触发、可拦截、可一键解除' };
   }).then(null, _scFlowFail);
 }
 

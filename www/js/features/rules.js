@@ -1245,7 +1245,25 @@ function renderReplySettings() {
         '<input type="range" min="2" max="5" step="1" value="' + settings.combineCardsMax + '" id="combine-slider">' +
         '<span class="slider-val" id="combine-val">' + settings.combineCardsMax + '句</span></div>'
     ].join('')) +
-    '<div class="set-note">通知开关与保活设置已移到「设置 → 通知与保活」。</div>';
+
+    sGroup('情绪玩法（默认关闭）', [
+      sRow({ ico: '<i class="fas fa-ban"></i>', label: '拉黑拒收',
+        sub: '开启后单聊发文字有 5% 概率被 TA 拉黑 1~12 小时：消息显示红色 ! 并提示被拒收，TA 不回复也不主动找你，点 ! 或横幅可提前解除',
+        toggle: settings.emotionBlockEnabled === true, key: 'emotionBlockEnabled' }),
+      sRow({ ico: '<i class="fas fa-lock"></i>', label: '独占守护',
+        sub: '开启后单聊发文字有 12% 概率收到独占请求：接受后 1~24 小时不能私聊其他梦角；拒绝可能被强行独占、答应条件或放弃；可「求 TA 解除」',
+        toggle: settings.emotionExclusiveEnabled === true, key: 'emotionExclusiveEnabled' }),
+      '<div id="emotion-excl-group-row"' + (settings.emotionExclusiveEnabled === true ? '' : ' style="display:none"') + '>' +
+        sRow({ ico: '<i class="fas fa-users"></i>', label: '独占时仍可进群聊',
+          sub: '开启时独占期间群聊不受限制；关闭后群聊也会被拦下', toggle: settings.emotionExclusiveAllowGroup !== false, key: 'emotionExclusiveAllowGroup' }) +
+      '</div>',
+      sRow({ ico: '<i class="fas fa-user-secret"></i>', label: '顶号弹窗',
+        sub: '开启后单聊发文字有 5% 概率弹出「现在不是我」的恶作剧提醒，同一梦角 10 分钟内最多一次',
+        toggle: settings.emotionTakeoverEnabled === true, key: 'emotionTakeoverEnabled' }),
+      sRow({ ico: '<i class="fas fa-unlock"></i>', label: '一键解除全部情绪状态',
+        sub: '解除所有梦角的拉黑拒收与独占守护（不改动上面的开关）', act: 'emotionReleaseAll' })
+    ].join('')) +
+    '<div class="set-note">情绪玩法默认全部关闭，只在你手动开启后才会生效，且随时可以一键解除。通知开关与保活设置已移到「设置 → 通知与保活」。</div>';
 
   bindReplySettingsEvents();
 }
@@ -1812,6 +1830,15 @@ function bindReplySettingsEvents() {
   var back = body.querySelector('#sub-back');
   if (back) back.addEventListener('click', function () { renderSettings(); });
 
+  // 一键解除本页中所有情绪状态
+  var emotionReleaseRow = body.querySelector('[data-act="emotionReleaseAll"]');
+  if (emotionReleaseRow) {
+    emotionReleaseRow.addEventListener('click', function () {
+      var changed = (typeof emotionReleaseAll === 'function') ? emotionReleaseAll() : false;
+      if (typeof toast === 'function') toast(changed ? '已解除全部情绪状态' : '当前没有情绪状态');
+    });
+  }
+
   body.querySelectorAll('[data-set]').forEach(function (el) {
     var key = el.dataset.set;
     el.addEventListener('change', function () {
@@ -1828,6 +1855,13 @@ function bindReplySettingsEvents() {
         if (crow) crow.style.display = el.checked ? '' : 'none';
       } else {
         settings[key] = el.checked;
+        if (key === 'emotionExclusiveEnabled') {
+          var grow = body.querySelector('#emotion-excl-group-row');
+          if (grow) grow.style.display = el.checked ? '' : 'none';
+        }
+        if (key.indexOf('emotion') === 0 && typeof emotionOnSettingsChanged === 'function') {
+          emotionOnSettingsChanged(key, el.checked);
+        }
       }
       saveData();
       if (key === 'timestampShowDate' && activeContactId && typeof renderAllMessages === 'function') renderAllMessages();

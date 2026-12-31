@@ -118,6 +118,7 @@
     initContactInfo();
     if (typeof initDarkroom === 'function') initDarkroom();
     if (typeof initReverseDarkroom === 'function') initReverseDarkroom();
+    if (typeof initEmotion === 'function') initEmotion();
     initStickers();
     initMoments();
     initTransfer();

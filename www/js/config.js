@@ -46,6 +46,11 @@ var DEFAULT_SETTINGS = {
   reverseQuestionnaireEnabled: true, // 梦角主动发反向问卷（偶尔发来一份由用户填写的小问卷）
   reverseDarkroomEnabled: true,      // 梦角主动把用户关进反向小黑屋（敲门 / 哄 TA 才能出来）
   partnerCheckinEnabled: true,       // 梦角主动查岗（偶尔弹窗问你正在做什么）
+  // —— 情绪玩法（三项独立开关，默认全部关闭，由用户自行开启） ——
+  emotionBlockEnabled: false,        // 拉黑拒收：发文字后 5% 概率拉黑 1~12 小时
+  emotionExclusiveEnabled: false,    // 独占守护：发文字后 12% 概率要求只陪 TA，独占 1~24 小时
+  emotionTakeoverEnabled: false,     // 顶号弹窗：发文字后 5% 概率出现「现在不是我」恶作剧
+  emotionExclusiveAllowGroup: true,  // 独占守护期间是否允许进入群聊（默认允许）
   pinyinTypingEnabled: true,         // 拼音打字：梦角随机敲拼音并按词组表修正成通顺词 / 短语，气泡里逐字标注拼音（默认开启）
   englishTypingEnabled: true,        // 英文打字：梦角随机敲一长串字母分段修正成通顺英文短句，气泡里显示英文短句和翻译（默认开启）
   // 注：原先的 myPokeText（我拍一拍的默认动作）已移除。
