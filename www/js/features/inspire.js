@@ -494,61 +494,29 @@ function inspireTrashDelete(roleId, idx) {
   } catch (e) { return false; }
 }
 
-function _inspireAppendReply(roleId, text) {
-  try {
-    var rid = String(roleId == null ? '' : roleId);
-    if (!rid || !text || !contactAlive(rid)) return null;
-    if (!messagesByContact[rid]) messagesByContact[rid] = [];
-    var now = Date.now();
-    var msg = {
-      id: (typeof newId === 'function') ? newId() : ('msg_' + now + '_' + Math.floor(Math.random() * 1000)),
-      contactId: rid,
-      sender: 'partner',
-      senderId: rid,
-      text: text,
-      image: null,
-      voice: null,
-      timestamp: now,
-      status: 'read',
-      favorited: false,
-      recalled: false,
-      replyTo: null,
-      type: 'normal'
-    };
-    messagesByContact[rid].push(msg);
-    var c = _inspireContact(rid);
-    if (c && !(Number(c.lastTime) >= now)) c.lastTime = now;
-    _inspireSave();
-    return msg;
-  } catch (e) { return null; }
-}
-
 function inspireResolveAsk(roleId, card, action, newText) {
   var rid = String(roleId == null ? '' : roleId);
   var act = action === 'delete' ? 'del' : (action === 'edit' ? 'edit' : (action === 'del' ? 'del' : 'keep'));
   try {
-    if (!rid || !contactAlive(rid)) return { ok: false, action: act, reply: '' };
-    var ok = false, reply = '';
+    if (!rid || !contactAlive(rid)) return { ok: false, action: act };
+    var ok = false;
     if (act === 'del') {
       ok = inspireDeleteCard(rid, card);
-      reply = '好，那我把它从卡库里拿掉啦。';
     } else if (act === 'edit') {
       ok = inspireEditCard(rid, card, newText);
-      reply = ok ? '嗯！这样说就像我了，我记住了。' : '这句好像已经有啦，换一个？';
     } else {
       ok = true;
-      reply = '好，那就先留着，我再慢慢体会。';
     }
-    _inspireAppendReply(rid, reply);
+    // 理卡只处理字卡本身，不再追加 TA 的默认回应消息
     if (ok) {
       _inspireDropPending(rid);
       inspireScheduleAsk(rid);
     }
     _inspireSave();
     if (activeContactId === rid && typeof renderAllMessages === 'function') renderAllMessages();
-    return { ok: ok, action: act, reply: reply };
+    return { ok: ok, action: act };
   } catch (e) {
-    return { ok: false, action: act, reply: '' };
+    return { ok: false, action: act };
   }
 }
 
@@ -750,6 +718,8 @@ function inspireBindAskRow(row, msg) {
           if (res && res.ok) {
             msg.insResolved = 'edit';
             _inspireSave();
+          } else if (typeof toast === 'function') {
+            toast('这句好像已经有啦，换一个？');
           }
           _inspireRerenderChat(msg.contactId || rid);
         });

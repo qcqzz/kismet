@@ -2221,7 +2221,7 @@ function _scCheckInspire() {
       throw new Error('彻底删除回收站条目失败');
     }
 
-    // 5) 主动理卡：到期补发 / 气泡按钮 / 留着后续回复 / 重新排期
+    // 5) 主动理卡：到期补发 / 气泡按钮 / 留着后不发默认消息 / 重新排期
     pendingInspireAsks.length = 0;
     pendingInspireAsks.push({ roleId: cA.id, fireTime: Date.now() - 1000 });
     messagesByContact[cA.id] = [];
@@ -2242,11 +2242,11 @@ function _scCheckInspire() {
         askRow.querySelector('.ins-ask-src').textContent.indexOf(askMsg.cardLabel) === -1) {
       throw new Error('主动理卡气泡没有显示来源字卡');
     }
+    var msgCountBeforeKeep = messagesByContact[cA.id].length;
     askRow.querySelector('.ins-ask-keep').click();
     if (askMsg.insResolved !== 'keep') throw new Error('点击先留着后没有标记已处理');
-    var follow = messagesByContact[cA.id].filter(function (m) { return m.sender === 'partner' && m.type === 'normal'; });
-    if (!follow.length || follow[follow.length - 1].text !== '好，那就先留着，我再慢慢体会。') {
-      throw new Error('先留着后没有追加 TA 的回应');
+    if (messagesByContact[cA.id].length !== msgCountBeforeKeep) {
+      throw new Error('理卡后不应再追加 TA 的默认消息');
     }
     var askRow2 = buildMsgRow(askMsg);
     if (!askRow2.querySelector('.ins-ask-done') || askRow2.querySelectorAll('.ins-ask-btn').length || askRow2.textContent.indexOf('已留着') === -1) {
