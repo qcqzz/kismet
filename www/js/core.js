@@ -890,6 +890,11 @@ function addMessage(msg, opts) {
     }
   }
 
+  // 情绪字卡：梦角普通文字消息（回复 / 主动 / 离线补投）在气泡下方挂情绪 / 心意 / 交流意图小字卡
+  if (typeof moodAttach === 'function') {
+    try { moodAttach(msg, cid); } catch (e) {}
+  }
+
   saveData();
 
   // 统一通知收口：梦角发来的消息在这里决定"弹横幅还是系统通知"（见 features/notify.js）
@@ -1125,6 +1130,10 @@ function buildMsgRow(msg) {
         var _insTag = window.inspireTagText(msg.inspire);
         if (_insTag) textHtml += '<div class="ins-tag">' + escapeHtml(_insTag) + '</div>';
       }
+      // 情绪字卡：正文下方横排小字卡（撤回后变成可展开的占位）
+      if (!isUser && msg.mxCards && msg.mxCards.length && typeof window.moodChipsHtml === 'function') {
+        textHtml += window.moodChipsHtml(msg);
+      }
       inner += textHtml;
     }
     var bubbleCls = 'bubble';
@@ -1290,6 +1299,10 @@ function buildMsgRow(msg) {
   // 学语理卡卡：绑定 改 / 删 / 留着 按钮（不冒泡到气泡）
   if (msg.type === 'inspire-ask' && typeof window.inspireBindAskRow === 'function') {
     window.inspireBindAskRow(row, msg);
+  }
+  // 情绪字卡撤回占位：点击展开 / 收起原文（不冒泡到气泡菜单）
+  if (!isUser && msg.mxCards && msg.mxCards.length && msg.retractedMood && typeof window.moodBindRow === 'function') {
+    window.moodBindRow(row, msg);
   }
   return row;
 }

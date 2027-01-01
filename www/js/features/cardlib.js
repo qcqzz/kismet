@@ -13,8 +13,8 @@ var _tlStates = Object.create(null);    // 拍一拍 / 状态的搜索、批量�
 // 各库的分页清单（专属库多一个语音条）
 function cardTabList(kind) {
   return kind === 'pool'
-    ? [['main', '主字卡'], ['sticker', '表情包'], ['poke', '拍一拍'], ['voice', '语音条'], ['status', '状态']]
-    : [['main', '主字卡'], ['sticker', '表情包'], ['poke', '拍一拍'], ['status', '状态']];
+    ? [['main', '主字卡'], ['sticker', '表情包'], ['poke', '拍一拍'], ['voice', '语音条'], ['status', '状态'], ['mood', '情绪']]
+    : [['main', '主字卡'], ['sticker', '表情包'], ['poke', '拍一拍'], ['status', '状态'], ['mood', '情绪']];
 }
 
 // 当前分页在切换库时要重新校验：专属库停在「语音条」再回基础库，
@@ -38,6 +38,7 @@ function cardTabContent(kind, tab, contactId) {
   if (tab === 'poke') return pokeTabHtml(contactId);
   if (tab === 'voice') return voiceTabHtml(contactId);
   if (tab === 'status') return statusTabHtml(contactId);
+  if (tab === 'mood' && typeof moodTabHtml === 'function') return moodTabHtml(contactId);
   return null;   // main 交给 rules.js 原来的渲染
 }
 
@@ -783,4 +784,5 @@ function bindCardTabs(body, kind, contactId, rerender) {
   else if (tab === 'poke') bindPokeTab(body, contactId, rerender);
   else if (tab === 'voice') bindVoiceTab(body, contactId, rerender);
   else if (tab === 'status') bindStatusTab(body, contactId, rerender);
+  else if (tab === 'mood' && typeof moodBindTab === 'function') moodBindTab(body, contactId, rerender);
 }

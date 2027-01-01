@@ -262,6 +262,7 @@ function _scBuildChecks() {
     { group: '功能流程', name: '反向小黑屋', run: _scCheckReverseDarkroomFlow },
     { group: '功能流程', name: '情绪玩法', run: _scCheckEmotion },
     { group: '功能流程', name: '学语', run: _scCheckInspire },
+    { group: '功能流程', name: '情绪字卡', run: _scCheckMood },
     { group: '功能流程', name: '字卡导出', run: _scCheckCardExport },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
@@ -992,6 +993,7 @@ function _scSandbox(fn, opts) {
     checkinPhrases: (typeof checkinPhrases !== 'undefined') ? checkinPhrases : [],
     inspireData: (typeof inspireData !== 'undefined') ? inspireData : { roles: {} },
     pendingInspireAsks: (typeof pendingInspireAsks !== 'undefined') ? pendingInspireAsks : [],
+    moodData: (typeof moodData !== 'undefined') ? moodData : null,
     chkQueue: (typeof _chkQueue !== 'undefined') ? _chkQueue : [],
     chkCtx: (typeof _chkCtx !== 'undefined') ? _chkCtx : null,
     chkSuspendUI: (typeof _chkSuspendUI !== 'undefined') ? _chkSuspendUI : false,
@@ -1041,6 +1043,10 @@ function _scSandbox(fn, opts) {
   }
   if (typeof inspireData !== 'undefined') inspireData = { roles: {} };
   if (typeof pendingInspireAsks !== 'undefined') pendingInspireAsks = [];
+  if (typeof moodData !== 'undefined') {
+    moodData = (typeof normalizeMoodData === 'function') ? normalizeMoodData(null)
+      : { roles: {}, base: { custom: { mood: [], heart: [], intent: [] }, off: { mood: {}, heart: {}, intent: {} }, customOff: { mood: {}, heart: {}, intent: {} } }, recalls: [], chatCount: 0, specialLast: 0, heartHistory: [] };
+  }
   if (typeof _chkQueue !== 'undefined') _chkQueue = [];
   if (typeof _chkCtx !== 'undefined') _chkCtx = null;
   if (typeof _chkSuspendUI !== 'undefined') _chkSuspendUI = false;
@@ -1094,6 +1100,7 @@ function _scSandbox(fn, opts) {
     if (typeof checkinPhrases !== 'undefined') checkinPhrases = snap.checkinPhrases;
     if (typeof inspireData !== 'undefined') inspireData = snap.inspireData;
     if (typeof pendingInspireAsks !== 'undefined') pendingInspireAsks = snap.pendingInspireAsks;
+    if (typeof moodData !== 'undefined' && snap.moodData) moodData = snap.moodData;
     if (typeof _chkQueue !== 'undefined') _chkQueue = snap.chkQueue;
     if (typeof _chkCtx !== 'undefined') _chkCtx = snap.chkCtx;
     if (typeof _chkSuspendUI !== 'undefined') _chkSuspendUI = snap.chkSuspendUI;
@@ -1140,6 +1147,9 @@ function _scSandbox(fn, opts) {
       Array.prototype.forEach.call(inspMasks, function (el) { if (el && el.parentNode) el.parentNode.removeChild(el); });
       if (typeof _inspireExpanded === 'object' && _inspireExpanded) {
         Object.keys(_inspireExpanded).forEach(function (k) { delete _inspireExpanded[k]; });
+      }
+      if (typeof _moodUi === 'object' && _moodUi) {
+        Object.keys(_moodUi).forEach(function (k) { delete _moodUi[k]; });
       }
     } catch (e) {}
     try { if (typeof darkroomSyncUi === 'function') darkroomSyncUi(); } catch (e) {}
@@ -2453,6 +2463,438 @@ function _scCheckInspire() {
         } catch (e) { reject(e); }
       }, 80);
     });
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckMood() {
+  var need = ['moodAttach', 'moodTriggerEmotionChain', 'moodProcessRecalls', 'moodDropRecalls',
+    'moodRoleData', 'moodBuildGroups', 'moodTabHtml', 'moodBindTab', 'moodPurgeContact',
+    'moodAddCustom', 'moodEditCustom', 'moodDeleteCustom', 'moodToggleCardDisabled',
+    'moodChipsHtml', 'moodBindRow', 'moodStartup', 'moodCatchup', 'normalizeMoodData'];
+  if (need.some(function (k) { return typeof window[k] !== 'function'; })) {
+    return { status: 'fail', detail: '情绪字卡模块未加载' };
+  }
+  if (typeof window.__mood !== 'object' || !window.__mood) {
+    return { status: 'fail', detail: '情绪字卡桥接对象未导出' };
+  }
+  if (typeof MX_MOOD_DATA !== 'object' || !MX_MOOD_DATA) {
+    return { status: 'fail', detail: '情绪字卡内置卡池数据未加载' };
+  }
+  if (typeof BACKUP_TOP_KEYS === 'undefined' || BACKUP_TOP_KEYS.indexOf('moodData') === -1) {
+    return { status: 'fail', detail: '情绪字卡存档未纳入完整备份' };
+  }
+  return _scSandbox(function (api) {
+    var now = Date.now();
+    function mkContact(id, name) {
+      return { id: id, name: name, type: 'dream', unread: 0, lastTime: now };
+    }
+    var cA = mkContact('__sc_c_mood_a', '自检情绪A');
+    var cB = mkContact('__sc_c_mood_b', '自检情绪B');
+    var cC = mkContact('__sc_c_mood_c', '自检情绪C');
+    var g = { id: '__sc_c_mood_g', name: '自检情绪群', type: 'group', members: [cA.id, cB.id, cC.id], unread: 0, lastTime: now };
+    contacts = [cA, cB, cC, g];
+    activeContactId = cB.id;
+    messagesByContact[cA.id] = [];
+    messagesByContact[cB.id] = [];
+    messagesByContact[cC.id] = [];
+    messagesByContact[g.id] = [];
+    api.stash(window, 'replyPool', ['基础字卡']);
+    api.stash(window, 'voiceLibrary', {});
+    settings.readReceiptEnabled = false;
+    settings.partnerRecallEnabled = false;
+    settings.pokeEnabled = false;
+    settings.autoSendEnabled = false;
+    Math.random = function () { return 0.5; };
+
+    // 1) 默认值 / 归一化 / 内置数据完整
+    if (!moodData || typeof moodData !== 'object') throw new Error('情绪字卡初始数据结构不正确');
+    if (Object.keys(moodData.roles).length !== 0) throw new Error('情绪字卡默认应全部关闭');
+    if (moodRoleData(cA.id, false) !== null) throw new Error('未开启的梦角不应自动生成设置');
+    var defRole = moodRoleData(cA.id, true);
+    if (defRole.on !== false || defRole.prob !== 70 || defRole.recallProb !== 25 ||
+        !defRole.mood || !defRole.heart || !defRole.intent) {
+      throw new Error('情绪字卡首次开启默认值不是渡念默认（关 / 70% / 25% / 三类全开）');
+    }
+    if (moodTriggerEmotionChain(defRole) !== null) throw new Error('默认关闭时不应触发情绪链');
+    if (moodBuiltinCount('mood') !== 209 || moodBuiltinCount('heart') !== 71 ||
+        moodBuiltinCount('intent') !== 43) {
+      throw new Error('情绪字卡内置卡数量不正确：' + moodBuiltinCount('mood') + '/' + moodBuiltinCount('heart') + '/' + moodBuiltinCount('intent'));
+    }
+    var spCount = 0;
+    (MX_MOOD_DATA.specialHeart || []).forEach(function (gr) { spCount += (gr.cards || []).length; });
+    if (spCount !== 16) throw new Error('心意特殊卡数量不正确：' + spCount);
+    if (moodBuildGroups(null, 'mood').length !== 11 || moodBuildGroups(null, 'heart').length !== 9 ||
+        moodBuildGroups(null, 'intent').length !== 8) {
+      throw new Error('内置分组数量不正确');
+    }
+    var sample = normalizeMoodData({
+      roles: { r1: { on: true, mood: false, heart: true, intent: false, prob: 33, recallProb: 0, streak: 2, streakAt: 123,
+        custom: { mood: ['a', 'a', '  '], heart: [], intent: [] }, customOff: { mood: { a: 1 }, heart: {}, intent: {} } } },
+      base: { custom: { mood: ['b'], heart: [], intent: [] }, off: { mood: { x: 1 }, heart: {}, intent: {} }, customOff: { mood: {}, heart: {}, intent: {} } },
+      recalls: [{ chatId: 'c1', msgId: 5, at: 999 }], chatCount: 7, specialLast: 5, heartHistory: [{ content: 'h', group: 'g' }]
+    });
+    if (sample.roles.r1.on !== true || sample.roles.r1.mood !== false || sample.roles.r1.prob !== 33 ||
+        sample.roles.r1.recallProb !== 0 || sample.roles.r1.custom.mood.length !== 1 ||
+        sample.recalls.length !== 1 || sample.chatCount !== 7 || sample.heartHistory.length !== 1 ||
+        sample.base.off.mood.x !== 1) {
+      throw new Error('情绪字卡存档归一化不正确');
+    }
+    var garbage = normalizeMoodData(null);
+    if (garbage.roles && Object.keys(garbage.roles).length !== 0 || garbage.recalls.length !== 0 ||
+        garbage.chatCount !== 0 || garbage.base.custom.mood.length !== 0) {
+      throw new Error('情绪字卡空存档默认值不正确');
+    }
+
+    // 2) 基础库自定义 / 停用 / 编辑删除 / 与专属池隔离
+    if (moodAddCustom(null, 'mood', '基础自制一') !== true) throw new Error('基础自定义添加失败');
+    if (moodAddCustom(null, 'mood', '基础自制一') !== false) throw new Error('基础自定义没有去重');
+    if (moodAddCustom(null, 'mood', '基础自制二') !== true) throw new Error('基础自定义第二条添加失败');
+    if (moodEffectiveCount(null, 'mood') !== 211) throw new Error('基础自定义没有进入基础卡池');
+    // 内置停用（按内容）只移除命中内容，可恢复
+    var builtinText = MX_MOOD_DATA.mood[0].cards[0].content;
+    moodToggleCardDisabled(null, 'mood', builtinText, true);
+    if (moodBuildGroups(null, 'mood').some(function (gr) {
+      return gr.cards.some(function (c) { return c.content === builtinText; });
+    })) throw new Error('停用的内置情绪卡仍在卡池里');
+    moodToggleCardDisabled(null, 'mood', builtinText, true);
+    if (!moodBuildGroups(null, 'mood').some(function (gr) {
+      return gr.cards.some(function (c) { return c.content === builtinText; });
+    })) throw new Error('重新启用内置情绪卡失败');
+    // 自定义停用：关掉后不进卡池
+    moodToggleCardDisabled(null, 'mood', '基础自制一', false);
+    if (moodEffectiveCount(null, 'mood') !== 210) throw new Error('停用自定义卡后卡池数不正确');
+    // 编辑时保留停用状态并迁移 key，拒绝重复
+    if (moodEditCustom(null, 'mood', '基础自制一', '基础自制改') !== true) throw new Error('编辑基础自定义失败');
+    if (!moodData.base.customOff.mood['基础自制改'] || moodData.base.customOff.mood['基础自制一']) {
+      throw new Error('编辑已停用的自定义卡没有迁移停用标记');
+    }
+    if (moodEditCustom(null, 'mood', '基础自制改', '基础自制二') !== false) throw new Error('编辑自定义卡没有拦住重复内容');
+    if (moodDeleteCustom(null, 'mood', '基础自制二') !== true || moodDeleteCustom(null, 'mood', '基础自制改') !== true) {
+      throw new Error('删除基础自定义失败');
+    }
+    if (moodData.base.custom.mood.length !== 0 || moodData.base.customOff.mood['基础自制改']) {
+      throw new Error('删除基础自定义后残留数据');
+    }
+    // 专属卡只进这一位梦角的卡池
+    if (defRole.on) throw new Error('添加专属卡不应自动开启');
+    moodAddCustom(cA.id, 'mood', 'A专属情绪');
+    if (moodEffectiveCount(cA.id, 'mood') !== 210) throw new Error('专属自定义卡没有进入该梦角卡池');
+    if (moodEffectiveCount(cB.id, 'mood') !== 209) throw new Error('A 的专属卡泄漏到其他梦角卡池');
+    moodToggleCardDisabled(cA.id, 'mood', 'A专属情绪', false);
+    if (moodEffectiveCount(cA.id, 'mood') !== 209) throw new Error('停用专属自定义卡失败');
+    moodToggleCardDisabled(cA.id, 'mood', 'A专属情绪', false);
+    if (moodEffectiveCount(cA.id, 'mood') !== 210) throw new Error('重新启用专属自定义卡失败');
+
+    // 3) 三级抽取链：确定性 / 门控 / 概率 0 / 连续触发衰减 / 特殊心意 / 梦角隔离
+    Math.random = function () { return 0; };
+    defRole.on = true;
+    defRole.prob = 100;
+    defRole.recallProb = 0;
+    var chain = moodTriggerEmotionChain(defRole);
+    if (!chain || chain.length !== 3) throw new Error('情绪链没有按 情绪→心意→意图 抽出三张：' + (chain && chain.length));
+    if (chain[0].type !== 'mood' || chain[1].type !== 'heart' || chain[2].type !== 'intent') {
+      throw new Error('情绪链顺序不正确');
+    }
+    for (var ci = 0; ci < chain.length; ci++) {
+      if (!chain[ci].content || typeof chain[ci].content !== 'string') throw new Error('情绪链卡片内容为空');
+    }
+    if (defRole.streak !== 1 || !(defRole.streakAt > 0)) throw new Error('连续触发计数没有累计');
+    if (moodData.heartHistory.length !== 1 || moodData.heartHistory[0].content !== chain[1].content) {
+      throw new Error('心意历史没有记录');
+    }
+    // 情绪字卡总门控：mood 关闭 → 整条链不触发
+    defRole.mood = false;
+    if (moodTriggerEmotionChain(defRole) !== null) throw new Error('关闭情绪字卡类型后仍触发了情绪链');
+    defRole.mood = true;
+    // 概率拖到 0 就是 0%，不能回落成默认 70；情绪卡不触发，但后面的心意 / 意图卡仍按各自 40% 独立抽取
+    defRole.prob = 0;
+    defRole.streak = 0; defRole.streakAt = 0;
+    var zeroChain = moodTriggerEmotionChain(defRole);
+    if (zeroChain && zeroChain.some(function (c) { return c.type === 'mood'; })) {
+      throw new Error('情绪卡概率 0% 时仍然抽到了情绪卡');
+    }
+    if (zeroChain && zeroChain.length !== 2) throw new Error('情绪卡 0% 时后续心意 / 意图链异常');
+    Math.random = function () { return 0.5; }; // 50% >= 40%，心意 / 意图也不命中
+    if (moodTriggerEmotionChain(defRole) !== null) throw new Error('概率 0% 时仍然触发了字卡链');
+    Math.random = function () { return 0; };
+    defRole.prob = 100;
+    // 连续触发衰减：streak=4 且 10 分钟内，概率为 29%
+    defRole.streak = 4; defRole.streakAt = Date.now();
+    Math.random = function () { return 0.5; }; // 50% < 29% 为否
+    if (moodTriggerEmotionChain(defRole) !== null) throw new Error('连续触发衰减没有生效');
+    if (defRole.streak !== 4) throw new Error('未命中时连续触发计数不应增加');
+    // 超过 10 分钟自动清零
+    defRole.streakAt = Date.now() - 11 * 60000;
+    Math.random = function () { return 0; };
+    if (!moodTriggerEmotionChain(defRole)) throw new Error('衰减计数过期后没有恢复触发');
+    if (defRole.streak !== 1) throw new Error('衰减计数过期后没有重置');
+    // 三类开关各自生效：只开情绪 → 只出情绪卡
+    var roleB = moodRoleData(cB.id, true);
+    roleB.on = true; roleB.prob = 100; roleB.recallProb = 0;
+    roleB.mood = true; roleB.heart = false; roleB.intent = false;
+    Math.random = function () { return 0; };
+    var aStreakBefore = defRole.streak;
+    var chainB = moodTriggerEmotionChain(roleB);
+    if (!chainB || chainB.length !== 1 || chainB[0].type !== 'mood') throw new Error('关闭心意 / 意图后仍抽出其他卡');
+    if (defRole.streak !== aStreakBefore) throw new Error('触发 B 的情绪链影响了 A 的连续计数');
+    // 特殊心意卡：聊天计数 >=20、超过一天未触发、命中 5%
+    moodData.chatCount = 20;
+    moodData.specialLast = 0;
+    moodData.heartHistory = [];
+    roleB.heart = true; roleB.intent = false;
+    var specialSet = [];
+    MX_MOOD_DATA.specialHeart.forEach(function (gr) { (gr.cards || []).forEach(function (c) { specialSet.push(c.content); }); });
+    Math.random = function () { return 0; };
+    var spChain = moodTriggerEmotionChain(roleB);
+    if (!spChain || spChain.length !== 2 || spChain[1].type !== 'heart' || spChain[1].rarity !== 'special' ||
+        spChain[1].isSpecial !== true || specialSet.indexOf(spChain[1].content) === -1) {
+      throw new Error('特殊心意卡没有按条件触发');
+    }
+    if (!(moodData.specialLast > 0) || moodData.heartHistory.length !== 1) throw new Error('特殊心意卡没有记录冷却 / 历史');
+    // 冷却期内不再触发特殊心意
+    var spLast = moodData.specialLast;
+    moodData.chatCount = 20;
+    moodData.heartHistory = [];
+    roleB.heart = true; roleB.intent = false; roleB.streak = 0; roleB.streakAt = 0;
+    var spChain2 = moodTriggerEmotionChain(roleB);
+    if (!spChain2 || spChain2.length < 2 || spChain2[1].isSpecial) throw new Error('特殊心意冷却期内再次触发');
+    moodData.chatCount = 0;
+    moodData.specialLast = 0;
+    moodData.heartHistory = [];
+
+    // 4) 挂载规则：仅梦角普通文字；跳过学语 / 拼音 / 英文 / 图片 / 语音 / 状态等
+    function partnerMsg(id, extra) {
+      var m = { id: id, contactId: cA.id, sender: 'partner', text: '普通文字', type: 'normal', timestamp: Date.now() };
+      if (extra) Object.keys(extra).forEach(function (k) { m[k] = extra[k]; });
+      return m;
+    }
+    defRole.on = true; defRole.mood = true; defRole.heart = true; defRole.intent = true;
+    defRole.prob = 100; defRole.recallProb = 100; defRole.streak = 0; defRole.streakAt = 0;
+    Math.random = function () { return 0.5; };
+    var countBefore = moodData.chatCount;
+    var skipCases = [
+      ['用户消息', partnerMsg(76001, { sender: 'user' })],
+      ['图片消息', partnerMsg(76002, { image: 'data:image/png;base64,AAAA' })],
+      ['语音消息', partnerMsg(76003, { voice: { audioId: 'x', duration: 1 } })],
+      ['系统消息', partnerMsg(76004, { type: 'system' })],
+      ['学语化用', partnerMsg(76005, { inspire: { id: 'i1', src: 'chat', ts: now } })],
+      ['拼音打字', partnerMsg(76006, { pinyinTyping: true })],
+      ['英文打字', partnerMsg(76007, { englishTyping: true })],
+      ['空文本', partnerMsg(76008, { text: '   ' })]
+    ];
+    skipCases.forEach(function (it) {
+      if (moodAttach(it[1], cA.id) !== null || (it[1].mxCards && it[1].mxCards.length)) {
+        throw new Error(it[0] + '不应挂载情绪字卡');
+      }
+    });
+    if (moodData.chatCount !== countBefore) throw new Error('不应计入聊天计数的消息被计数了');
+    // 群聊：只对存在的群成员消息生效，且按发送者读取各自开关
+    var gx = { id: 76101, contactId: g.id, sender: 'partner', senderId: cC.id, text: '群里的消息', type: 'normal', timestamp: Date.now() };
+    if (moodAttach(gx, g.id) !== null) throw new Error('未开启梦角的群消息不应挂载');
+    if (moodData.chatCount !== countBefore + 1) throw new Error('群成员普通文字消息没有计入聊天计数');
+    var gMissing = { id: 76102, contactId: g.id, sender: 'partner', text: '没发送者', type: 'normal', timestamp: Date.now() };
+    var gNotMember = { id: 76103, contactId: g.id, sender: 'partner', senderId: '__sc_not_member', text: '不是成员', type: 'normal', timestamp: Date.now() };
+    if (moodAttach(gMissing, g.id) !== null || moodAttach(gNotMember, g.id) !== null) {
+      throw new Error('群聊缺少发送者 / 非群成员消息不应挂载');
+    }
+    if (moodData.chatCount !== countBefore + 1) throw new Error('群聊无效发送者消息不应计入聊天计数');
+    Math.random = function () { return 0; };
+    roleB.recallProb = 0;
+    roleB.mood = true; roleB.heart = false; roleB.intent = false;
+    roleB.streak = 0; roleB.streakAt = 0;
+    var gx2 = { id: 76104, contactId: g.id, sender: 'partner', senderId: cB.id, text: 'B 在群里说话', type: 'normal', timestamp: Date.now() };
+    var gCards = moodAttach(gx2, g.id);
+    if (!gCards || gCards.length !== 1 || gCards[0].type !== 'mood') throw new Error('群聊开启梦角消息没有按本人设置挂载');
+    if (!gx2.mxCards || gx2.mxCards[0].content !== gCards[0].content) throw new Error('群聊情绪字卡没有写入消息');
+    // 单聊通过 addMessage 挂载（覆盖回复 / 主动 / 离线补投统一入口）
+    Math.random = function () { return 0.5; };
+    defRole.recallProb = 100;
+    var msgIn = partnerMsg(77001, {});
+    addMessage(msgIn);
+    if (!msgIn.mxCards || !msgIn.mxCards.length) throw new Error('addMessage 没有给梦角文字消息挂载情绪字卡');
+    if (msgIn.mxCards.some(function (c) { return !c.type || !MOOD_TYPE_NAME[c.type] || typeof c.content !== 'string' || !c.content || Object.keys(c).length !== 2; })) {
+      throw new Error('消息里的情绪字卡结构不正确');
+    }
+    if (moodAttach(msgIn, cA.id) !== null) throw new Error('已挂载的消息不应重复挂载');
+    if (moodData.recalls.length !== 1) throw new Error('达到撤回概率时没有安排撤回');
+    var rc0 = moodData.recalls[0];
+    if (String(rc0.chatId) !== cA.id || String(rc0.msgId) !== '77001' ||
+        rc0.at < now + 60000 - 5 || rc0.at > now + 180000 + 50) {
+      throw new Error('撤回排期时间不在 1~3 分钟内');
+    }
+
+    // 5) 撤回流程：未到期保留 / 到期撤回 / 气泡占位展开 / 过期或消息删除自动丢弃
+    var n1 = moodProcessRecalls(false, now + 1000);
+    if (n1 !== 0 || moodData.recalls.length !== 1) throw new Error('未到期的撤回被提前执行');
+    var n2 = moodProcessRecalls(false, rc0.at + 1);
+    if (n2 !== 1 || msgIn.retractedMood !== true || moodData.recalls.length !== 0) {
+      throw new Error('到期撤回没有执行或排期未清理');
+    }
+    var retRow = buildMsgRow(msgIn);
+    if (retRow.querySelectorAll('.mood-chip').length !== 0) throw new Error('撤回后仍直接显示小字卡');
+    var tog = retRow.querySelector('.mood-retract-toggle');
+    var det = retRow.querySelector('.mood-retract-detail');
+    if (!tog || !det || tog.textContent.indexOf('TA撤回了 ' + msgIn.mxCards.length + ' 条情绪字卡') === -1) {
+      throw new Error('撤回占位文案不正确');
+    }
+    if (!det.hasAttribute('hidden')) throw new Error('撤回详情默认应折叠');
+    if (det.textContent.indexOf('（已撤回）') === -1 || det.textContent.indexOf(msgIn.mxCards[0].content) === -1) {
+      throw new Error('撤回详情没有列出原文');
+    }
+    tog.click();
+    if (det.hasAttribute('hidden') || tog.getAttribute('aria-expanded') !== 'true') throw new Error('点击占位无法展开撤回原文');
+    tog.click();
+    if (!det.hasAttribute('hidden')) throw new Error('再次点击占位无法收起');
+    // 正常小字卡渲染
+    var plain = partnerMsg(77002, {});
+    plain.mxCards = [
+      { type: 'mood', content: '开心' }, { type: 'heart', content: '抱抱' }, { type: 'intent', content: '想聊聊' }
+    ];
+    var plainRow = buildMsgRow(plain);
+    var chipEls = plainRow.querySelectorAll('.mood-chip');
+    if (chipEls.length !== 3 || chipEls[0].textContent.indexOf('情绪') === -1 ||
+        chipEls[0].textContent.indexOf('开心') === -1 || chipEls[1].textContent.indexOf('心意') === -1 ||
+        chipEls[2].textContent.indexOf('交流意图') === -1) {
+      throw new Error('气泡内小字卡渲染不正确');
+    }
+    // 撤回概率 0：不排撤回
+    defRole.recallProb = 0;
+    Math.random = function () { return 0; };
+    var msgNoRecall = partnerMsg(77003, {});
+    addMessage(msgNoRecall);
+    if (!msgNoRecall.mxCards || !msgNoRecall.mxCards.length) throw new Error('概率 0 撤回不应影响小字卡挂载');
+    if (moodData.recalls.length !== 0) throw new Error('撤回概率 0% 时不应安排撤回');
+    // 删除消息 / 清空聊天立刻丢弃排期
+    defRole.recallProb = 100;
+    var msgDrop = partnerMsg(77004, {});
+    addMessage(msgDrop);
+    if (moodData.recalls.length !== 1) throw new Error('删除前应有一条撤回排期');
+    if (moodDropRecalls(cA.id, msgDrop.id) !== 1 || moodData.recalls.length !== 0) throw new Error('删除消息没有丢弃撤回排期');
+    var msgDrop2 = partnerMsg(77005, {});
+    addMessage(msgDrop2);
+    if (moodDropRecalls(cA.id) !== 1 || moodData.recalls.length !== 0) throw new Error('清空聊天没有丢弃撤回排期');
+    // 消息已不存在 / 会话已不存在 → 处理时丢弃且不报错
+    var msgGone = partnerMsg(77006, {});
+    addMessage(msgGone);
+    messagesByContact[cA.id] = messagesByContact[cA.id].filter(function (m) { return m.id !== 77006; });
+    if (moodProcessRecalls(false, Date.now() + 10 * 60000) !== 0 || moodData.recalls.length !== 0) {
+      throw new Error('消息已删除后撤回排期没有自动丢弃');
+    }
+    moodData.recalls.push({ chatId: '__sc_gone_chat', msgId: 1, at: Date.now() - 1000 });
+    moodProcessRecalls(false, Date.now() + 10 * 60000);
+    if (moodData.recalls.length !== 0) throw new Error('会话已删除后撤回排期没有自动丢弃');
+    // 启动补撤（force）会忽略时间立刻撤退并保留在消息上
+    var msgForce = partnerMsg(77007, {});
+    messagesByContact[cA.id].push(msgForce);
+    moodData.recalls.push({ chatId: cA.id, msgId: msgForce.id, at: Date.now() + 120000 });
+    // 直接挂上卡片，验证 force 补撤
+    msgForce.mxCards = [{ type: 'mood', content: '强制撤回测试' }];
+    if (moodProcessRecalls(true) !== 1 || msgForce.retractedMood !== true) throw new Error('启动补撤没有强制撤回遗留排期');
+
+    // 6) 字卡库「情绪」分页与开关 / 试触发
+    if (!cardTabList('base').some(function (t) { return t[0] === 'mood' && t[1] === '情绪'; }) ||
+        !cardTabList('pool').some(function (t) { return t[0] === 'mood' && t[1] === '情绪'; })) {
+      throw new Error('字卡库缺少「情绪」分页');
+    }
+    var baseHtml = moodTabHtml(null);
+    if (baseHtml.indexOf('基础库') === -1 || baseHtml.indexOf('@言序') === -1 || baseHtml.indexOf('内容管理') === -1) {
+      throw new Error('基础库情绪页内容不完整（缺少卡池管理或署名）');
+    }
+    var roleHtml = moodTabHtml(cB.id);
+    if (roleHtml.indexOf('情绪字卡') === -1 || roleHtml.indexOf('mood-role-on') === -1 ||
+        roleHtml.indexOf('mood-prob') === -1 || roleHtml.indexOf('mood-recall') === -1 ||
+        roleHtml.indexOf('mood-test-btn') === -1 || roleHtml.indexOf('@言序') === -1 ||
+        roleHtml.indexOf('checked') === -1) {
+      throw new Error('专属库情绪页内容不完整');
+    }
+    if (moodTabHtml('__sc_no_such_contact').indexOf('先选择一位梦角') === -1) throw new Error('不存在的梦角情绪页没有兜底');
+    var uiBox = document.createElement('div');
+    document.body.appendChild(uiBox);
+    try {
+      var rerenderCount = 0;
+      var rerender = function () { rerenderCount++; };
+      uiBox.innerHTML = moodTabHtml(null);
+      moodBindTab(uiBox, null, rerender);
+      uiBox.querySelector('#mood-add-kind').value = 'heart';
+      uiBox.querySelector('#mood-add-text').value = '界面新增心意';
+      uiBox.querySelector('#mood-add-btn').click();
+      if (moodData.base.custom.heart.indexOf('界面新增心意') === -1) throw new Error('基础库情绪页添加按钮无效');
+      // 搜索只刷新列表并过滤
+      var searchEl = uiBox.querySelector('#mood-search');
+      searchEl.value = '界面新增心意';
+      searchEl.dispatchEvent(new Event('input'));
+      var mgrHtml = uiBox.querySelector('#mood-mgr').innerHTML;
+      if (mgrHtml.indexOf('界面新增心意') === -1) throw new Error('情绪页搜索没有显示匹配的自定义卡');
+      // 删除按钮（事件委托）
+      var delBtn = null;
+      Array.prototype.forEach.call(uiBox.querySelectorAll('[data-mood-act="del"]'), function (b) {
+        if (b.getAttribute('data-mood-kind') === 'heart' && b.getAttribute('data-mood-text') === '界面新增心意') delBtn = b;
+      });
+      if (!delBtn) throw new Error('情绪页搜索后缺少自定义卡删除按钮');
+      delBtn.click();
+      if (moodData.base.custom.heart.indexOf('界面新增心意') !== -1) throw new Error('情绪页删除按钮无效');
+
+      // 专属页：开关 / 试触发
+      uiBox.innerHTML = moodTabHtml(cB.id);
+      moodBindTab(uiBox, cB.id, rerender);
+      var onCb = uiBox.querySelector('#mood-role-on');
+      if (!onCb || !onCb.checked) throw new Error('专属页开关未反映当前开启状态');
+      onCb.checked = false;
+      onCb.dispatchEvent(new Event('change'));
+      if (roleB.on !== false) throw new Error('专属页关闭开关无效');
+      var onCb2 = uiBox.querySelector('#mood-role-on');
+      onCb2.checked = true;
+      onCb2.dispatchEvent(new Event('change'));
+      if (roleB.on !== true) throw new Error('专属页开启开关无效');
+      // 概率滑条
+      var probEl = uiBox.querySelector('#mood-prob');
+      probEl.value = '55';
+      probEl.dispatchEvent(new Event('input'));
+      if (roleB.prob !== 55) throw new Error('情绪卡概率滑条无效');
+      probEl.dispatchEvent(new Event('change'));
+      // 试触发：临时强制命中，不改动画线设置与连续计数
+      roleB.prob = 0; // 即使线上概率为 0，试触发也应能抽到
+      roleB.heart = true; roleB.intent = true; roleB.mood = true;
+      roleB.streak = 3; roleB.streakAt = 0;
+      uiBox.innerHTML = moodTabHtml(cB.id);
+      moodBindTab(uiBox, cB.id, rerender);
+      Math.random = function () { return 0; };
+      uiBox.querySelector('#mood-test-btn').click();
+      var outEl = uiBox.querySelector('#mood-test-out');
+      if (!outEl || outEl.style.display === 'none' || outEl.querySelectorAll('.mood-chip').length < 1) {
+        throw new Error('试触发没有显示情绪字卡');
+      }
+      if (roleB.on !== true || roleB.prob !== 0 || roleB.streak !== 3 || roleB.streakAt !== 0) {
+        throw new Error('试触发改动了已保存的开关 / 概率 / 连续计数');
+      }
+      if (moodData.recalls.length !== 0) throw new Error('试触发不应安排撤回排期');
+    } finally {
+      if (uiBox.parentNode) uiBox.parentNode.removeChild(uiBox);
+    }
+
+    // 7) 删除梦角清理专属设置与排期；其他梦角不受影响
+    moodAddCustom(cA.id, 'heart', 'A专属待删');
+    messagesByContact[cA.id].push(partnerMsg(77999, { mxCards: [{ type: 'mood', content: 'x' }] }));
+    moodData.recalls.push({ chatId: cA.id, msgId: 77999, at: Date.now() + 120000 });
+    moodPurgeContact(cA.id);
+    if (moodData.roles[cA.id]) throw new Error('删除梦角没有清理其情绪字卡专属设置');
+    if (moodData.recalls.some(function (r) { return String(r.chatId) === cA.id; })) {
+      throw new Error('删除梦角没有清理其撤回排期');
+    }
+    if (!moodData.roles[cB.id]) throw new Error('删除 A 误删了 B 的情绪字卡设置');
+
+    // 8) 持久化 / 备份字段归一化后不丢
+    var roundtrip = normalizeMoodData(JSON.parse(JSON.stringify(moodData)));
+    if (!roundtrip.roles[cB.id] || roundtrip.roles[cB.id].prob !== roleB.prob ||
+        roundtrip.roles[cB.id].heart !== roleB.heart ||
+        roundtrip.base.custom.heart.length !== moodData.base.custom.heart.length) {
+      throw new Error('情绪字卡数据序列化 / 归一化后丢失');
+    }
+
+    return {
+      status: 'pass',
+      detail: '内置 209/71/43+16 张、三级链与概率衰减、逐梦角开关独立、只挂普通文字、学语/拼音/英文/图片/语音跳过、撤回 1~3 分钟与占位展开、备份与删除清理均正常'
+    };
   }).then(null, _scFlowFail);
 }
 

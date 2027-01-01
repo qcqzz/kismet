@@ -91,6 +91,7 @@ function openActionSheet(msg) {
         var list = activeMessages();
         var idx = list.findIndex(function (m) { return m.id === msg.id; });
         if (idx !== -1) list.splice(idx, 1);
+        if (typeof moodDropRecalls === 'function') moodDropRecalls(activeContactId, msg.id);
         saveData();
         renderAllMessages();
       }, { danger: true });

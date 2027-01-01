@@ -1704,6 +1704,12 @@ function loadAllData() {
     ? normalizePendingInspireAsks(savedPendingInspire)
     : (Array.isArray(savedPendingInspire) ? savedPendingInspire : []);
 
+  // 情绪字卡：内部数据结构统一由模块归一化（缺省 = 全关 / 空卡池）
+  var savedMood = Storage.get('moodData');
+  moodData = (typeof normalizeMoodData === 'function')
+    ? normalizeMoodData(savedMood)
+    : ((savedMood && typeof savedMood === 'object') ? savedMood : { roles: {}, base: { custom: { mood: [], heart: [], intent: [] }, off: { mood: {}, heart: {}, intent: {} }, customOff: { mood: {}, heart: {}, intent: {} } }, recalls: [], chatCount: 0, specialLast: 0, heartHistory: [] });
+
   contacts = Array.isArray(savedContacts) ? savedContacts : [];
 
   // 老版本把聊天 / 通话背景存在全局 settings 里，所有梦角共用一张。
@@ -1993,6 +1999,7 @@ function _writeAllData() {
   _put('checkinPhrases', checkinPhrases);
   _put('inspireData', inspireData);
   _put('pendingInspireAsks', pendingInspireAsks);
+  _put('moodData', moodData);
   // 表情包另有一份独立保存逻辑；这里一起写，避免某些路径只改了内存
   if (typeof myStickerLibrary !== 'undefined') _put('myStickerLibrary', myStickerLibrary);
   if (typeof myStickerGroups !== 'undefined') _put('myStickerGroups', myStickerGroups);

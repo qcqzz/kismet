@@ -5162,3 +5162,157 @@ html[data-theme="dark"] #rq-modal {
   touch-action: manipulation;
 }
 .insp-expand:active { background: var(--primary-bg); }
+
+/* ══════════════════════════════════════════════════════════════════
+   情绪字卡：气泡内小字卡 / 撤回占位 / 字卡库「情绪」分页
+   ══════════════════════════════════════════════════════════════════ */
+.mood-chips {
+  display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px;
+  white-space: normal; font-weight: 400; line-height: 1.5;
+}
+.mood-chip {
+  display: inline-flex; align-items: baseline; gap: 3px;
+  font-size: 10px; line-height: 1.5; padding: 1px 7px; border-radius: 8px;
+  background: rgba(255, 138, 174, 0.14); color: var(--text-secondary);
+}
+.mood-chip-tag { opacity: 0.6; font-size: 9px; flex: none; }
+.mood-chip-text { word-break: break-word; }
+.mood-chips-retracted { display: block; }
+.mood-retract-toggle {
+  display: inline-block; border: none; background: transparent; padding: 0;
+  font-family: inherit; font-size: 10px; line-height: 1.5;
+  color: var(--text-secondary); opacity: 0.75; cursor: pointer;
+  touch-action: manipulation;
+}
+.mood-retract-toggle:active { opacity: 1; }
+.mood-retract-detail {
+  font-size: 10px; color: var(--text-secondary); opacity: 0.6;
+  margin-top: 2px; line-height: 1.6; word-break: break-word;
+}
+.mood-retract-detail[hidden] { display: none; }
+
+.mood-page { padding-bottom: 12px; }
+.mood-head {
+  background: var(--secondary-bg); border: 1px solid var(--border-color);
+  border-radius: 16px; padding: 12px; margin-bottom: 10px;
+}
+.mood-head-top { display: flex; align-items: center; gap: 10px; }
+.mood-ava {
+  width: 42px; height: 42px; flex: none; border-radius: 50%; overflow: hidden;
+  background: var(--primary-bg); border: 1px solid var(--border-color);
+  display: flex; align-items: center; justify-content: center;
+}
+.mood-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mood-head-mid { flex: 1; min-width: 0; }
+.mood-title { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+.mood-sub { font-size: 11.5px; line-height: 1.6; color: var(--text-secondary); margin-top: 3px; }
+.mood-switch { flex: none; }
+.mood-panel {
+  background: var(--secondary-bg); border: 1px solid var(--border-color);
+  border-radius: 16px; padding: 12px; margin-bottom: 10px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.mood-empty { text-align: center; color: var(--text-secondary); font-size: 13px; padding: 28px 0; }
+.mood-kind {
+  display: flex; align-items: flex-start; gap: 8px; cursor: pointer;
+  padding: 7px 8px; border-radius: 10px; background: var(--primary-bg);
+}
+.mood-kind input { margin-top: 3px; accent-color: var(--accent-color); flex: none; }
+.mood-kind-mid { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mood-kind-title { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.mood-kind-title em { font-style: normal; font-weight: 400; font-size: 11px; color: var(--text-secondary); margin-left: 4px; }
+.mood-kind-sub { font-size: 11px; color: var(--text-secondary); line-height: 1.5; }
+.mood-slider-lab { font-size: 12px; color: var(--text-primary); line-height: 1.5; }
+.mood-slider-lab b { color: var(--accent-color); font-weight: 700; }
+.mood-range {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 4px;
+  margin: 0 0 2px; border-radius: 999px; background: var(--border-color);
+  outline: none; accent-color: var(--accent-color);
+}
+.mood-range::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--accent-color); border: 2px solid var(--secondary-bg);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .25); cursor: pointer;
+}
+.mood-hint { font-size: 11px; line-height: 1.65; color: var(--text-secondary); }
+.mood-test-btn {
+  padding: 9px 12px; border-radius: 10px; border: 1px solid var(--accent-color);
+  background: var(--accent-color); color: var(--secondary-bg);
+  font-size: 12.5px; font-weight: 600; font-family: inherit; cursor: pointer;
+  touch-action: manipulation;
+}
+.mood-test-btn:active { opacity: .75; }
+.mood-test-out {
+  padding: 8px 10px; border-radius: 10px; background: var(--primary-bg);
+  font-size: 12px; color: var(--text-secondary);
+}
+.mood-test-out .mood-chips { margin-top: 0; }
+.mood-search-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 10px; border-radius: 10px;
+  border: 1px solid var(--border-color); background: var(--primary-bg);
+}
+.mood-search-ico { font-size: 12px; color: var(--text-secondary); flex: none; }
+.mood-search {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  font-size: 12.5px; font-family: inherit; color: var(--text-primary);
+}
+.mood-add-row { display: flex; align-items: center; gap: 6px; }
+.mood-select, .mood-input, .mood-textarea {
+  border: 1px solid var(--border-color); background: var(--primary-bg);
+  color: var(--text-primary); border-radius: 10px; padding: 8px 9px;
+  font-size: 12.5px; font-family: inherit; outline: none; min-width: 0;
+}
+.mood-select { flex: none; }
+.mood-input { flex: 1; }
+.mood-textarea { width: 100%; min-height: 78px; resize: vertical; line-height: 1.6; }
+.mood-btn {
+  flex: none; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-color);
+  background: var(--secondary-bg); color: var(--text-primary);
+  font-size: 12.5px; font-weight: 600; font-family: inherit; cursor: pointer;
+  touch-action: manipulation;
+}
+.mood-btn:active { opacity: .7; }
+.mood-batch-toggle {
+  align-self: flex-start; border: 1px dashed var(--border-color); background: transparent;
+  color: var(--text-secondary); border-radius: 10px; padding: 7px 10px;
+  font-size: 12px; font-family: inherit; cursor: pointer; touch-action: manipulation;
+}
+.mood-batch-toggle:active { background: var(--primary-bg); }
+.mood-batch-box { display: flex; flex-direction: column; gap: 6px; }
+.mood-batch-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.mood-batch-btn { flex: 1; min-width: 88px; padding: 7px 8px; font-size: 12px; }
+.mood-mgr-title { font-size: 12px; font-weight: 600; color: var(--text-secondary); margin: 2px 2px 6px; }
+.mood-mgr-note { font-size: 11px; line-height: 1.6; color: var(--text-secondary); }
+.mood-mgr-group {
+  background: var(--secondary-bg); border: 1px solid var(--border-color);
+  border-radius: 14px; padding: 8px 12px; margin-bottom: 10px;
+}
+.mood-mgr-head { font-size: 12.5px; font-weight: 600; color: var(--text-primary); padding-bottom: 4px; }
+.mood-mgr-empty { font-size: 12px; color: var(--text-secondary); text-align: center; padding: 12px 6px; }
+.mood-more { font-size: 11px; color: var(--text-secondary); text-align: center; padding: 8px 0 2px; }
+.mood-row {
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px 0; border-bottom: 1px solid var(--border-color);
+}
+.mood-row:last-child { border-bottom: none; }
+.mood-row-text { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-primary); word-break: break-word; }
+.mood-row-off .mood-row-text { opacity: .45; text-decoration: line-through; }
+.mood-row-tag {
+  flex: none; font-size: 9.5px; padding: 1px 5px; border-radius: 999px;
+  background: var(--primary-bg); color: var(--text-secondary);
+}
+.mood-row-ops { display: flex; gap: 4px; flex: none; align-items: center; }
+.mood-row-btn {
+  border: 1px solid var(--border-color); background: var(--primary-bg);
+  color: var(--text-primary); border-radius: 8px; padding: 4px 7px;
+  font-size: 11px; font-family: inherit; cursor: pointer; white-space: nowrap;
+  touch-action: manipulation;
+}
+.mood-row-btn:active { opacity: .7; }
+.mood-row-btn.mood-del { color: var(--badge); border-color: rgba(250, 81, 81, .3); }
+.mood-attr {
+  font-size: 10.5px; line-height: 1.7; color: var(--text-secondary);
+  text-align: center; opacity: .85; padding: 4px 8px 8px;
+}
+.mood-attr b { font-weight: 600; }

@@ -137,6 +137,8 @@
 
     // 学语：启动时补跑到期的主动理卡，并为已开启但尚未排期的梦角补排
     try { if (typeof inspireStartup === 'function') inspireStartup(); } catch (e) {}
+    // 情绪字卡：启动时补撤遗留的撤回排期，并起定时器检查 1~3 分钟后的撤回
+    try { if (typeof moodStartup === 'function') moodStartup(); } catch (e) {}
 
     // 历史版本把图片直接存在 localStorage 里，这里统一迁移到 IndexedDB。
     // 放到下一轮事件循环：先让界面渲染出来，再在后台慢慢搬。
@@ -382,6 +384,8 @@
       try { if (typeof darkroomTick === 'function') darkroomTick(); } catch (e) {}
       // 学语：补发后台期间到期的主动理卡
       try { if (typeof inspireCatchup === 'function') inspireCatchup(); } catch (e) {}
+      // 情绪字卡：回前台补处理后台期间到期的撤回
+      try { if (typeof moodCatchup === 'function') moodCatchup(); } catch (e) {}
       // 回前台按持久化截止时间重新对齐主动发送（到点就立刻补发，没到点不会重置倒计时）
       try { if (typeof startAutoSend === 'function') startAutoSend(); } catch (e) {}
       try { notifySyncNativeAlarms(); } catch (e) {}

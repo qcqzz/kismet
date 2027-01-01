@@ -556,6 +556,7 @@ function chatInfoAction(act) {
       messagesByContact[contact.id] = [];
       // 完整记录归档也要一起删，否则重开 App 会把清掉的记录合并回来
       if (typeof dropMessageArchive === 'function') dropMessageArchive(contact.id);
+      if (typeof moodDropRecalls === 'function') moodDropRecalls(contact.id);
       // 通知账本里属于该会话的已排期 / 待补录 / 归档记录同步清掉
       if (typeof notifyPurgeContactLedger === 'function') {
         try { notifyPurgeContactLedger(contact.id, { reason: 'clear' }); } catch (e) {}
@@ -649,6 +650,7 @@ function purgeContactData(contactId, contactObj) {
   if (typeof checkinPurgeContact === 'function') checkinPurgeContact(contactId);
   if (typeof emotionPurgeContact === 'function') emotionPurgeContact(contactId);
   if (typeof inspirePurgeContact === 'function') { try { inspirePurgeContact(contactId); } catch (e) {} }
+  if (typeof moodPurgeContact === 'function') { try { moodPurgeContact(contactId); } catch (e) {} }
   // 通知账本：清掉这位梦角/这个会话的排期 tag、待补录日志、去重与归档记录
   if (typeof notifyPurgeContactLedger === 'function') {
     try { notifyPurgeContactLedger(contactId, { reason: 'delete' }); } catch (e) {}

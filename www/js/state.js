@@ -73,6 +73,8 @@ var checkinPhrases = ['现在在干嘛呀？老实交代～', '查岗啦，先�
 var inspireData = { roles: {} };
 // 到期的主动理卡排期 [{ roleId, fireTime }]，独立存储键，方便补发
 var pendingInspireAsks = [];
+// 情绪字卡（默认关闭，每位梦角独立开关）：内置/自定义卡池、连续触发计数、撤回排期、聊天计数与心意历史
+var moodData = { roles: {}, base: { custom: { mood: [], heart: [], intent: [] }, off: { mood: {}, heart: {}, intent: {} }, customOff: { mood: {}, heart: {}, intent: {} } }, recalls: [], chatCount: 0, specialLast: 0, heartHistory: [] };
 var _settingsReturnView = null; // 从梦角资料页跳进设置时的返回目标（'contactinfo'），走完返回要回原处
 
 var DOMElements = {};
