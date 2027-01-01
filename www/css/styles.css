@@ -1447,6 +1447,33 @@ body.show-nav .empty-state { padding-bottom: 70px; }
 }
 .rl-batch-check.checked { background: var(--accent-color); border-color: var(--accent-color); }
 
+/* 字卡库 · 按分组导出弹窗 */
+.rl-ex-box { max-width: 360px; }
+.rl-ex-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.rl-ex-tool {
+  border: 1px solid var(--border-color); background: var(--secondary-bg);
+  color: var(--text-secondary); border-radius: 8px; padding: 4px 9px;
+  font-size: 11px; cursor: pointer; font-family: inherit;
+}
+.rl-ex-sum { margin-left: auto; font-size: 11px; color: var(--text-secondary); }
+.rl-ex-list {
+  max-height: 46vh; overflow-y: auto; border: 1px solid var(--line);
+  border-radius: 10px; margin-bottom: 14px;
+}
+.rl-ex-item {
+  display: flex; align-items: center; gap: 10px; padding: 11px 12px;
+  border-bottom: 1px solid var(--line); font-size: 14px; color: var(--ink); cursor: pointer;
+}
+.rl-ex-item:last-child { border-bottom: none; }
+.rl-ex-item input[type="checkbox"] {
+  width: 17px; height: 17px; margin: 0; padding: 0; border: none;
+  background: transparent; border-radius: 0; box-shadow: none;
+  flex-shrink: 0; accent-color: var(--accent-color);
+  appearance: auto; -webkit-appearance: checkbox;
+}
+.rl-ex-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-ex-count { font-size: 11px; color: var(--text-secondary); flex-shrink: 0; }
+
 /* 音效设置卡片 */
 .sfx-list { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
 .sfx-card { background: var(--secondary-bg); border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden; }

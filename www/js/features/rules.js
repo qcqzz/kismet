@@ -1015,6 +1015,21 @@ function _rlImportFile(ctx, rerender) {
 }
 
 // ---- 导出 ----
+function _rlExportStamp() {
+  var d = new Date();
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  return '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+}
+
+function _rlExportFilename(ctx, groupLabel) {
+  var stamp = _rlExportStamp();
+  if (ctx.kind === 'pool') {
+    return '专属字卡库-' + _rlPoolName() + '-' + (groupLabel ? groupLabel + '-' : '') + stamp + '.json';
+  }
+  return '字卡库-' + (groupLabel ? groupLabel + '-' : '') + stamp + '.json';
+}
+
+// 全量导出：当前字卡库的全部字卡与分组（保持原有导出格式）
 function _rlExport(ctx) {
   var data = {
     app: 'zikka-chuanxun',
@@ -1026,15 +1041,176 @@ function _rlExport(ctx) {
       return { id: g.id, name: g.name, color: g.color, items: (g.items || []).slice() };
     })
   };
-  var d = new Date();
-  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
-  var stamp = '' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
-  var fname = ctx.kind === 'pool'
-    ? ('专属字卡库-' + _rlPoolName() + '-' + stamp + '.json')
-    : ('字卡库-' + stamp + '.json');
+  var fname = _rlExportFilename(ctx, '');
   var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   // 统一走真实落盘入口：Android 用原生 ExportPlugin 写「下载/Kismet」，失败会明确提示
   _saveExportBlob(blob, fname);
+}
+
+// 取某个分组里仍存在于字卡库的条目，按字卡库原顺序去重；已删除的旧引用不带出
+function _rlExportGroupCards(ctx, group) {
+  var refs = (group && Array.isArray(group.items)) ? group.items : [];
+  var out = [];
+  (ctx.pool || []).forEach(function (t) {
+    if (refs.indexOf(t) === -1) return;
+    if (out.indexOf(t) !== -1) return;
+    out.push(t);
+  });
+  return out;
+}
+
+// 把多个分组安全地拼进文件名；分组太多或名字太长时收口，避免超出系统文件名限制
+function _rlExportGroupLabel(groups) {
+  var names = (groups || []).map(function (g) {
+    var s = String((g && g.name) || '').replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim();
+    return s || '分组';
+  });
+  if (!names.length) return '';
+  var label = names.join('+');
+  if (label.length > 36) {
+    label = names[0].slice(0, 16) + '+等' + names.length + '组';
+  }
+  return label;
+}
+
+// 按分组导出：只带选中分组里的字卡与分组信息，导入仍按原有字卡库格式识别
+function _rlBuildGroupExport(ctx, groups) {
+  var picked = [];
+  var replies = [];
+  (groups || []).forEach(function (g) {
+    if (!g || typeof g !== 'object') return;
+    var items = _rlExportGroupCards(ctx, g);
+    items.forEach(function (t) {
+      if (replies.indexOf(t) === -1) replies.push(t);
+    });
+    picked.push({
+      id: g.id,
+      name: g.name,
+      color: g.color,
+      items: items
+    });
+  });
+  var data = {
+    app: 'zikka-chuanxun',
+    version: VERSION,
+    type: 'reply-library',
+    exportedAt: new Date().toISOString(),
+    replies: replies,
+    groups: picked,
+    _groupExport: true,
+    _groupExportType: 'replies'
+  };
+  var fname = _rlExportFilename(ctx, picked.length ? _rlExportGroupLabel(picked) : '');
+  return { data: data, fname: fname, count: replies.length, groupCount: picked.length };
+}
+
+function _rlExportGroups(ctx, groups) {
+  var built = _rlBuildGroupExport(ctx, groups);
+  if (!built.groupCount || !built.count) {
+    toast('所选分组里没有可导出的字卡');
+    return null;
+  }
+  var blob = new Blob([JSON.stringify(built.data, null, 2)], { type: 'application/json' });
+  _saveExportBlob(blob, built.fname, function (ok) {
+    if (ok) toast('已导出 ' + built.groupCount + ' 个分组，共 ' + built.count + ' 条字卡');
+  });
+  return built;
+}
+
+// 选择分组弹窗：勾选要导出的分组，只导出这些分组里的字卡
+function _rlShowGroupExportPicker(ctx) {
+  var groups = (ctx.groups || []).filter(function (g) { return g && typeof g === 'object'; });
+  if (!groups.length) {
+    toast('还没有分组，先创建分组后再按分组导出');
+    return null;
+  }
+  document.querySelectorAll('.rl-ex-mask').forEach(function (el) { el.remove(); });
+  var mask = document.createElement('div');
+  mask.className = 'modal-mask rl-ex-mask';
+  mask.innerHTML =
+    '<div class="modal-box rl-ex-box">' +
+      '<div class="m-title">按分组导出</div>' +
+      '<div class="m-desc">勾选要导出的分组，仅导出这些分组里的字卡。</div>' +
+      '<div class="rl-ex-tools">' +
+        '<button type="button" class="rl-ex-tool" id="rl-ex-all">全选</button>' +
+        '<button type="button" class="rl-ex-tool" id="rl-ex-none">全不选</button>' +
+        '<span class="rl-ex-sum" id="rl-ex-sum"></span>' +
+      '</div>' +
+      '<div class="rl-ex-list">' +
+        groups.map(function (g, i) {
+          var n = _rlExportGroupCards(ctx, g).length;
+          return '<label class="rl-ex-item">' +
+            '<input type="checkbox" data-ex-group="' + i + '" checked>' +
+            '<span class="rl-dot" style="background:' + escapeHtml(g.color || '#9ca3af') + ';"></span>' +
+            '<span class="rl-ex-name">' + escapeHtml(g.name || '未命名分组') + '</span>' +
+            '<span class="rl-ex-count">' + n + ' 条</span>' +
+          '</label>';
+        }).join('') +
+      '</div>' +
+      '<div class="m-actions">' +
+        '<button type="button" class="m-btn-cancel">取消</button>' +
+        '<button type="button" class="m-btn-ok" id="rl-ex-confirm">导出</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(mask);
+
+  var boxes = Array.prototype.slice.call(mask.querySelectorAll('input[data-ex-group]'));
+  var sumEl = mask.querySelector('#rl-ex-sum');
+  var pickedGroups = function () {
+    var out = [];
+    boxes.forEach(function (cb) {
+      if (!cb.checked) return;
+      var g = groups[Number(cb.getAttribute('data-ex-group'))];
+      if (g) out.push(g);
+    });
+    return out;
+  };
+  var updateSum = function () {
+    var picked = pickedGroups();
+    var cards = _rlBuildGroupExport(ctx, picked).count;
+    sumEl.textContent = '已选 ' + picked.length + ' / ' + groups.length + ' 个分组 · ' + cards + ' 条字卡';
+  };
+  updateSum();
+  boxes.forEach(function (cb) { cb.addEventListener('change', updateSum); });
+
+  var setAll = function (checked) {
+    boxes.forEach(function (cb) { cb.checked = checked; });
+    updateSum();
+  };
+  mask.querySelector('#rl-ex-all').addEventListener('click', function () { setAll(true); });
+  mask.querySelector('#rl-ex-none').addEventListener('click', function () { setAll(false); });
+
+  var close = function () {
+    if (mask.parentNode) mask.parentNode.removeChild(mask);
+  };
+  mask.querySelector('.m-btn-cancel').addEventListener('click', close);
+  mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+  mask.querySelector('#rl-ex-confirm').addEventListener('click', function () {
+    var picked = pickedGroups();
+    if (!picked.length) { toast('请至少选择一个分组'); return; }
+    var built = _rlBuildGroupExport(ctx, picked);
+    if (!built.count) { toast('所选分组里没有可导出的字卡'); return; }
+    close();
+    _rlExportGroups(ctx, picked);
+  });
+  return mask;
+}
+
+// 导出按钮入口：没有分组时保持原来的直接全量导出；有分组时让用户选择全量或按分组导出
+function _rlOpenExportChoice(ctx) {
+  var groups = (ctx.groups || []).filter(function (g) { return g && typeof g === 'object'; });
+  if (!groups.length) {
+    _rlExport(ctx);
+    return;
+  }
+  showSheet('导出字卡', [
+    { label: '<i class="fas fa-download"></i> 全量导出（' + ctx.pool.length + ' 条字卡 · ' + groups.length + ' 个分组）', act: 'all' },
+    { label: '<i class="fas fa-folder-open"></i> 按分组导出…', act: 'group' },
+    { label: '取消', act: 'cancel', cancel: true }
+  ], function (act) {
+    if (act === 'all') _rlExport(ctx);
+    else if (act === 'group') _rlShowGroupExportPicker(ctx);
+  });
 }
 
 // ---- 工具条 + 列表事件绑定（基础库 / 专属库共用） ----
@@ -1067,7 +1243,7 @@ function _rlBindListEvents(body, rerender, ctx) {
   if (dedupBtn) dedupBtn.addEventListener('click', function () { _rlDedupe(ctx, rerender); });
 
   var exportBtn = body.querySelector('#tb-export-btn');
-  if (exportBtn) exportBtn.addEventListener('click', function () { _rlExport(ctx); });
+  if (exportBtn) exportBtn.addEventListener('click', function () { _rlOpenExportChoice(ctx); });
 
   var importBtn = body.querySelector('#tb-import-btn');
   if (importBtn) importBtn.addEventListener('click', function () { _rlImportFile(ctx, rerender); });
