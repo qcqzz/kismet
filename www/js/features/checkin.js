@@ -24,6 +24,10 @@ var _chkConfirmDelId = null;
 var _chkConfirmClear = false;
 var _chkRecordsScroll = 0;
 var _chkSuspendUI = false;   // 自检沙盒：只走逻辑不真正弹窗
+// 弹窗弹出后，第一次新的按下（pointerdown / touchstart）才算有效操作。
+// 查岗是定时/后台触发的，弹出时用户可能正按着屏幕：手指抬起后浏览器会把同一次点击
+// 补发到刚出现的弹窗遮罩（或按钮）上，导致弹窗瞬间被关掉。用「按下先于弹出」拦掉这种穿透点击。
+var _chkPressArmed = false;
 
 // ---------- 基础工具 ----------
 function checkinModalEl() { return document.getElementById('checkin-modal'); }
@@ -534,6 +538,7 @@ function openCheckinModal() {
   _chkConfirmDelId = null;
   _chkConfirmClear = false;
   _chkRecordsScroll = 0;
+  _chkPressArmed = false;
   showModal(checkinModalEl());
   _chkStartScan();
 }
@@ -550,6 +555,7 @@ function _chkShowAsk(item) {
   _chkConfirmDelId = null;
   _chkConfirmClear = false;
   _chkRecordsScroll = 0;
+  _chkPressArmed = false;
   renderCheckinModal();
   showModal(checkinModalEl());
   try {
@@ -708,6 +714,17 @@ function checkinCloseModal() {
 }
 window.checkinCloseModal = checkinCloseModal;
 
+function _chkClickAllowed(e) {
+  // 键盘触发的 click（无按下过程）detail 为 0，始终放行
+  if (e && e.detail === 0) return true;
+  return !!_chkPressArmed;
+}
+function _chkArmPress() {
+  if (!_chkCtx) return;
+  var modal = checkinModalEl();
+  if (modal && modal.classList.contains('open')) _chkPressArmed = true;
+}
+
 function _chkOnClick(e) {
   var t = e.target;
   if (!t || !t.closest) return;
@@ -715,6 +732,7 @@ function _chkOnClick(e) {
   if (!body || !body.contains(t)) return;
   var ctx = _chkCtx;
   if (!ctx) return;
+  if (!_chkClickAllowed(e)) return;
 
   var actEl = t.closest('[data-ci-act]');
   if (actEl) {
@@ -789,9 +807,13 @@ function initCheckin() {
   var modal = checkinModalEl();
   if (modal) {
     modal.addEventListener('click', function (e) {
-      if (e.target === modal) checkinCloseModal();
+      if (e.target === modal && _chkClickAllowed(e)) checkinCloseModal();
     });
   }
+  // 抬起手指/鼠标后的补发 click 不能算数：以弹窗显示之后的新一次按下为准
+  document.addEventListener('pointerdown', _chkArmPress, true);
+  document.addEventListener('touchstart', _chkArmPress, { capture: true, passive: true });
+  if (!window.PointerEvent) document.addEventListener('mousedown', _chkArmPress, true);
   var body = checkinBodyEl();
   if (body) {
     body.addEventListener('click', _chkOnClick);

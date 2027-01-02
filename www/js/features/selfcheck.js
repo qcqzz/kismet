@@ -1059,6 +1059,7 @@ function _scSandbox(fn, opts) {
   if (typeof _chkConfirmDelId !== 'undefined') _chkConfirmDelId = null;
   if (typeof _chkConfirmClear !== 'undefined') _chkConfirmClear = false;
   if (typeof _chkRecordsScroll !== 'undefined') _chkRecordsScroll = 0;
+  if (typeof _chkPressArmed !== 'undefined') _chkPressArmed = false;
   if (typeof _chkScanTimer !== 'undefined') { clearTimeout(_chkScanTimer); _chkScanTimer = null; }
   DOMElements.chatStream = document.createElement('div');
   DOMElements.messageInput = document.createElement('textarea');
@@ -3597,10 +3598,24 @@ function _scCheckCheckin() {
           }
           checkinCloseModal();
 
+          // 8) 定时弹出的查岗窗不能被「弹出前就按下的那次点击」穿透关掉
+          _chkShowAsk({ cid: cB.id, at: Date.now() });
+          var ciModal = checkinModalEl();
+          if (!ciModal || !ciModal.classList.contains('open')) throw new Error('查岗弹窗没有打开');
+          ciModal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          if (!ciModal.classList.contains('open') || !_chkCtx) {
+            throw new Error('弹出瞬间的穿透点击把查岗弹窗关掉了');
+          }
+          document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+          ciModal.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          if (ciModal.classList.contains('open') || _chkCtx) {
+            throw new Error('新的一次按压仍无法点遮罩关闭查岗弹窗');
+          }
+
           resolve({
             status: 'pass',
             detail: '首次约 ' + Math.round((firstDelta / 60000) * 10) / 10 +
-              ' 分钟后检查；查岗、回应、记录、查岗语与后台补投均正常'
+              ' 分钟后检查；查岗、回应、记录、查岗语、后台补投与防穿透点击均正常'
           });
         } catch (e) {
           resolve(_scFlowFail(e));
