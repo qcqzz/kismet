@@ -264,6 +264,8 @@ function _scBuildChecks() {
     { group: '功能流程', name: '学语', run: _scCheckInspire },
     { group: '功能流程', name: '情绪字卡', run: _scCheckMood },
     { group: '功能流程', name: '字卡导出', run: _scCheckCardExport },
+    { group: '功能流程', name: '内置字卡库', run: _scCheckBuiltinLibrary },
+    { group: '功能流程', name: 'Word 文档导入', run: _scCheckDocxImport },
     { group: '功能流程', name: '主动发送', run: _scCheckAutoSend },
     { group: '功能流程', name: '反向问卷', run: _scCheckReverseQuestionnaire },
     { group: '功能流程', name: '查岗', run: _scCheckCheckin },
@@ -295,6 +297,9 @@ function _scCheckScripts() {
     ['字卡导出', '_rlExport', 'function'],
     ['字卡导出', '_rlExportGroups', 'function'],
     ['字卡导出', '_tlExport', 'function'],
+    ['内置字卡库', 'builtinLibraryLoaded', 'function'],
+    ['内置字卡库', 'effectiveBaseReplies', 'function'],
+    ['Word 导入', '_readDocxImportLines', 'function'],
     ['自动备份', 'AutoBackup', 'object'],
     ['陪伴入口', 'CompanionEntry', 'object'],
     ['陪伴导航', 'CompanionNav', 'object'],
@@ -2101,6 +2106,327 @@ function _scCheckCardExport() {
         throw new Error('保存失败时没有提示失败');
       }
       return { status: 'pass', detail: '字卡库/状态字卡/按分组导出走原生落盘，保存失败不再假报成功' };
+    });
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckBuiltinLibrary() {
+  var need = ['builtinLibraryRaw', 'builtinLibraryLoaded', 'builtinLibraryReplies', 'builtinLibraryGroups',
+    'builtinLibraryEnabled', 'builtinLibraryHas', 'builtinLibraryState', 'builtinLibrarySummary',
+    'effectiveBaseReplies', 'poolFor', '_blCopyToBase', '_rlToggleDisable', '_rlCtx',
+    '_blBaseSectionHtml', '_rlToolbarHtml', '_rlListInnerHtml', '_rlCardHtml', 'buildBackupData'];
+  var missing = need.filter(function (n) { return typeof window[n] !== 'function'; });
+  if (missing.length) return { status: 'fail', detail: '内置字卡库函数未加载：' + missing.join('、') };
+  return _scSandbox(function (api) {
+    return Promise.resolve().then(function () {
+      var raw = builtinLibraryRaw();
+      if (!raw) throw new Error('内置字卡库数据未加载');
+      if (raw.name !== '内置字卡库' || String(raw.name).indexOf('秦彻') !== -1) {
+        throw new Error('内置字卡库名称不正确');
+      }
+      var all = builtinLibraryReplies();
+      var groups = builtinLibraryGroups();
+      if (all.length < 3000) throw new Error('内置字卡数量不对（' + all.length + '）');
+      if (groups.length !== 9) throw new Error('内置分组数量不对（' + groups.length + '）');
+      var seen = Object.create(null), dup = 0, badGroupRef = 0;
+      all.forEach(function (t) { if (seen[t]) dup++; seen[t] = 1; });
+      if (dup) throw new Error('内置字卡有重复条目');
+      groups.forEach(function (g) {
+        if (!g.name || !Array.isArray(g.items) || !g.items.length) throw new Error('内置分组数据不完整');
+        g.items.forEach(function (t) { if (!seen[t]) badGroupRef++; });
+      });
+      if (badGroupRef) throw new Error('内置分组引用了不存在的字卡');
+
+      api.stash(window, 'builtinReplyEnabled', false);
+      api.stash(window, 'replyPool', ['我的基础卡']);
+      api.stash(window, 'replyGroups', []);
+      api.stash(window, 'disabledReplies', []);
+      api.stash(window, 'contactReplyPools', { '__sc_bl_c': ['专属卡'] });
+      api.stash(window, 'disabledPoolReplies', { '__sc_bl_c': [] });
+      api.stash(window, '_settingsSub', 'card-builtin');
+      api.stash(window, '_rlLastKind', null);
+      api.stash(window, '_rlSearch', '');
+      api.stash(window, '_rlGroupFilter', null);
+      api.stash(window, '_rlBatchMode', false);
+      api.stash(window, '_rlBatchSelected', []);
+      api.stash(window, '_rlListLimit', 120);
+
+      // 默认关闭：不影响原有抽卡池
+      if (builtinLibraryEnabled()) throw new Error('内置字卡库默认应关闭');
+      var effOff = effectiveBaseReplies();
+      if (effOff.length !== 1 || effOff[0] !== '我的基础卡') throw new Error('默认关闭时不应混入内置字卡');
+      if (poolFor('__sc_bl_c').indexOf(all[0]) !== -1) throw new Error('默认关闭时抽卡池不应包含内置字卡');
+
+      // 开启：全员可用（基础池 + 专属池），用户同名副本优先只留一份
+      window.builtinReplyEnabled = true;
+      var eff = effectiveBaseReplies();
+      if (eff.length !== all.length + 1 || eff[0] !== '我的基础卡') throw new Error('开启后基础池合并数量不对');
+      var p = poolFor('__sc_bl_c');
+      if (p.length !== all.length + 2 || p.indexOf('专属卡') === -1 || p.indexOf(all[0]) === -1) {
+        throw new Error('开启后抽卡池合并数量不对');
+      }
+      var sOn = builtinLibrarySummary();
+      if (!sOn.enabled || sOn.total !== all.length || sOn.groups !== 9 || sOn.blocked !== 0 || sOn.available !== all.length) {
+        throw new Error('启用汇总数据不对');
+      }
+      replyPool.push(all[0]);
+      var eff2 = effectiveBaseReplies();
+      var cnt0 = eff2.filter(function (t) { return t === all[0]; }).length;
+      if (cnt0 !== 1 || eff2.length !== all.length + 1) throw new Error('用户副本与内置字卡没有正确去重');
+      replyPool.pop();
+
+      // 屏蔽沿用 disabledReplies
+      disabledReplies.push(all[1]);
+      if (poolFor('__sc_bl_c').indexOf(all[1]) !== -1) throw new Error('屏蔽后的内置字卡仍会被抽取');
+      var sBlk = builtinLibrarySummary();
+      if (sBlk.blocked !== 1 || sBlk.available !== all.length - 1) throw new Error('屏蔽计数不对');
+
+      // 只读上下文：无编辑/删除/导入导出，但可屏蔽、可复制、可翻页
+      var ctx = _rlCtx();
+      if (!ctx || ctx.kind !== 'builtin' || !ctx.readonly || ctx.pool !== all ||
+          ctx.groups !== groups || ctx.disabled !== disabledReplies) {
+        throw new Error('内置字卡库上下文不正确');
+      }
+      var tb = _rlToolbarHtml(ctx);
+      if (tb.indexOf('导入') !== -1 || tb.indexOf('导出') !== -1 || tb.indexOf('分组管理') !== -1 ||
+          tb.indexOf('一键去重') !== -1) {
+        throw new Error('内置字卡不应提供导入导出或分组管理');
+      }
+      var listHtml = _rlListInnerHtml(ctx);
+      if (listHtml.indexOf('id="rl-load-more"') === -1) throw new Error('内置字卡列表没有分页加载');
+      if (listHtml.indexOf('data-action="edit"') !== -1 || listHtml.indexOf('data-action="delete"') !== -1 ||
+          listHtml.indexOf('data-action="tag"') !== -1) {
+        throw new Error('内置字卡不应提供编辑、删除或分组按钮');
+      }
+      if (listHtml.indexOf('data-action="copy"') === -1 || listHtml.indexOf('data-action="disable"') === -1) {
+        throw new Error('内置字卡缺少屏蔽或复制按钮');
+      }
+      var sec = _blBaseSectionHtml();
+      if (sec.indexOf('内置字卡库') === -1 || sec.indexOf('bl-enabled-toggle') === -1 ||
+          sec.indexOf('bl-manage-btn') === -1 || sec.indexOf('秦彻') !== -1) {
+        throw new Error('基础字卡库页缺少内置字卡库入口');
+      }
+      var st = builtinLibraryState();
+      if (st.enabled !== true || Object.keys(st).length !== 1) throw new Error('内置字卡状态只应保存开关');
+
+      // 单张屏蔽 / 启用
+      var ctx2 = _rlCtx();
+      _rlToggleDisable(all[2], ctx2, _scNoop);
+      if (ctx2.disabled.indexOf(all[2]) === -1) throw new Error('内置字卡单张屏蔽失败');
+      if (poolFor('__sc_bl_c').indexOf(all[2]) !== -1) throw new Error('单张屏蔽后仍会被抽取');
+      _rlToggleDisable(all[2], ctx2, _scNoop);
+      if (ctx2.disabled.indexOf(all[2]) !== -1) throw new Error('内置字卡取消屏蔽失败');
+
+      // 复制到我的字卡库：进入 replyPool，不改动内置原包
+      var ownBefore = replyPool.length;
+      var cp = _blCopyToBase([all[3], all[3], all[4]]);
+      if (cp.added !== 2 || cp.skipped !== 1) throw new Error('复制到我的字卡库数量不对');
+      if (replyPool.length !== ownBefore + 2 || replyPool.indexOf(all[3]) === -1 || replyPool.indexOf(all[4]) === -1) {
+        throw new Error('复制后的字卡没有进入我的基础字卡库');
+      }
+      if (builtinLibraryReplies().length !== all.length || all.indexOf(all[3]) === -1) throw new Error('复制改动了内置原包');
+      var cp2 = _blCopyToBase([all[3]]);
+      if (cp2.added !== 0 || cp2.skipped !== 1) throw new Error('重复复制没有跳过已有字卡');
+
+      // 完整备份：用户字卡与复制副本照常导出，内置原包不进入 customReplies，storage 只存开关
+      api.stash(window, 'flushSave', function () { return Promise.resolve(); });
+      api.stash(window, 'hydrateAllImages', function () { return Promise.resolve(); });
+      api.stash(window, '_exportCompanionStore', function () { return Promise.resolve(null); });
+      api.stash(window, '_exportBlobStore', function () { return Promise.resolve(null); });
+      api.stash(window, '_exportStudyStore', function () { return Promise.resolve(null); });
+      var rawKey = APP_PREFIX + 'builtinReplyLibrary';
+      var oldRaw = null, hadCache = false, oldCache = null;
+      try { oldRaw = localStorage.getItem(rawKey); } catch (e) {}
+      try {
+        hadCache = Object.prototype.hasOwnProperty.call(Storage._cache, 'builtinReplyLibrary');
+        oldCache = Storage._cache.builtinReplyLibrary;
+      } catch (e) {}
+      function restoreKey() {
+        try {
+          if (oldRaw == null) localStorage.removeItem(rawKey); else localStorage.setItem(rawKey, oldRaw);
+        } catch (e) {}
+        try {
+          if (hadCache) Storage._cache.builtinReplyLibrary = oldCache;
+          else delete Storage._cache.builtinReplyLibrary;
+        } catch (e) {}
+      }
+      return Promise.resolve(Storage.set('builtinReplyLibrary', builtinLibraryState())).then(function () {
+        return buildBackupData();
+      }).then(function (data) {
+        restoreKey();
+        if (!Array.isArray(data.customReplies)) throw new Error('备份缺少自定义字卡');
+        if (data.customReplies.indexOf('我的基础卡') === -1 || data.customReplies.indexOf(all[3]) === -1) {
+          throw new Error('备份漏掉了我的字卡或复制出来的字卡');
+        }
+        if (data.customReplies.indexOf(all[5]) !== -1) throw new Error('备份带出了未启用的内置原包字卡');
+        if (data.customReplies.length !== replyPool.length) throw new Error('备份自定义字卡数量不对');
+        var sb = data.storage && data.storage.builtinReplyLibrary;
+        if (!sb || sb.enabled !== true || Object.keys(sb).length !== 1) {
+          throw new Error('备份没有只保存内置字卡库开关');
+        }
+        if (!Array.isArray(data.disabledReplies) || data.disabledReplies.indexOf(all[1]) === -1) {
+          throw new Error('备份漏掉了内置字卡屏蔽状态');
+        }
+        return {
+          status: 'pass',
+          detail: '内置字卡 ' + all.length + ' 条 / ' + groups.length + ' 组，默认关闭、开关生效、可屏蔽/复制，导出与备份不含内置原包'
+        };
+      }, function (e) {
+        restoreKey();
+        throw e;
+      });
+    });
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckDocxImport() {
+  if (typeof _readDocxImportLines !== 'function' || typeof _docxXmlToLines !== 'function' ||
+      typeof _isDocxImportFile !== 'function' || typeof _rlImportFile !== 'function' ||
+      typeof _tlImportFile !== 'function' || typeof JSZip === 'undefined') {
+    return { status: 'fail', detail: 'Word 文档导入组件未加载' };
+  }
+  return _scSandbox(function (api) {
+    var toasts = [];
+    api.stash(window, 'toast', function (t) { toasts.push(String(t)); });
+    api.stash(window, 'refreshActiveStatus', _scNoop);
+    api.stash(window, 'replyPool', ['已有字卡']);
+    api.stash(window, 'replyGroups', []);
+    api.stash(window, 'disabledReplies', []);
+    api.stash(window, 'statusLibrary', []);
+    api.stash(window, '_settingsSub', null);
+
+    var xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+      '<w:p><w:r><w:t>第一张</w:t></w:r><w:r><w:t xml:space="preserve"> 字卡</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>第二张</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>你好</w:t><w:tab/><w:t>世界</w:t><w:br/><w:t>换行</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>A &amp; B &lt;3</w:t></w:r></w:p>' +
+      '<w:p><w:del><w:r><w:delText>删除的</w:delText></w:r></w:del><w:r><w:t>保留</w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>   </w:t></w:r></w:p>' +
+      '<w:p><w:r><w:t>实体&#x4E2D;&#25991;</w:t></w:r></w:p>' +
+      '</w:body></w:document>';
+    var expected = ['第一张 字卡', '第二张', '你好\t世界', '换行', 'A & B <3', '保留', '实体中文'];
+    var got = _docxXmlToLines(xml);
+    if (JSON.stringify(got) !== JSON.stringify(expected)) {
+      throw new Error('Word 段落解析结果不对：' + JSON.stringify(got));
+    }
+    // 没有 DOMParser 时走正则回退，结果应一致
+    api.stash(window, 'DOMParser', undefined);
+    var got2 = _docxXmlToLines(xml);
+    if (JSON.stringify(got2) !== JSON.stringify(expected)) {
+      throw new Error('Word 正则回退解析结果不对：' + JSON.stringify(got2));
+    }
+    if (!_isDocxImportFile({ name: '字卡.DOCX' }) || _isDocxImportFile({ name: '字卡.doc' })) {
+      throw new Error('docx 文件识别不正确');
+    }
+
+    function captureInput(run) {
+      var orig = document.createElement;
+      var captured = null;
+      document.createElement = function (tag) {
+        var el = orig.apply(document, arguments);
+        if (String(tag || '').toLowerCase() === 'input') {
+          captured = el;
+          el.click = _scNoop;
+        }
+        return el;
+      };
+      try { run(); } catch (e) { document.createElement = orig; throw e; }
+      document.createElement = orig;
+      return captured;
+    }
+    function feed(input, file) {
+      try {
+        Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      } catch (e) {
+        input.files = [file];
+      }
+      input.onchange();
+    }
+    function waitFor(cond, ms) {
+      var start = Date.now();
+      return new Promise(function (resolve, reject) {
+        (function tick() {
+          if (cond()) { resolve(true); return; }
+          if (Date.now() - start > ms) { reject(new Error('等待导入结果超时')); return; }
+          setTimeout(tick, 30);
+        })();
+      });
+    }
+
+    var zip = new JSZip();
+    zip.file('word/document.xml', xml);
+    return zip.generateAsync({ type: 'blob' }).then(function (blob) {
+      var file = new File([blob], '自检字卡.docx', {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      });
+      return _readDocxImportLines(file).then(function (lines) {
+        if (JSON.stringify(lines) !== JSON.stringify(expected)) throw new Error('docx 读取结果不对');
+        // 1) 基础字卡库导入入口：接受 .docx，自动去重
+        var renders = 0;
+        var ctx = { kind: 'base', contactId: null, pool: replyPool, groups: replyGroups, disabled: disabledReplies };
+        var rlInput = captureInput(function () { _rlImportFile(ctx, function () { renders++; }); });
+        if (!rlInput || rlInput.accept.indexOf('.docx') === -1) throw new Error('字卡库导入入口没有接受 .docx');
+        toasts.length = 0;
+        feed(rlInput, file);
+        return waitFor(function () { return renders > 0; }, 2500).then(function () {
+          if (replyPool.length !== 8 || replyPool[0] !== '已有字卡' || replyPool[1] !== '第一张 字卡' ||
+              replyPool.indexOf('保留') === -1) {
+            throw new Error('字卡库 docx 导入结果不对');
+          }
+          if (!toasts.some(function (t) { return t.indexOf('已导入 7 条字卡') === 0; })) {
+            throw new Error('字卡库导入后提示不对');
+          }
+          // 重复导入自动跳过
+          var dupInput = captureInput(function () { _rlImportFile(ctx, function () { renders++; }); });
+          toasts.length = 0;
+          var before = renders;
+          feed(dupInput, file);
+          return waitFor(function () { return renders > before; }, 2500).then(function () {
+            if (replyPool.length !== 8) throw new Error('重复导入产生了重复字卡');
+            if (!toasts.some(function (t) { return t.indexOf('没有新字卡，已跳过 7 条重复') === 0; })) {
+              throw new Error('重复导入提示不对');
+            }
+            // 旧版 .doc 明确拒绝
+            var docInput = captureInput(function () { _rlImportFile(ctx, function () {}); });
+            toasts.length = 0;
+            feed(docInput, new File(['x'], '旧版.doc', { type: 'application/msword' }));
+            if (!toasts.some(function (t) { return t.indexOf('仅支持 .docx') === 0; })) {
+              throw new Error('旧版 .doc 没有提示拒绝');
+            }
+            // 损坏的 docx 明确提示解析失败
+            var badInput = captureInput(function () { _rlImportFile(ctx, function () {}); });
+            toasts.length = 0;
+            feed(badInput, new File(['not a zip'], '坏文件.docx', {
+              type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            }));
+            return waitFor(function () {
+              return toasts.some(function (t) { return t.indexOf('文件解析失败') === 0; });
+            }, 2500).then(function () {
+              // 2) 状态字卡库导入入口同样接受 .docx
+              var tlRenders = 0;
+              var tlInput = captureInput(function () { _tlImportFile('status', '', '', function () { tlRenders++; }); });
+              if (!tlInput || tlInput.accept.indexOf('.docx') === -1) {
+                throw new Error('状态/拍一拍字卡导入入口没有接受 .docx');
+              }
+              toasts.length = 0;
+              feed(tlInput, file);
+              return waitFor(function () { return tlRenders > 0; }, 2500).then(function () {
+                if (statusLibrary.length !== 7 || statusLibrary[0] !== '第一张 字卡' || statusLibrary[6] !== '实体中文') {
+                  throw new Error('状态字卡 docx 导入结果不对');
+                }
+                if (!toasts.some(function (t) { return t.indexOf('已导入 7 条') === 0; })) {
+                  throw new Error('状态字卡导入后提示不对');
+                }
+                return {
+                  status: 'pass',
+                  detail: 'docx 按段落拆行导入字卡库/状态字卡，自动去重，旧版 .doc 与损坏文件有明确提示'
+                };
+              });
+            });
+          });
+        });
+      });
     });
   }).then(null, _scFlowFail);
 }

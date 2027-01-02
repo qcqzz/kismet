@@ -281,7 +281,10 @@ function inspireTagText(meta) {
 }
 
 // ---------- 候选卡（只取主字卡：基础 replyPool + 该梦角专属 contactReplyPools） ----------
-function _inspireBasePool() { return Array.isArray(replyPool) ? replyPool : []; }
+function _inspireBasePool() {
+  if (typeof effectiveBaseReplies === 'function') return effectiveBaseReplies();
+  return Array.isArray(replyPool) ? replyPool : [];
+}
 function _inspireOwnPool(roleId) {
   if (!contactReplyPools || typeof contactReplyPools !== 'object') return [];
   return Array.isArray(contactReplyPools[roleId]) ? contactReplyPools[roleId] : [];

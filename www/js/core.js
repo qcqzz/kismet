@@ -821,9 +821,10 @@ function pickPartnerQuote(chatId, senderId, opts) {
   return makePartnerQuote(cands[Math.floor(Math.random() * cands.length)]);
 }
 
-// 双层字卡池：基础库（全员）+ 该梦角专属库，过滤掉被屏蔽的条目
+// 双层字卡池：基础库（全员，含启用时的内置字卡库）+ 该梦角专属库，过滤掉被屏蔽的条目
 function poolFor(contactId) {
-  var pool = replyPool.concat(contactReplyPools[contactId] || []);
+  var base = (typeof effectiveBaseReplies === 'function') ? effectiveBaseReplies() : replyPool;
+  var pool = base.concat(contactReplyPools[contactId] || []);
   var blocked = (Array.isArray(disabledReplies) ? disabledReplies : [])
     .concat((disabledPoolReplies && Array.isArray(disabledPoolReplies[contactId])) ? disabledPoolReplies[contactId] : []);
   if (!blocked.length) return pool;

@@ -1419,6 +1419,7 @@ body.show-nav .empty-state { padding-bottom: 70px; }
 }
 .rl-batch-count { font-size: 12px; color: var(--text-secondary); }
 .rl-list { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 2px; }
+.rl-list .rl-load-more { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin: 4px 0 2px; padding: 9px 10px; }
 .rl-card {
   display: flex; align-items: center; gap: 10px;
   padding: 10px 12px; border: 1px solid var(--border-color);

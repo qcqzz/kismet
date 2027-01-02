@@ -9,8 +9,9 @@ var replyPool = [];       // 基础字卡库（全员可用，基础+自定义�
 var contactReplyPools = {}; // 专属字卡库分区 { contactId: [str...] }（单人可用，新建梦角时生成）
 var replyGroups = [];       // 基础字卡库分组 [{id,name,color,items:[str...]}]（条目靠字符串归属，最多属一个组）
 var poolGroups = {};        // 专属库分组 { contactId: [{id,name,color,items:[]}] }
-var disabledReplies = [];   // 基础库被屏蔽文本 [str...]（屏蔽后 poolFor 不再抽取）
+var disabledReplies = [];   // 基础库被屏蔽文本 [str...]（屏蔽后 poolFor 不再抽取；内置字卡也共用这份）
 var disabledPoolReplies = {}; // 专属库被屏蔽 { contactId: [str...] }
+var builtinReplyEnabled = false; // 内置字卡库整包开关（基础库全员可用，默认关闭；存 Storage 键 builtinReplyLibrary）
 
 // ---- 表情包（两级合并：基础全员通用 + 专属只给对应梦角）----
 // 表情包本身就是普通图片消息（image 字段），不需要新的消息类型

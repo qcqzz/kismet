@@ -175,7 +175,9 @@
             if (typeof poolFor === 'function') {
                 pool = poolFor(cid) || [];
             } else {
-                const base = (typeof replyPool !== 'undefined' && Array.isArray(replyPool)) ? replyPool : [];
+                const base = (typeof effectiveBaseReplies === 'function')
+                    ? (effectiveBaseReplies() || [])
+                    : ((typeof replyPool !== 'undefined' && Array.isArray(replyPool)) ? replyPool : []);
                 const own = (cid && typeof contactReplyPools !== 'undefined' &&
                     contactReplyPools && Array.isArray(contactReplyPools[cid]))
                     ? contactReplyPools[cid] : [];

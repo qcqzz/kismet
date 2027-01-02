@@ -9,7 +9,9 @@ var _rlGroupFilter = null;    // null=全部 / '__ungrouped'=未分组 / 分组 
 var _rlSearch = '';           // 搜索词（实时过滤，重渲染后回填）
 var _rlBatchMode = false;     // 批量管理模式
 var _rlBatchSelected = [];    // 批量选中条目文本数组
-var _rlLastKind = null;       // 上一次渲染的字卡库种类（base/pool），用于切换库时重置筛选
+var _rlLastKind = null;       // 上一次渲染的字卡库种类（base/pool/builtin），用于切换库时重置筛选
+var _rlListLimit = 120;       // 内置字卡库列表一次最多渲染多少行（避免 3250 行一次塞进 DOM）
+var RL_BUILTIN_LIST_PAGE = 120;
 var RL_GROUP_COLORS = ['#3b82f6', '#8b5cf6', '#22c55e', '#f59e0b', '#ec4899', '#6b7280'];
 
 // ---------- 行生成器（mochi .set-row：图标 + 标题/副标题 + 开关/值/箭头） ----------
@@ -167,6 +169,7 @@ function renderCardReply() {
   var tab = _cardTab;
 
   var mainHtml =
+    _blBaseSectionHtml() +
     sGroup('基础字卡库 · 全员可用（' + replyPool.length + ' 条）',
       '<div class="kar-list" id="reply-list">' +
         _rlToolbarHtml(ctx) +
@@ -283,6 +286,140 @@ function renderCardFav() {
   bindCardListEvents(body, renderCardFav);
 }
 
+/* ============ 内置字卡库（基础库 · 全员可用 · 只读） ============ */
+function _blSummaryText(info) {
+  if (!info || !info.total) return '未加载';
+  return info.enabled
+    ? '已启用 · 当前可用 ' + info.available + ' / ' + info.total + ' 条（已屏蔽 ' + info.blocked + ' 条）· 所有梦角抽卡都会使用'
+    : '未启用 · 共 ' + info.total + ' 条 · ' + info.groups + ' 个分组（默认关闭，开启后所有梦角抽卡都会使用）';
+}
+
+function _blStateNote(info) {
+  if (!info) return '';
+  return info.enabled
+    ? '已启用：未被屏蔽的内置字卡正参与所有梦角的抽卡（和我的基础字卡、各梦角专属字卡一起抽取）。'
+    : '未启用：下面的内置字卡当前不会参与抽卡，打开上方开关后生效。';
+}
+
+function _blToggleRowHtml(info) {
+  info = info || builtinLibrarySummary();
+  return '<div class="set-row" id="bl-toggle-row">' +
+    '<span class="row-ico"><i class="fas fa-box-archive"></i></span>' +
+    '<span class="row-txt"><span class="row-label">使用内置字卡库</span>' +
+    '<span class="row-sub" id="bl-summary-sub">' + escapeHtml(_blSummaryText(info)) + '</span></span>' +
+    '<label class="switch"><input type="checkbox" id="bl-enabled-toggle"' + (info.enabled ? ' checked' : '') + '><span class="knob"></span></label>' +
+  '</div>';
+}
+
+// 基础字卡库主页面顶部的内置字卡库分区（整包开关 + 管理入口）
+function _blBaseSectionHtml() {
+  if (!builtinLibraryLoaded()) return '';
+  var info = builtinLibrarySummary();
+  return sGroup('内置字卡库（' + info.total + ' 条 · ' + info.groups + ' 个分组 · 默认关闭）',
+      _blToggleRowHtml(info) +
+      '<div class="set-row">' +
+        '<span class="row-ico"><i class="fas fa-list-check"></i></span>' +
+        '<span class="row-txt"><span class="row-label">管理内置字卡</span>' +
+        '<span class="row-sub">只读 · 可单张或批量屏蔽；也可复制到我的基础字卡库后再自由编辑</span></span>' +
+        '<button class="row-btn" id="bl-manage-btn">查看 / 屏蔽</button>' +
+      '</div>') +
+    '<div class="set-note">内置字卡库随应用自带，全员可用，默认关闭。开启后未被屏蔽的内置字卡会和你的基础字卡、各梦角专属字卡一起参与抽卡。' +
+    '内置字卡不写入字卡导出与完整备份，只保存开关和屏蔽设置；复制到我的字卡库后会变成普通字卡。</div>';
+}
+
+function _blBindToggle(root, rerender) {
+  if (!root || !root.querySelector) return;
+  var t = root.querySelector('#bl-enabled-toggle');
+  if (t) {
+    t.addEventListener('change', function () {
+      builtinReplyEnabled = !!t.checked;
+      saveData();
+      rerender();
+      toast(builtinReplyEnabled ? '内置字卡库已启用' : '内置字卡库已关闭');
+    });
+  }
+  var m = root.querySelector('#bl-manage-btn');
+  if (m) m.addEventListener('click', function () { renderCardBuiltin(); });
+}
+
+function _blRefreshSummaryUi(root) {
+  if (!root || !root.querySelector) return;
+  var info = builtinLibrarySummary();
+  var sub = root.querySelector('#bl-summary-sub');
+  if (sub) sub.textContent = _blSummaryText(info);
+  var blk = root.querySelector('#bl-blocked-count');
+  if (blk) blk.textContent = String(info.blocked);
+  var note = root.querySelector('#bl-state-note');
+  if (note) note.textContent = _blStateNote(info);
+}
+
+// 单张屏蔽/启用后就地更新卡片样式，不整页重渲染，保留列表滚动位置和「显示更多」进度
+function _blUpdateCardState(cardEl, isDisabled) {
+  if (!cardEl) return;
+  var txt = cardEl.querySelector('.rl-text');
+  if (txt) {
+    if (isDisabled) txt.classList.add('disabled');
+    else txt.classList.remove('disabled');
+  }
+  var btn = cardEl.querySelector('.rl-act-btn[data-action="disable"]');
+  if (!btn) return;
+  if (isDisabled) btn.classList.add('active');
+  else btn.classList.remove('active');
+  btn.title = isDisabled ? '启用' : '屏蔽';
+  var ico = btn.querySelector('i');
+  if (ico) ico.className = 'fas fa-' + (isDisabled ? 'eye' : 'eye-slash');
+}
+
+// 复制内置字卡到用户自己的基础字卡库（replyPool），之后就是可编辑/可删除的普通字卡
+function _blCopyToBase(items) {
+  var list = (Array.isArray(items) ? items : [items]).filter(function (t) {
+    return typeof t === 'string' && t;
+  });
+  var r = { added: 0, skipped: 0 };
+  if (list.length) {
+    r = _rlAddMany({ kind: 'base', contactId: null, pool: replyPool, groups: replyGroups, disabled: disabledReplies }, list);
+  }
+  if (r.added) {
+    saveData();
+    toast('已复制 ' + r.added + ' 条到我的基础字卡库' + (r.skipped ? '（跳过 ' + r.skipped + ' 条已有）' : ''));
+  } else {
+    toast(r.skipped ? ('我的基础字卡库里已有这 ' + r.skipped + ' 条') : '没有可复制的字卡');
+  }
+  return r;
+}
+
+// 三级子页：内置字卡库（只读：可整包开关、单张/批量屏蔽、复制到我的基础字卡库）
+function renderCardBuiltin() {
+  _settingsSub = 'card-builtin';
+  var body = DOMElements.settingsBody;
+  if (!body) return;
+  setSettingsHeader('内置字卡库');
+  if (!builtinLibraryLoaded()) {
+    body.innerHTML = '<div class="sub-back" id="sub-back">‹ 返回基础字卡库</div>' +
+      sGroup('内置字卡库', '<div class="empty-hint">内置字卡数据未加载</div>');
+    var b0 = body.querySelector('#sub-back');
+    if (b0) b0.addEventListener('click', function () { settingsBack(); });
+    return;
+  }
+  var ctx = _rlCtx();
+  var info = builtinLibrarySummary();
+  body.innerHTML =
+    '<div class="sub-back" id="sub-back">‹ 返回基础字卡库</div>' +
+    sGroup('内置字卡库 · 只读（' + info.total + ' 条 · ' + info.groups + ' 个分组）', _blToggleRowHtml(info)) +
+    '<div class="set-note" id="bl-state-note">' + escapeHtml(_blStateNote(info)) + '</div>' +
+    sGroup('内置字卡一览（' + info.total + ' 条 · 已屏蔽 <span id="bl-blocked-count">' + info.blocked + '</span> 条）',
+      '<div class="kar-list" id="builtin-list">' +
+        _rlToolbarHtml(ctx) +
+        _rlListHtml(ctx) +
+      '</div>') +
+    '<div class="set-note">内置字卡只读，不能直接编辑或删除：点眼睛图标可屏蔽/恢复单张字卡；' +
+      '点复制图标（或批量复制）可把字卡复制到「我的基础字卡库」，之后就能像普通字卡一样编辑、分组或删除。屏蔽和复制都不会改动内置原包。</div>';
+  _blBindToggle(body, renderCardBuiltin);
+  var back = body.querySelector('#sub-back');
+  if (back) back.addEventListener('click', function () { settingsBack(); });
+  _rlBindListEvents(body, renderCardBuiltin, ctx);
+}
+
 // 字卡库入口的副标题：把四个分页的规模都报出来
 function _cardLibSummary(kind) {
   if (kind === 'pool') {
@@ -298,7 +435,11 @@ function _cardLibSummary(kind) {
     return singles.length + ' 位梦角 · 表情包 ' + stk + ' · 语音条 ' + voi +
       ' · 拍一拍 ' + pk + ' · 状态 ' + st;
   }
-  return replyPool.length + ' 条字卡 · 表情包 ' + stickerLibrary.length +
+  var blInfo = (typeof builtinLibrarySummary === 'function') ? builtinLibrarySummary() : null;
+  var blPart = (blInfo && blInfo.total)
+    ? (' · 内置字卡库' + (blInfo.enabled ? ('已启用 可用 ' + blInfo.available + ' 条') : '未启用'))
+    : '';
+  return replyPool.length + ' 条字卡' + blPart + ' · 表情包 ' + stickerLibrary.length +
     ' · 拍一拍 ' + partnerPokes.length + '/' + myPokes.length +
     ' · 状态 ' + statusLibrary.length;
 }
@@ -343,7 +484,15 @@ function favListHtml() {
 // 当前字卡库上下文：{ kind, contactId, pool, groups, disabled }
 function _rlCtx() {
   var ctx;
-  if (_settingsSub === 'card-pool') {
+  if (_settingsSub === 'card-builtin') {
+    if (!Array.isArray(disabledReplies)) disabledReplies = [];
+    ctx = {
+      kind: 'builtin', contactId: null, readonly: true,
+      pool: builtinLibraryReplies(),
+      groups: builtinLibraryGroups(),
+      disabled: disabledReplies
+    };
+  } else if (_settingsSub === 'card-pool') {
     var cid = _poolSelContact;
     if (!contactReplyPools[cid]) contactReplyPools[cid] = [];
     if (!poolGroups[cid]) poolGroups[cid] = [];
@@ -354,13 +503,14 @@ function _rlCtx() {
     if (!Array.isArray(disabledReplies)) disabledReplies = [];
     ctx = { kind: 'base', contactId: null, pool: replyPool, groups: replyGroups, disabled: disabledReplies };
   }
-  // 基础库与专属库共用一套筛选/批量状态：切到另一种库时重置，避免带着上个库的筛选结果
+  // 基础库 / 专属库 / 内置字卡库共用一套筛选/批量状态：切到另一种库时重置，避免带着上个库的筛选结果
   if (_rlLastKind !== ctx.kind) {
     _rlLastKind = ctx.kind;
     _rlSearch = '';
     _rlGroupFilter = null;
     _rlBatchMode = false;
     _rlBatchSelected = [];
+    _rlListLimit = RL_BUILTIN_LIST_PAGE;
   }
   // 分组筛选若指向了当前库里不存在的分组（例如切换梦角后），自动回落为「全部」
   if (_rlGroupFilter && _rlGroupFilter !== '__ungrouped' &&
@@ -434,9 +584,11 @@ function _rlVisibleAllSelected(ctx) {
 
 // 顶部工具条（搜索 + 分组筛选 + 按钮 + 批量操作条）
 function _rlToolbarHtml(ctx) {
+  var isBuiltin = ctx.kind === 'builtin';
   var chips =
     '<button class="rl-chip' + (_rlGroupFilter === null ? ' active' : '') + '" data-gfilter="__all">全部</button>' +
-    '<button class="rl-chip' + (_rlGroupFilter === '__ungrouped' ? ' active' : '') + '" data-gfilter="__ungrouped">未分组</button>';
+    (isBuiltin ? '' :
+      '<button class="rl-chip' + (_rlGroupFilter === '__ungrouped' ? ' active' : '') + '" data-gfilter="__ungrouped">未分组</button>');
   ctx.groups.forEach(function (g) {
     var active = _rlGroupFilter === g.id;
     chips += '<button class="rl-chip' + (active ? ' active' : '') + '" data-gfilter="' + escapeHtml(g.id) + '"' +
@@ -444,32 +596,49 @@ function _rlToolbarHtml(ctx) {
       '<span class="rl-dot" style="background:' + g.color + ';"></span>' + escapeHtml(g.name) + '</button>';
   });
 
-  var batchBar = _rlBatchMode
-    ? '<div class="rl-batch-bar">' +
-        '<span class="rl-batch-count">已选 ' + _rlBatchSelected.length + ' 条</span>' +
-        '<button class="rl-tool-btn" data-batch="select-all"><i class="fas fa-check-double"></i> ' +
-          (_rlVisibleAllSelected(ctx) ? '全不选' : '全选') + '</button>' +
-        '<button class="rl-tool-btn" data-batch="group"><i class="fas fa-folder-plus"></i> 批量分组</button>' +
-        '<button class="rl-tool-btn danger" data-batch="disable"><i class="fas fa-eye-slash"></i> 批量屏蔽</button>' +
-        '<button class="rl-tool-btn danger" data-batch="delete"><i class="fas fa-trash-alt"></i> 批量删除</button>' +
-        '<button class="rl-tool-btn" data-batch="cancel">取消</button>' +
-      '</div>'
-    : '';
+  var batchBar = '';
+  if (_rlBatchMode) {
+    if (isBuiltin) {
+      var allDis = _rlBatchSelected.length > 0 && _rlBatchSelected.every(function (t) {
+        return ctx.disabled.indexOf(t) !== -1;
+      });
+      batchBar = '<div class="rl-batch-bar">' +
+          '<span class="rl-batch-count">已选 ' + _rlBatchSelected.length + ' 条</span>' +
+          '<button class="rl-tool-btn" data-batch="select-all"><i class="fas fa-check-double"></i> ' +
+            (_rlVisibleAllSelected(ctx) ? '全不选' : '全选') + '</button>' +
+          '<button class="rl-tool-btn danger" data-batch="disable"><i class="fas fa-eye-slash"></i> ' +
+            (allDis ? '批量启用' : '批量屏蔽') + '</button>' +
+          '<button class="rl-tool-btn" data-batch="copy"><i class="fas fa-copy"></i> 复制到我的字卡库</button>' +
+          '<button class="rl-tool-btn" data-batch="cancel">取消</button>' +
+        '</div>';
+    } else {
+      batchBar = '<div class="rl-batch-bar">' +
+          '<span class="rl-batch-count">已选 ' + _rlBatchSelected.length + ' 条</span>' +
+          '<button class="rl-tool-btn" data-batch="select-all"><i class="fas fa-check-double"></i> ' +
+            (_rlVisibleAllSelected(ctx) ? '全不选' : '全选') + '</button>' +
+          '<button class="rl-tool-btn" data-batch="group"><i class="fas fa-folder-plus"></i> 批量分组</button>' +
+          '<button class="rl-tool-btn danger" data-batch="disable"><i class="fas fa-eye-slash"></i> 批量屏蔽</button>' +
+          '<button class="rl-tool-btn danger" data-batch="delete"><i class="fas fa-trash-alt"></i> 批量删除</button>' +
+          '<button class="rl-tool-btn" data-batch="cancel">取消</button>' +
+        '</div>';
+    }
+  }
+
+  var btns = '<button class="rl-tool-btn' + (_rlBatchMode ? ' active' : '') + '" id="tb-batch-btn"><i class="fas fa-check-square"></i> ' + (_rlBatchMode ? '退出批量' : '批量管理') + '</button>' +
+    (isBuiltin ? '' :
+      '<button class="rl-tool-btn" id="tb-groups-btn"><i class="fas fa-folder"></i> 分组管理</button>' +
+      '<button class="rl-tool-btn" id="tb-dedup-btn"><i class="fas fa-broom"></i> 一键去重</button>' +
+      '<button class="rl-tool-btn" id="tb-batch-import-btn"><i class="fas fa-layer-group"></i> 批量导入</button>' +
+      '<button class="rl-tool-btn" id="tb-import-btn"><i class="fas fa-upload"></i> 导入文件</button>' +
+      '<button class="rl-tool-btn" id="tb-export-btn"><i class="fas fa-download"></i> 导出</button>');
 
   return '<div class="rl-toolbar">' +
       '<div class="rl-search-row">' +
         '<i class="fas fa-search rl-search-ico"></i>' +
-        '<input id="rl-search-input" type="text" placeholder="搜索字卡…" value="' + escapeHtml(_rlSearch) + '">' +
+        '<input id="rl-search-input" type="text" placeholder="' + (isBuiltin ? '搜索内置字卡…' : '搜索字卡…') + '" value="' + escapeHtml(_rlSearch) + '">' +
       '</div>' +
       '<div class="rl-group-chips" id="rl-group-chips">' + chips + '</div>' +
-      '<div class="rl-btn-row">' +
-        '<button class="rl-tool-btn' + (_rlBatchMode ? ' active' : '') + '" id="tb-batch-btn"><i class="fas fa-check-square"></i> ' + (_rlBatchMode ? '退出批量' : '批量管理') + '</button>' +
-        '<button class="rl-tool-btn" id="tb-groups-btn"><i class="fas fa-folder"></i> 分组管理</button>' +
-        '<button class="rl-tool-btn" id="tb-dedup-btn"><i class="fas fa-broom"></i> 一键去重</button>' +
-        '<button class="rl-tool-btn" id="tb-batch-import-btn"><i class="fas fa-layer-group"></i> 批量导入</button>' +
-        '<button class="rl-tool-btn" id="tb-import-btn"><i class="fas fa-upload"></i> 导入文件</button>' +
-        '<button class="rl-tool-btn" id="tb-export-btn"><i class="fas fa-download"></i> 导出</button>' +
-      '</div>' +
+      '<div class="rl-btn-row">' + btns + '</div>' +
       batchBar +
     '</div>';
 }
@@ -483,13 +652,26 @@ function _rlListInnerHtml(ctx) {
   var rows = _rlFilteredRows(ctx);
   if (!rows.length) {
     return '<div class="empty-hint">' +
-      (_rlSearch.trim() ? '没有匹配「' + escapeHtml(_rlSearch.trim()) + '」的字卡' : '这里还没有字卡，添加后即可抽取') +
+      (_rlSearch.trim() ? '没有匹配「' + escapeHtml(_rlSearch.trim()) + '」的字卡'
+        : (ctx.kind === 'builtin' ? '没有可显示的字卡' : '这里还没有字卡，添加后即可抽取')) +
       '</div>';
+  }
+  if (ctx.kind === 'builtin') {
+    // 内置字卡有 3000+ 条：分页渲染，避免一次塞进太多 DOM 节点卡顿
+    var total = rows.length;
+    var shown = Math.min(total, Math.max(1, _rlListLimit));
+    var html = rows.slice(0, shown).map(function (row) { return _rlCardHtml(ctx, row.t, row.i); }).join('');
+    if (total > shown) {
+      html += '<button type="button" class="rl-tool-btn rl-load-more" id="rl-load-more">' +
+        '<i class="fas fa-angle-down"></i> 显示更多（已显示 ' + shown + ' / ' + total + ' 条）</button>';
+    }
+    return html;
   }
   return rows.map(function (row) { return _rlCardHtml(ctx, row.t, row.i); }).join('');
 }
 
 function _rlCardHtml(ctx, t, idx) {
+  var isBuiltin = ctx.kind === 'builtin';
   var label = _rlItemText(t);
   var isDisabled = ctx.disabled.indexOf(t) !== -1;
   var selected = _rlBatchSelected.indexOf(t) !== -1;
@@ -502,12 +684,17 @@ function _rlCardHtml(ctx, t, idx) {
     ? '<span class="rl-batch-check' + (selected ? ' checked' : '') + '">' + (selected ? '<i class="fas fa-check"></i>' : '') + '</span>'
     : '';
   var actions = _rlBatchMode ? '' :
-    '<div class="rl-card-actions">' +
-      '<button class="rl-act-btn' + (isDisabled ? ' active' : '') + '" data-action="disable" title="' + (isDisabled ? '启用' : '屏蔽') + '"><i class="fas fa-' + (isDisabled ? 'eye' : 'eye-slash') + '"></i></button>' +
-      '<button class="rl-act-btn" data-action="tag" title="分组"><i class="fas fa-tag"></i></button>' +
-      '<button class="rl-act-btn" data-action="edit" title="编辑"><i class="fas fa-pen"></i></button>' +
-      '<button class="rl-act-btn danger" data-action="delete" title="删除"><i class="fas fa-trash-alt"></i></button>' +
-    '</div>';
+    isBuiltin
+      ? ('<div class="rl-card-actions">' +
+          '<button class="rl-act-btn' + (isDisabled ? ' active' : '') + '" data-action="disable" title="' + (isDisabled ? '启用' : '屏蔽') + '"><i class="fas fa-' + (isDisabled ? 'eye' : 'eye-slash') + '"></i></button>' +
+          '<button class="rl-act-btn" data-action="copy" title="复制到我的字卡库"><i class="fas fa-copy"></i></button>' +
+        '</div>')
+      : ('<div class="rl-card-actions">' +
+          '<button class="rl-act-btn' + (isDisabled ? ' active' : '') + '" data-action="disable" title="' + (isDisabled ? '启用' : '屏蔽') + '"><i class="fas fa-' + (isDisabled ? 'eye' : 'eye-slash') + '"></i></button>' +
+          '<button class="rl-act-btn" data-action="tag" title="分组"><i class="fas fa-tag"></i></button>' +
+          '<button class="rl-act-btn" data-action="edit" title="编辑"><i class="fas fa-pen"></i></button>' +
+          '<button class="rl-act-btn danger" data-action="delete" title="删除"><i class="fas fa-trash-alt"></i></button>' +
+        '</div>');
   return '<div class="rl-card' + (selected ? ' rl-selected' : '') + '"' +
       ' data-item="' + escapeHtml(label) + '" data-idx="' + (typeof idx === 'number' ? idx : -1) + '">' +
       check +
@@ -975,14 +1162,147 @@ function _rlImportJson(data, ctx) {
   return { added: added, groups: addedGroups, skipped: skipped };
 }
 
+// ---- Word (.docx) 字卡导入 ----
+// .docx 本质是 zip 包，正文在 word/document.xml；每个段落（w:p）拆成一行，空行忽略，每行一条字卡。
+function _docxDecodeEntities(s) {
+  return String(s == null ? '' : s).replace(/&#x([0-9a-f]+);/gi, function (m, h) {
+    var n = parseInt(h, 16);
+    return (n > 0 && n <= 0x10ffff) ? String.fromCodePoint(n) : '';
+  }).replace(/&#(\d+);/g, function (m, d) {
+    var n = parseInt(d, 10);
+    return (n > 0 && n <= 0x10ffff) ? String.fromCodePoint(n) : '';
+  }).replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+
+function _docxParagraphText(p) {
+  var out = '';
+  (function walk(node) {
+    for (var c = node.firstChild; c; c = c.nextSibling) {
+      if (!c || c.nodeType !== 1) continue;
+      var name = String(c.localName || c.nodeName || '').replace(/^.*:/, '');
+      // 嵌套段落（文本框等）由外层段落列表单独处理；删除修订不导入
+      if (name === 'p' || name === 'del' || name === 'moveFrom') continue;
+      if (name === 't') { out += c.textContent || ''; continue; }
+      if (name === 'tab') { out += '\t'; continue; }
+      if (name === 'br' || name === 'cr') { out += '\n'; continue; }
+      if (name === 'noBreakHyphen') { out += '-'; continue; }
+      walk(c);
+    }
+  })(p);
+  return out;
+}
+
+function _docxXmlToLines(xml) {
+  var lines = [];
+  var push = function (s) {
+    s = String(s == null ? '' : s).replace(/\u00a0/g, ' ').trim();
+    if (s) lines.push(s);
+  };
+  var text = String(xml == null ? '' : xml).replace(/^\uFEFF/, '');
+  var doc = null;
+  try {
+    if (typeof DOMParser !== 'undefined') doc = new DOMParser().parseFromString(text, 'application/xml');
+  } catch (e) { doc = null; }
+  var bad = !doc || !doc.documentElement ||
+    String(doc.documentElement.nodeName || '').toLowerCase() === 'parsererror' ||
+    (doc.getElementsByTagName && doc.getElementsByTagName('parsererror').length > 0);
+  if (!bad) {
+    var paras = doc.getElementsByTagNameNS
+      ? doc.getElementsByTagNameNS('*', 'p')
+      : doc.getElementsByTagName('w:p');
+    if (!paras || !paras.length) paras = doc.getElementsByTagName('w:p');
+    for (var i = 0; i < paras.length; i++) {
+      String(_docxParagraphText(paras[i])).split(/\r?\n/).forEach(push);
+    }
+    return lines;
+  }
+  // 没有 DOMParser 或 XML 不合法时退回正则提取
+  var clean = text.replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<w:(?:del|moveFrom)\b[\s\S]*?<\/w:(?:del|moveFrom)>/gi, '');
+  var pRe = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/gi;
+  var pm;
+  while ((pm = pRe.exec(clean))) {
+    var inner = pm[1], buf = '';
+    inner.replace(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:(br|cr)\b[^>]*\/?>|<w:tab\b[^>]*\/?>/gi,
+      function (all, t, br) {
+        if (typeof t === 'string') buf += _docxDecodeEntities(t);
+        else if (br) buf += '\n';
+        else buf += '\t';
+        return '';
+      });
+    buf.split(/\r?\n/).forEach(push);
+  }
+  return lines;
+}
+
+function _isDocxImportFile(file) {
+  if (!file) return false;
+  return /\.docx$/i.test(String(file.name || '')) ||
+    /wordprocessingml\.document/i.test(String(file.type || ''));
+}
+
+function _readDocxImportLines(file) {
+  var readBuf = (file && typeof file.arrayBuffer === 'function')
+    ? file.arrayBuffer()
+    : new Promise(function (resolve, reject) {
+        var r = new FileReader();
+        r.onload = function () { resolve(r.result); };
+        r.onerror = function () { reject(r.error || new Error('读取失败')); };
+        r.readAsArrayBuffer(file);
+      });
+  return Promise.resolve(readBuf).then(function (buf) {
+    var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (!bytes || bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+      return Promise.reject(new Error('不是有效的 .docx 文档'));
+    }
+    if (typeof JSZip === 'undefined') {
+      return Promise.reject(new Error('当前环境不支持读取 Word 文档'));
+    }
+    return JSZip.loadAsync(bytes).then(function (zip) {
+      var entry = zip.file(/(^|\/)word\/document\.xml$/i)[0];
+      if (!entry) throw new Error('Word 文档里没有正文');
+      return entry.async('string');
+    }).then(function (xml) {
+      var lines = _docxXmlToLines(xml);
+      if (!lines.length) throw new Error('Word 文档里没有可导入的文字');
+      return lines;
+    });
+  });
+}
+
+function _rlShowImportResult(result, rerender) {
+  saveData(); rerender();
+  if (!result.added && !result.groups) {
+    toast(result.skipped ? ('没有新字卡，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的字卡');
+    return;
+  }
+  toast('已导入 ' + result.added + ' 条字卡' +
+    (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : '') +
+    (result.groups ? '、' + result.groups + ' 个分组' : ''));
+}
+
 function _rlImportFile(ctx, rerender) {
   var input = document.createElement('input');
   input.type = 'file';
   input.id = 'rl-file-input';
-  input.accept = '.txt,.json,text/plain,application/json';
+  input.accept = '.txt,.json,.docx,text/plain,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   input.onchange = function () {
     var file = input.files[0];
     if (!file) return;
+    if (/\.doc$/i.test(String(file.name || ''))) {
+      toast('仅支持 .docx 格式的 Word 文档（不支持旧版 .doc），请另存为 .docx 后再导入');
+      return;
+    }
+    if (_isDocxImportFile(file)) {
+      _readDocxImportLines(file).then(function (lines) {
+        // Word 里每段一条，自动去重：已经有的、重复的行都跳过
+        _rlShowImportResult(_rlAddMany(ctx, lines), rerender);
+      }, function (e) {
+        toast('文件解析失败' + (e && e.message ? '：' + e.message : ''));
+      });
+      return;
+    }
     var reader = new FileReader();
     reader.onload = function () {
       try {
@@ -997,14 +1317,7 @@ function _rlImportFile(ctx, rerender) {
           // 纯文本（每行一条）也自动去重：已经有的、重复的行都跳过
           result = _rlAddMany(ctx, text.split(/\r?\n/));
         }
-        saveData(); rerender();
-        if (!result.added && !result.groups) {
-          toast(result.skipped ? ('没有新字卡，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的字卡');
-          return;
-        }
-        toast('已导入 ' + result.added + ' 条字卡' +
-          (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : '') +
-          (result.groups ? '、' + result.groups + ' 个分组' : ''));
+        _rlShowImportResult(result, rerender);
       } catch (e) {
         toast('文件解析失败');
       }
@@ -1213,7 +1526,28 @@ function _rlOpenExportChoice(ctx) {
   });
 }
 
-// ---- 工具条 + 列表事件绑定（基础库 / 专属库共用） ----
+// 批量条上的计数 / 全选按钮 / 批量屏蔽（启用）文案就地刷新（内置字卡库勾选不整页重渲染，保留滚动位置）
+function _rlUpdateBatchBarUi(body, ctx) {
+  var bar = body && body.querySelector ? body.querySelector('.rl-batch-bar') : null;
+  if (!bar) return;
+  var cnt = bar.querySelector('.rl-batch-count');
+  if (cnt) cnt.textContent = '已选 ' + _rlBatchSelected.length + ' 条';
+  var selAll = bar.querySelector('[data-batch="select-all"]');
+  if (selAll) {
+    selAll.innerHTML = '<i class="fas fa-check-double"></i> ' + (_rlVisibleAllSelected(ctx) ? '全不选' : '全选');
+  }
+  if (ctx.kind === 'builtin') {
+    var disBtn = bar.querySelector('[data-batch="disable"]');
+    if (disBtn) {
+      var allDis = _rlBatchSelected.length > 0 && _rlBatchSelected.every(function (t) {
+        return ctx.disabled.indexOf(t) !== -1;
+      });
+      disBtn.innerHTML = '<i class="fas fa-eye-slash"></i> ' + (allDis ? '批量启用' : '批量屏蔽');
+    }
+  }
+}
+
+// ---- 工具条 + 列表事件绑定（基础库 / 专属库 / 内置字卡库共用） ----
 function _rlBindListEvents(body, rerender, ctx) {
   ctx = ctx || _rlCtx();
 
@@ -1221,6 +1555,7 @@ function _rlBindListEvents(body, rerender, ctx) {
   if (search) {
     search.addEventListener('input', function () {
       _rlSearch = search.value;
+      _rlListLimit = RL_BUILTIN_LIST_PAGE;
       _rlRenderListOnly(body, ctx);
     });
   }
@@ -1232,6 +1567,7 @@ function _rlBindListEvents(body, rerender, ctx) {
       if (!chip) return;
       var f = chip.dataset.gfilter;
       _rlGroupFilter = f === '__all' ? null : f;
+      _rlListLimit = RL_BUILTIN_LIST_PAGE;
       rerender();
     });
   }
@@ -1292,6 +1628,12 @@ function _rlBindListEvents(body, rerender, ctx) {
         });
         toast(allDisabled ? '已启用 ' + _rlBatchSelected.length + ' 条' : '已屏蔽 ' + _rlBatchSelected.length + ' 条');
         saveData(); rerender();
+      } else if (act === 'copy') {
+        if (ctx.kind !== 'builtin') return;
+        _blCopyToBase(_rlBatchSelected.slice());
+        _rlBatchMode = false;
+        _rlBatchSelected = [];
+        rerender();
       } else if (act === 'delete') {
         confirmModal('批量删除', '确定删除选中的 ' + _rlBatchSelected.length + ' 条字卡？', function () {
           var sel = _rlBatchSelected.slice();
@@ -1309,6 +1651,12 @@ function _rlBindListEvents(body, rerender, ctx) {
   var list = body.querySelector('#rl-list');
   if (list) {
     list.addEventListener('click', function (e) {
+      var moreBtn = e.target.closest('#rl-load-more');
+      if (moreBtn) {
+        _rlListLimit += RL_BUILTIN_LIST_PAGE;
+        _rlRenderListOnly(body, ctx);
+        return;
+      }
       var card = e.target.closest('.rl-card');
       if (!card) return;
       var idx = card.hasAttribute('data-idx') ? Number(card.getAttribute('data-idx')) : -1;
@@ -1317,20 +1665,45 @@ function _rlBindListEvents(body, rerender, ctx) {
       if (_rlBatchMode) {
         var i = _rlBatchSelected.indexOf(item);
         if (i === -1) _rlBatchSelected.push(item); else _rlBatchSelected.splice(i, 1);
-        rerender();
+        if (ctx.kind === 'builtin') {
+          // 内置字卡库就地更新选中态，不打断长列表滚动
+          var selNow = _rlBatchSelected.indexOf(item) !== -1;
+          if (selNow) card.classList.add('rl-selected');
+          else card.classList.remove('rl-selected');
+          var chk = card.querySelector('.rl-batch-check');
+          if (chk) {
+            if (selNow) chk.classList.add('checked');
+            else chk.classList.remove('checked');
+            chk.innerHTML = selNow ? '<i class="fas fa-check"></i>' : '';
+          }
+          _rlUpdateBatchBarUi(body, ctx);
+        } else {
+          rerender();
+        }
         return;
       }
       var btn = e.target.closest('.rl-act-btn');
       if (!btn) return;
       var action = btn.dataset.action;
-      if (action === 'disable') _rlToggleDisable(item, ctx, rerender);
-      else if (action === 'delete') {
-        if (idx >= 0 && idx < ctx.pool.length) _rlDeleteAt(ctx, idx);
-        else _rlDeleteItem(item, ctx);
-        saveData(); rerender();
+      if (action === 'disable') {
+        if (ctx.kind === 'builtin') {
+          _rlToggleDisable(item, ctx, function () {});
+          _blUpdateCardState(card, ctx.disabled.indexOf(item) !== -1);
+          _blRefreshSummaryUi(body);
+        } else {
+          _rlToggleDisable(item, ctx, rerender);
+        }
+      } else if (action === 'copy') {
+        if (ctx.kind === 'builtin') _blCopyToBase([item]);
+      } else if (ctx.kind !== 'builtin') {
+        if (action === 'delete') {
+          if (idx >= 0 && idx < ctx.pool.length) _rlDeleteAt(ctx, idx);
+          else _rlDeleteItem(item, ctx);
+          saveData(); rerender();
+        }
+        else if (action === 'edit') _rlEditItem(item, ctx, rerender);
+        else if (action === 'tag') _rlOpenItemGroupPicker(item, ctx, rerender);
       }
-      else if (action === 'edit') _rlEditItem(item, ctx, rerender);
-      else if (action === 'tag') _rlOpenItemGroupPicker(item, ctx, rerender);
     });
   }
 }
@@ -1889,6 +2262,9 @@ function bindCardListEvents(body, rerender) {
 
   bindPoolListEvents(body, rerender);
 
+  // 内置字卡库整包开关与管理入口（基础库主页）
+  _blBindToggle(body, rerender);
+
   // 语料增删（基础库）
   var addReplyBtn = body.querySelector('#add-reply-btn');
   if (addReplyBtn) {
@@ -2209,6 +2585,7 @@ function bindSfxSettingsEvents() {
 
 // 设置页返回（分级返回：三级页 → 二级页 → 主设置 → 主页）
 function settingsBack() {
+  if (_settingsSub === 'card-builtin') { renderCardReply(); return; }
   if (_settingsSub === 'card-pool') { renderCardPoolList(); return; }
   // 从梦角资料页跳进来的：再往上一级就直接回梦角资料页的「聊天设置」，
   // 不停在设置主页面，做到"从哪进从哪出"

@@ -1737,8 +1737,11 @@ function loadAllData() {
   _timestampsFixed = _normalizeTimestamps();
 
   // 基础字卡库（全员可用）：基础 + 自定义（自定义单独存，便于增删）
+  // 内置字卡库不并入 replyPool：由 effectiveBaseReplies() 按整包开关动态合并，避免混进用户存档与导出
   var customReplies = Storage.get('customReplies');
   replyPool = BUILTIN_REPLIES.concat(_normalizeCardPool(customReplies));
+  var savedBuiltinLib = Storage.get('builtinReplyLibrary');
+  builtinReplyEnabled = !!(savedBuiltinLib && savedBuiltinLib.enabled === true);
 
   // 专属字卡库分区 { contactId: [...] }——每个梦角建号时同步生成
   var savedPools = Storage.get('contactReplyPools');
@@ -1967,6 +1970,7 @@ function _writeAllData() {
   _put('contactReplyPools', contactReplyPools);
   _put('replyGroups', replyGroups);
   _put('poolGroups', poolGroups);
+  _put('builtinReplyLibrary', { enabled: !!builtinReplyEnabled });
   _put('disabledReplies', disabledReplies);
   _put('disabledPoolReplies', disabledPoolReplies);
   _put('stickerLibrary', stickerLibrary);

@@ -445,10 +445,33 @@ function _tlImportJson(kind, contactId, side, data) {
 function _tlImportFile(kind, contactId, side, rerender) {
   var input = document.createElement('input');
   input.type = 'file';
-  input.accept = '.txt,.json,text/plain,application/json';
+  input.accept = '.txt,.json,.docx,text/plain,application/json,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  var finish = function (result) {
+    _tlCommit(kind);
+    rerender();
+    if (!result.added) {
+      toast(result.skipped ? ('没有新内容，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的内容');
+      return;
+    }
+    toast('已导入 ' + result.added + ' 条' +
+      (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : ''));
+  };
   input.onchange = function () {
     var file = input.files && input.files[0];
     if (!file) return;
+    if (/\.doc$/i.test(String(file.name || ''))) {
+      toast('仅支持 .docx 格式的 Word 文档（不支持旧版 .doc），请另存为 .docx 后再导入');
+      return;
+    }
+    // .docx 由 rules.js 里的公用解析器按段落拆行（规则页与字卡库页共用）
+    if (typeof _isDocxImportFile === 'function' && _isDocxImportFile(file)) {
+      _readDocxImportLines(file).then(function (lines) {
+        finish(_tlAddMany(kind, contactId, side, lines));
+      }, function (e) {
+        toast('文件解析失败' + (e && e.message ? '：' + e.message : ''));
+      });
+      return;
+    }
     var reader = new FileReader();
     reader.onload = function () {
       try {
@@ -461,14 +484,7 @@ function _tlImportFile(kind, contactId, side, rerender) {
         } else {
           result = _tlAddMany(kind, contactId, side, text.split(/\r?\n/));
         }
-        _tlCommit(kind);
-        rerender();
-        if (!result.added) {
-          toast(result.skipped ? ('没有新内容，已跳过 ' + result.skipped + ' 条重复') : '文件里没有可导入的内容');
-          return;
-        }
-        toast('已导入 ' + result.added + ' 条' +
-          (result.skipped ? '（跳过 ' + result.skipped + ' 条重复）' : ''));
+        finish(result);
       } catch (e) {
         toast('文件解析失败');
       }
