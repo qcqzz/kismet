@@ -256,6 +256,7 @@ function _scBuildChecks() {
 
     { group: '功能流程', name: '消息渲染与转义', run: _scCheckMsgRender },
     { group: '功能流程', name: '发送与引用回复', run: _scCheckSendQuote },
+    { group: '功能流程', name: '已读与正在输入', run: _scCheckReadTyping },
     { group: '功能流程', name: '时间戳与日期显示', run: _scCheckTimestamp },
     { group: '功能流程', name: '消息操作菜单', run: _scCheckActionSheet },
     { group: '功能流程', name: '小黑屋反省', run: _scCheckDarkroomFlow },
@@ -1005,7 +1006,11 @@ function _scSandbox(fn, opts) {
     chkSuspendUI: (typeof _chkSuspendUI !== 'undefined') ? _chkSuspendUI : false,
     chkConfirmDelId: (typeof _chkConfirmDelId !== 'undefined') ? _chkConfirmDelId : null,
     chkConfirmClear: (typeof _chkConfirmClear !== 'undefined') ? _chkConfirmClear : false,
-    chkRecordsScroll: (typeof _chkRecordsScroll !== 'undefined') ? _chkRecordsScroll : 0
+    chkRecordsScroll: (typeof _chkRecordsScroll !== 'undefined') ? _chkRecordsScroll : 0,
+    replyTypingTokens: (typeof _replyTypingTokens !== 'undefined') ? _replyTypingTokens : {},
+    replyTypingOwned: (typeof _replyTypingOwned !== 'undefined') ? _replyTypingOwned : null,
+    typingSavedStatus: (typeof _typingSavedStatus !== 'undefined') ? _typingSavedStatus : null,
+    typingSavedName: (typeof _typingSavedName !== 'undefined') ? _typingSavedName : null
   };
   var rpv = document.getElementById('reply-preview');
   // 存原始子节点而不是 innerHTML：showReplyPreview 会重写内容，innerHTML 还原会丢掉
@@ -1114,6 +1119,10 @@ function _scSandbox(fn, opts) {
     if (typeof _chkConfirmDelId !== 'undefined') _chkConfirmDelId = snap.chkConfirmDelId;
     if (typeof _chkConfirmClear !== 'undefined') _chkConfirmClear = snap.chkConfirmClear;
     if (typeof _chkRecordsScroll !== 'undefined') _chkRecordsScroll = snap.chkRecordsScroll;
+    if (typeof _replyTypingTokens !== 'undefined') _replyTypingTokens = snap.replyTypingTokens;
+    if (typeof _replyTypingOwned !== 'undefined') _replyTypingOwned = snap.replyTypingOwned;
+    if (typeof _typingSavedStatus !== 'undefined') _typingSavedStatus = snap.typingSavedStatus;
+    if (typeof _typingSavedName !== 'undefined') _typingSavedName = snap.typingSavedName;
     DOMElements.chatStream = snap.chatStream;
     DOMElements.messageInput = snap.messageInput;
     DOMElements.sheetMask = snap.sheetMask;
@@ -1289,6 +1298,115 @@ function _scCheckSendQuote() {
       throw new Error('引用回复气泡没有显示引用内容');
     }
     return { status: 'pass', detail: '引用对象、预览条、发送清空输入框、气泡引用显示均正常' };
+  }).then(null, _scFlowFail);
+}
+
+function _scCheckReadTyping() {
+  if (typeof triggerDelayedReply !== 'function' || typeof showTyping !== 'function' ||
+      typeof hideTyping !== 'function') {
+    return { status: 'fail', detail: '已读回执或正在输入相关函数未加载' };
+  }
+  return _scSandbox(function (api) {
+    var now = Date.now();
+    var c = { id: '__sc_c_rt', name: '自检已读', type: 'dream', unread: 0, lastTime: now };
+    contacts = [c];
+    activeContactId = c.id;
+    messagesByContact[c.id] = [];
+    api.stash(window, 'replyPool', ['自检回复']);
+    api.stash(window, 'disabledReplies', []);
+    api.stash(window, 'disabledPoolReplies', {});
+    api.stash(window, 'poolGroups', {});
+    api.stash(window, 'stickerLibrary', []);
+    api.stash(window, 'voiceLibrary', {});
+    api.stash(window, 'contactReplyPools', {});
+    api.stash(window, 'contactStatusPools', {});
+    api.stash(window, 'contactStatus', {});
+    api.stash(window, 'inspireData', { roles: {} });
+    api.stash(window, 'replyQueue', []);
+    api.stash(window, '_simulateReplyLockUntil', 0);
+    api.stash(window, '_typingSavedStatus', null);
+    api.stash(window, '_typingSavedName', null);
+    api.stash(window, '_replyTypingTokens', {});
+    api.stash(window, '_replyTypingOwned', null);
+    settings.replyEnabled = true;
+    settings.partnerRecallEnabled = false;
+    settings.pokeEnabled = false;
+    settings.emojiMixEnabled = false;
+    settings.typingIndicatorEnabled = true;
+    settings.readReceiptEnabled = true;
+    settings.readNoReplyChance = 0.2;
+    settings.replyDelayMin = 3000;
+    settings.replyDelayMax = 7000;
+    Math.random = function () { return 0.5; };
+
+    var typingOn = false, showCount = 0, hideCount = 0;
+    api.stash(window, 'showTyping', function () {
+      if (!settings.typingIndicatorEnabled || typingOn) return;
+      showCount++;
+      typingOn = true;
+      _typingSavedStatus = 'typing';
+    });
+    api.stash(window, 'hideTyping', function () {
+      if (_typingSavedStatus === null) return;
+      hideCount++;
+      typingOn = false;
+      _typingSavedStatus = null;
+    });
+
+    var fakeNow = 0, timerSeq = 0, fakeTimers = [];
+    api.stash(window, 'setTimeout', function (fn, ms) {
+      fakeTimers.push({ id: ++timerSeq, at: fakeNow + (Number(ms) || 0), fn: fn });
+      return timerSeq;
+    });
+    api.stash(window, 'clearTimeout', function (id) {
+      for (var i = 0; i < fakeTimers.length; i++) {
+        if (fakeTimers[i].id === id) { fakeTimers.splice(i, 1); break; }
+      }
+    });
+    function runNext() {
+      if (!fakeTimers.length) return false;
+      var bi = 0;
+      for (var i = 1; i < fakeTimers.length; i++) {
+        if (fakeTimers[i].at < fakeTimers[bi].at ||
+            (fakeTimers[i].at === fakeTimers[bi].at && fakeTimers[i].id < fakeTimers[bi].id)) bi = i;
+      }
+      var t = fakeTimers.splice(bi, 1)[0];
+      fakeNow = t.at;
+      t.fn();
+      return true;
+    }
+
+    // 1) 正常会回复的消息：已读显示的同一刻开始「正在输入」，消息发出后才收起
+    var msg = { id: 991001, contactId: c.id, sender: 'user', text: '在吗', timestamp: now, status: 'sent', type: 'normal' };
+    messagesByContact[c.id] = [msg];
+    if (triggerDelayedReply(true, c.id, { userMsg: msg }) !== true) throw new Error('正常消息没有进入回复队列');
+    if (typingOn) throw new Error('还没显示已读就提前出现了正在输入');
+    if (!runNext()) throw new Error('已读回执定时器没有挂上');
+    if (msg.status !== 'read') throw new Error('已读回执没有把消息标成已读');
+    if (!typingOn || showCount !== 1) throw new Error('显示已读时没有立刻开始正在输入');
+    // 回复延迟到点：输入状态保持，消息尚未发出
+    if (!runNext()) throw new Error('回复延迟定时器没有挂上');
+    if (!typingOn || hideCount !== 0) throw new Error('回复发出前就收起了正在输入');
+    if ((messagesByContact[c.id] || []).length !== 1) throw new Error('回复还没到点就提前发出');
+    // 回复真正发出：出现对方消息，同时收起正在输入
+    if (!runNext()) throw new Error('回复发送定时器没有挂上');
+    var got = messagesByContact[c.id] || [];
+    if (got.length !== 2 || got[1].sender !== 'partner' || !got[1].text) throw new Error('回复没有正常发出');
+    if (typingOn || hideCount !== 1) throw new Error('消息发出后没有收起正在输入');
+
+    // 2) 已读不回：照常显示已读，但不出现正在输入
+    fakeTimers.length = 0;
+    Math.random = function () { return 0.05; };
+    var msg2 = { id: 991002, contactId: c.id, sender: 'user', text: '在干嘛', timestamp: now, status: 'sent', type: 'normal' };
+    messagesByContact[c.id] = [msg2];
+    showCount = 0; hideCount = 0; typingOn = false;
+    if (triggerDelayedReply(true, c.id, { userMsg: msg2 }) !== false) throw new Error('已读不回概率没有生效');
+    if (!runNext()) throw new Error('已读不回时没有挂上已读回执');
+    if (msg2.status !== 'read') throw new Error('已读不回时消息没有显示已读');
+    if (typingOn || showCount !== 0) throw new Error('已读不回的消息不应出现正在输入');
+    if ((messagesByContact[c.id] || []).length !== 1) throw new Error('已读不回的消息不应收到回复');
+
+    return { status: 'pass', detail: '已读回执一出现就开始「正在输入」，发出回复后才收起；已读不回不显示' };
   }).then(null, _scFlowFail);
 }
 

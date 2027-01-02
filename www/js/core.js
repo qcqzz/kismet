@@ -1501,6 +1501,74 @@ function sendMessage(textOverride, type, contactIdOverride) {
   }
 }
 
+// ---------- 已读即开始「正在输入」（直到回复发出） ----------
+// 每条没有走「已读不回」的回复登记一个令牌：
+//   receipt  → 已读回执已显示，立刻开始「正在输入」
+//   started  → 未开已读回执时沿用旧节奏：回复延迟到点开始
+//   done     → 回复已发出或被取消（小黑屋 / 拉黑 / 撤回 / 拍一拍等）
+// 同一会话还有未发完的回复时保持显示，最后一条发出后才收起。
+var _replyTypingTokens = {};
+var _replyTypingOwned = null;   // 当前「正在输入」由本机制显示时的会话 id
+function _replyTypingBegin(cid, expectReceipt) {
+  if (!cid) return null;
+  var t = { cid: cid, receipt: false, started: false, done: false, expectReceipt: !!expectReceipt };
+  if (!_replyTypingTokens[cid]) _replyTypingTokens[cid] = [];
+  _replyTypingTokens[cid].push(t);
+  return t;
+}
+function _replyTypingEligible(cid) {
+  var list = _replyTypingTokens[cid];
+  if (!list) return false;
+  for (var i = 0; i < list.length; i++) {
+    var t = list[i];
+    if (t && !t.done && (t.receipt || t.started)) return true;
+  }
+  return false;
+}
+function _replyTypingSync(cid, allowHide) {
+  if (!cid || cid !== activeContactId) return;
+  if (_replyTypingEligible(cid)) {
+    if (_typingSavedStatus === null) {
+      showTyping();
+      if (_typingSavedStatus !== null) _replyTypingOwned = cid;
+    }
+    return;
+  }
+  if (_typingSavedStatus === null) {
+    if (_replyTypingOwned === cid) _replyTypingOwned = null;
+    return;
+  }
+  if (allowHide && _replyTypingOwned === cid) {
+    hideTyping();
+    _replyTypingOwned = null;
+  }
+}
+function _replyTypingMarkReceipt(cid) {
+  var list = _replyTypingTokens[cid];
+  if (!list || !list.length) return;
+  for (var i = 0; i < list.length; i++) {
+    if (list[i] && !list[i].done) list[i].receipt = true;
+  }
+  _replyTypingSync(cid, false);
+}
+function _replyTypingEnd(token) {
+  if (!token || token.done) return;
+  token.done = true;
+  var cid = token.cid;
+  var list = _replyTypingTokens[cid];
+  if (list) {
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i] === token || (list[i] && list[i].done)) list.splice(i, 1);
+    }
+    if (!list.length) delete _replyTypingTokens[cid];
+  }
+  _replyTypingSync(cid, true);
+}
+function _replyTypingDropQueue(token) {
+  if (token) _replyTypingEnd(token);
+  drainReplyQueue();
+}
+
 // ---------- 延迟回复引擎（对齐 chat 的 _triggerDelayedReply / simulateReply） ----------
 function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   if (!settings.replyEnabled) return false;
@@ -1522,6 +1590,8 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
         if (m.sender === 'user' && m.status !== 'read') { m.status = 'read'; changed = true; }
       });
       if (changed && replyCid === activeContactId) updateReadMarksDOM();
+      // 消息显示已读的同一刻开始「正在输入」；已读不回没有登记回复令牌，不会触发
+      _replyTypingMarkReceipt(replyCid);
     }, randomBetween(1500, 4000));
   }
 
@@ -1564,7 +1634,10 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   var queuedGuaranteed = false;
   if (targets.length) {
     targets.forEach(function (tid) {
-      queueReply(function () { simulateReply(replyCid, tid, { userMsg: opts.userMsg || null }); });
+      var tToken = _replyTypingBegin(replyCid, isUserMessage && settings.readReceiptEnabled);
+      queueReply(function () {
+        simulateReply(replyCid, tid, { userMsg: opts.userMsg || null, _typingToken: tToken });
+      });
     });
     queuedGuaranteed = true;
     // 纯引用：只让被引用成员回复；带 @：继续往下走正常消息的随机回复流程
@@ -1583,7 +1656,10 @@ function triggerDelayedReply(isUserMessage, contactIdOverride, opts) {
   var skipChance = Math.max(0, Math.min(1, Number(settings.readNoReplyChance) || 0));
   if (isUserMessage && skipChance > 0 && Math.random() < skipChance) return queuedGuaranteed;
 
-  queueReply(function () { simulateReply(replyCid, null, { userMsg: opts.userMsg || null }); });
+  var replyToken = _replyTypingBegin(replyCid, isUserMessage && settings.readReceiptEnabled);
+  queueReply(function () {
+    simulateReply(replyCid, null, { userMsg: opts.userMsg || null, _typingToken: replyToken });
+  });
   return true;
 }
 window._triggerDelayedReply = triggerDelayedReply;  // 保留 chat 同名接口
@@ -1607,23 +1683,24 @@ function drainReplyQueue() {
 
 window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   opts = opts || {};
+  var typingToken = opts._typingToken || null;
   // 防抖锁 2s（chat 同款）
   var now = Date.now();
   if (window._simulateReplyLockUntil && now < window._simulateReplyLockUntil) {
-    drainReplyQueue(); return;
+    _replyTypingDropQueue(typingToken); return;
   }
   window._simulateReplyLockUntil = now + 2000;
 
   // 会话要在排队时就锁定：用户可能在回复延迟期间切到别的聊天（或进入陪伴），
   // 之前只看 activeContactId 会把这位梦角的回复投到新会话里。
   var chatId = forcedChatId || activeContactId;
-  if (!chatId || !contactAlive(chatId)) { drainReplyQueue(); return; }
+  if (!chatId || !contactAlive(chatId)) { _replyTypingDropQueue(typingToken); return; }
   var contact = contacts.find(function (c) { return c.id === chatId; }) || null;
-  if (!contact) { drainReplyQueue(); return; }
+  if (!contact) { _replyTypingDropQueue(typingToken); return; }
   // 小黑屋反省期间不回复（用户消息照常显示，放出来后再继续）
-  if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) { drainReplyQueue(); return; }
+  if (typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) { _replyTypingDropQueue(typingToken); return; }
   // 情绪玩法：拉黑拒收期间不回复
-  if (typeof emotionBlocksReply === 'function' && emotionBlocksReply(chatId)) { drainReplyQueue(); return; }
+  if (typeof emotionBlocksReply === 'function' && emotionBlocksReply(chatId)) { _replyTypingDropQueue(typingToken); return; }
   var group = isGroupContact(contact) ? contact : null;
   if (group) _pruneGroupMutes(group, true);
   var memberIds = group ? getGroupMemberIds(group) : [];
@@ -1631,8 +1708,8 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   // 如果 TA 期间被移出群聊或被禁言，这次指定回复直接作废，不转给其他成员。
   var forcedId = null;
   if (group && forcedSenderId) {
-    if (memberIds.indexOf(forcedSenderId) === -1) { drainReplyQueue(); return; }
-    if (isGroupMemberMuted(group, forcedSenderId)) { drainReplyQueue(); return; }
+    if (memberIds.indexOf(forcedSenderId) === -1) { _replyTypingDropQueue(typingToken); return; }
+    if (isGroupMemberMuted(group, forcedSenderId)) { _replyTypingDropQueue(typingToken); return; }
     forcedId = forcedSenderId;
   }
 
@@ -1643,7 +1720,7 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
   var activeCandidates = group ? candidates.filter(function (id) {
     return !isGroupMemberMuted(group, id);
   }) : candidates;
-  if (group && !activeCandidates.length) { drainReplyQueue(); return; }
+  if (group && !activeCandidates.length) { _replyTypingDropQueue(typingToken); return; }
   // 能真正产出内容的候选：只从有字卡 / 语音的成员里抽发送人。
   // 否则群聊里随机到一位没配字卡的成员时，pickReply 返回空串，
   // 消息只显示已读却没有回复，看起来和“已读不回”一样。
@@ -1661,21 +1738,21 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
         toast('字卡库和语音条都是空的，请到设置中添加');
       }
     }
-    drainReplyQueue(); return;
+    _replyTypingDropQueue(typingToken); return;
   }
-  if (group && memberIds.length === 0) { drainReplyQueue(); return; }
+  if (group && memberIds.length === 0) { _replyTypingDropQueue(typingToken); return; }
 
   // 梦角撤回：3% 概率（chat 同款）；@点名 / 被引用时先保证回复
   if (!forcedId && settings.partnerRecallEnabled && Math.random() < 0.03) {
     triggerPartnerRecall(chatId);
-    drainReplyQueue(); return;
+    _replyTypingDropQueue(typingToken); return;
   }
   // 拍一拍：3% 概率（群聊由未禁言的随机成员拍）；@点名 / 被引用时先保证回复
   var pokeMembers = group ? activeCandidates : [chatId];
   var canPoke = pokeMembers.some(function (id) { return pokesFor(id, 'partner').length > 0; });
   if (!forcedId && settings.pokeEnabled && canPoke && Math.random() < 0.03) {
     triggerPartnerPoke(null, chatId);
-    drainReplyQueue(); return;
+    _replyTypingDropQueue(typingToken); return;
   }
   // 状态变化：chat 的回复链里没有这一项（kismet 独有），保持默认关闭
   // 梦角主动发红包：chat 是"定时 20~50 分钟检查、8% 概率、每自然日上限 10 次"，
@@ -1708,19 +1785,29 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
         // 排队期间被关进小黑屋 / 被拉黑拒收：这条回复直接作废，不显示正在输入也不投递
         if ((typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) ||
             (typeof emotionBlocksReply === 'function' && emotionBlocksReply(chatId))) {
+          if (typingToken) _replyTypingEnd(typingToken);
           if (index === replyCount - 1) drainReplyQueue();
           return;
         }
-        // 微信式正在输入：每次回复前显示（群聊显示该成员头像）
+        // 微信式正在输入（群聊显示该成员头像）
         // 已经切到别的会话就不要在新会话里显示"正在输入"
         if (index === 0 && chatId === activeContactId) {
-          showTyping(sId ? memberById(sId) : null);
-          shownTyping = true;
+          if (!typingToken) {
+            showTyping(sId ? memberById(sId) : null);
+            shownTyping = true;
+          } else if (typingToken.receipt || !typingToken.expectReceipt) {
+            // 已读回执已显示（或本来就没开已读回执）：到点确保正在输入仍在显示
+            typingToken.started = true;
+            var wasTyping = _typingSavedStatus !== null;
+            showTyping(sId ? memberById(sId) : null);
+            if (!wasTyping && _typingSavedStatus !== null) _replyTypingOwned = chatId;
+          }
         }
         setTimeout(function () {
-          if (shownTyping && chatId === activeContactId) hideTyping();
+          if (!typingToken && shownTyping && chatId === activeContactId) hideTyping();
           if ((typeof darkroomBlocks === 'function' && darkroomBlocks(chatId)) ||
               (typeof emotionBlocksReply === 'function' && emotionBlocksReply(chatId))) {
+            if (typingToken) _replyTypingEnd(typingToken);
             if (index === replyCount - 1) drainReplyQueue();
             return;
           }
@@ -1789,6 +1876,8 @@ window.simulateReply = function (forcedChatId, forcedSenderId, opts) {
               deliverPartnerSticker(slotSticker, sId, chatId);
             }, Math.round(randomBetween(400, 1000)));
           }
+          // 消息真正发出后才收起「正在输入」；同一会话还有排队的回复时继续保持
+          if (typingToken && index === replyCount - 1) _replyTypingEnd(typingToken);
           if (index === replyCount - 1) drainReplyQueue();
         }, Math.round(randomBetween(900, 2200)));
       }, delay);
@@ -2296,13 +2385,16 @@ function showTyping(memberContact) {
   if (!settings.typingIndicatorEnabled) return;
   if (typeof darkroomBlocks === 'function' && darkroomBlocks(activeContactId)) return;   // 小黑屋反省中不显示正在输入
   if (typeof emotionBlocksReply === 'function' && emotionBlocksReply(activeContactId)) return;   // 拉黑拒收中不显示正在输入
-  if (_typingSavedStatus !== null) return;   // 已在显示中
   var nameEl = DOMElements.chatHeadName;
   var el = DOMElements.chatHeadStatus;
   if (!nameEl || !el) return;
-
   var c = getActiveContact();
   var group = isGroupContact(c);
+  if (_typingSavedStatus !== null) {
+    // 群聊里从「已读」起先显示通用提示；确定发送人后补上成员名字
+    if (group && memberContact && memberContact.name) el.textContent = memberContact.name + '正在输入…';
+    return;   // 已在显示中
+  }
   var text = settings.typingText || '对方正在输入…';
 
   _typingSavedName = nameEl.textContent || '';

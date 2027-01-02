@@ -149,6 +149,8 @@ function openChat(contactId) {
   if (typeof applyBubbleCss === 'function') applyBubbleCss(contactId);
   renderAllMessages();
   if (typeof hideAllPopups === 'function') hideAllPopups();
+  // 回到会话时如果还有未发出的回复且已读回执已显示，继续显示「正在输入」
+  if (typeof _replyTypingSync === 'function') _replyTypingSync(contactId, false);
 }
 
 function initContacts() {
